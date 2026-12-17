@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
 import Navigation from '@/components/Navigation';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
@@ -16,6 +16,13 @@ function UpdateCustomerForm() {
     redirectTo: '/customers',
   });
   const { showToast, ToastContainer } = useToast();
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
 
   const [fetching, setFetching] = useState(true);
   const [notFound, setNotFound] = useState(false);
@@ -90,7 +97,7 @@ function UpdateCustomerForm() {
       if (res.ok && data.success) {
         succeeded = true;
         showToast('Customer updated successfully!', 'success');
-        setTimeout(() => router.push('/customers'), 600);
+        redirectTimerRef.current = setTimeout(() => router.push('/customers'), 600);
       } else {
         showToast(data.error || 'Failed to update customer', 'error');
       }

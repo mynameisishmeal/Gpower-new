@@ -106,6 +106,8 @@ async function dbConnect(): Promise<typeof mongoose> {
     bufferCommands: false,
     family: 4,
     serverSelectionTimeoutMS: 10000,
+    maxPoolSize: process.env.VERCEL ? 5 : 20,
+    minPoolSize: 0,
   };
 
   const connectPromise = mongoose

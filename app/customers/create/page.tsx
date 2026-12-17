@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Navigation from '@/components/Navigation';
 import { useRouter } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
@@ -14,6 +14,13 @@ export default function CreateCustomerPage() {
     redirectTo: '/customers',
   });
   const { showToast, ToastContainer } = useToast();
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -41,7 +48,7 @@ export default function CreateCustomerPage() {
       if (res.ok && data.success) {
         succeeded = true;
         showToast('Customer created successfully!', 'success');
-        setTimeout(() => router.push('/customers'), 600);
+        redirectTimerRef.current = setTimeout(() => router.push('/customers'), 600);
       } else {
         showToast(data.message || data.error || 'Failed to create customer', 'error');
       }

@@ -2,8 +2,11 @@ import { NextResponse } from 'next/server';
 import mongoose from 'mongoose';
 import dbConnect from '@/lib/mongodb';
 import Product from '@/models/Product';
+import Stock from '@/models/Stock';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
 import { escapeRegex, parseFiniteNumber } from '@/lib/dateUtils';
+
+const BARCODE_RE = /^[a-zA-Z0-9._-]{3,64}$/;
 
 export async function PUT(request: Request) {
   try {
@@ -20,6 +23,7 @@ export async function PUT(request: Request) {
     }
 
     const updates: Record<string, unknown> = {};
+    const unsets: Record<string, 1> = {};
 
     if (body.productname !== undefined) {
       const name = typeof body.productname === 'string' ? body.productname.trim() : '';
@@ -27,6 +31,20 @@ export async function PUT(request: Request) {
         return NextResponse.json({ error: 'Product name cannot be empty' }, { status: 400 });
       }
       updates.productname = name;
+    }
+
+    if (body.barcode !== undefined) {
+      const barcode = typeof body.barcode === 'string' ? body.barcode.trim() : '';
+      if (!barcode) {
+        unsets.barcode = 1;
+      } else if (!BARCODE_RE.test(barcode)) {
+        return NextResponse.json(
+          { error: 'Barcode must be 3-64 characters (letters, digits, ., _, or -)' },
+          { status: 400 }
+        );
+      } else {
+        updates.barcode = barcode;
+      }
     }
 
     if (body.productprice !== undefined) {
@@ -45,7 +63,7 @@ export async function PUT(request: Request) {
       updates.productweight = weight;
     }
 
-    if (Object.keys(updates).length === 0) {
+    if (Object.keys(updates).length === 0 && Object.keys(unsets).length === 0) {
       return NextResponse.json({ error: 'No valid update fields provided' }, { status: 400 });
     }
 
@@ -64,18 +82,41 @@ export async function PUT(request: Request) {
       }
     }
 
-    const updated = await Product.findByIdAndUpdate(
-      id,
-      { $set: updates },
-      { new: true, runValidators: true }
-    ).lean();
+    if (typeof updates.barcode === 'string') {
+      const [dupProductBarcode, dupStockBarcode] = await Promise.all([
+        Product.findOne({ _id: { $ne: id }, barcode: updates.barcode }).select('productname').lean(),
+        Stock.findOne({ barcode: updates.barcode }).select('stockname').lean(),
+      ]);
+      if (dupProductBarcode || dupStockBarcode) {
+        return NextResponse.json(
+          {
+            error: `Barcode "${updates.barcode}" is already assigned to "${
+              dupProductBarcode?.productname || dupStockBarcode?.stockname
+            }"`,
+          },
+          { status: 409 }
+        );
+      }
+    }
+
+    const updateDoc: Record<string, unknown> = {};
+    if (Object.keys(updates).length > 0) updateDoc.$set = updates;
+    if (Object.keys(unsets).length > 0) updateDoc.$unset = unsets;
+
+    const updated = await Product.findByIdAndUpdate(id, updateDoc, {
+      new: true,
+      runValidators: true,
+    }).lean();
 
     if (!updated) {
       return NextResponse.json({ error: 'Product not found' }, { status: 404 });
     }
 
     return NextResponse.json({ success: true, product: updated });
-  } catch {
+  } catch (error: unknown) {
+    if ((error as { code?: number })?.code === 11000) {
+      return NextResponse.json({ error: 'Duplicate product name or barcode' }, { status: 409 });
+    }
     return NextResponse.json({ error: 'Failed to update product' }, { status: 500 });
   }
 }

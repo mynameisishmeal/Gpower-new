@@ -122,7 +122,7 @@ function loadEnvironment(appDir) {
   console.warn('[Electron Server] No .env.local found in standard paths, relying on system env.');
 }
 
-function checkPortAvailable(port, host = '127.0.0.1') {
+function checkPortAvailable(port, host = '0.0.0.0') {
   return new Promise((resolve) => {
     const tester = http
       .createServer()
@@ -134,6 +134,20 @@ function checkPortAvailable(port, host = '127.0.0.1') {
       })
       .listen(port, host);
   });
+}
+
+function getLanIpv4Urls(port) {
+  const interfaces = os.networkInterfaces();
+  const urls = [];
+  for (const entries of Object.values(interfaces)) {
+    if (!entries) continue;
+    for (const info of entries) {
+      if (info.family === 'IPv4' && !info.internal && info.address && !info.address.startsWith('169.254.')) {
+        urls.push(`http://${info.address}:${port}`);
+      }
+    }
+  }
+  return Array.from(new Set(urls));
 }
 
 async function findAvailablePort(preferredPort = 3000) {
@@ -150,12 +164,12 @@ async function startNextServer({ appDir, preferredPort = 3000 }) {
   loadEnvironment(appDir);
 
   const requestedPort = await findAvailablePort(preferredPort);
-  console.log(`[Electron Server] Preparing Next.js on port ${requestedPort || 'ephemeral'}...`);
+  console.log(`[Electron Server] Preparing Next.js LAN microserver on port ${requestedPort || 'ephemeral'}...`);
 
   const app = next({
     dev: false,
     dir: appDir,
-    hostname: '127.0.0.1',
+    hostname: '0.0.0.0',
     port: requestedPort || preferredPort,
   });
 
@@ -181,22 +195,29 @@ async function startNextServer({ appDir, preferredPort = 3000 }) {
       if (err && err.code === 'EADDRINUSE' && !retriedEphemeral) {
         retriedEphemeral = true;
         console.warn(`[Electron Server] Port ${requestedPort} became busy; retrying on ephemeral port...`);
-        server.listen(0, '127.0.0.1');
+        server.listen(0, '0.0.0.0');
         return;
       }
       console.error(`[Electron Server] Server error: ${err.message || err}`);
       reject(err);
     });
 
-    server.listen(requestedPort, '127.0.0.1', () => {
+    // Bind 0.0.0.0 so Z108 Android POS terminals on the shop Wi-Fi can use this PC as Priority 1 server
+    server.listen(requestedPort, '0.0.0.0', () => {
       const addr = server.address();
       const actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
+      process.env.GPOWER_SERVER_PORT = String(actualPort);
       const url = `http://127.0.0.1:${actualPort}`;
-      console.log(`[Electron Server] Next.js ready and listening at ${url}`);
+      const lanUrls = getLanIpv4Urls(actualPort);
+      console.log(`[Electron Server] Next.js ready locally at ${url}`);
+      if (lanUrls.length > 0) {
+        console.log(`[Electron Server] LAN Microserver ready for Z108/mobile terminals at: ${lanUrls.join(', ')}`);
+      }
       resolve({
         server,
         port: actualPort,
         url,
+        lanUrls,
       });
     });
   });

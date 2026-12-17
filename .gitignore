@@ -47,6 +47,7 @@ electron_err.log
 # runtime uploads & db backups
 /public/uploads/
 /db_backup/
+/junk/
 
 # vercel
 .vercel

@@ -1,0 +1,171 @@
+import { NextResponse } from 'next/server';
+import crypto from 'crypto';
+import mongoose from 'mongoose';
+import dbConnect from '@/lib/mongodb';
+import Stock from '@/models/Stock';
+import Product from '@/models/Product';
+import { checkAnyServerPermission, checkServerPermission } from '@/lib/auth/serverAuth';
+
+/**
+ * Generates a valid 13-digit EAN-13 barcode using the GS1 in-store prefix "20"
+ * so it scans cleanly on camera scanners, laser guns, and thermal barcode labels.
+ */
+function generateEan13(): string {
+  const randomDigits = Array.from(crypto.randomBytes(10))
+    .map((b) => String(b % 10))
+    .join('');
+  const body12 = `20${randomDigits}`;
+  let sum = 0;
+  for (let i = 0; i < 12; i++) {
+    const digit = parseInt(body12[i], 10);
+    sum += i % 2 === 0 ? digit : digit * 3;
+  }
+  const checkDigit = (10 - (sum % 10)) % 10;
+  return `${body12}${checkDigit}`;
+}
+
+export async function GET(request: Request) {
+  try {
+    const auth = await checkAnyServerPermission(request, [
+      'canSell',
+      'canViewInventory',
+      'canManageInventory',
+    ]);
+    if (!auth.authorized) {
+      return auth.response!;
+    }
+
+    const { searchParams } = new URL(request.url);
+    const code = (searchParams.get('code') || '').trim();
+    if (!code) {
+      return NextResponse.json(
+        { success: false, message: 'Barcode query parameter "code" is required' },
+        { status: 400 }
+      );
+    }
+
+    await dbConnect();
+
+    const [stock, product] = await Promise.all([
+      Stock.findOne({ barcode: code })
+        .select('_id stockname barcode stockprice stockquantity stockweight')
+        .lean(),
+      Product.findOne({ barcode: code })
+        .select('_id productname barcode productprice productweight')
+        .lean(),
+    ]);
+
+    if (stock) {
+      return NextResponse.json({
+        success: true,
+        item: {
+          id: String(stock._id),
+          type: 'Cartons',
+          name: stock.stockname,
+          barcode: stock.barcode,
+          price: stock.stockprice,
+          availableQuantity: stock.stockquantity,
+          weight: stock.stockweight,
+        },
+      });
+    }
+
+    if (product) {
+      return NextResponse.json({
+        success: true,
+        item: {
+          id: String(product._id),
+          type: 'Kilos',
+          name: product.productname,
+          barcode: product.barcode,
+          price: product.productprice,
+          availableQuantity: null,
+          weight: product.productweight,
+        },
+      });
+    }
+
+    return NextResponse.json(
+      { success: false, message: `No stock or product found for barcode "${code}"` },
+      { status: 404 }
+    );
+  } catch {
+    return NextResponse.json(
+      { success: false, message: 'Failed to look up barcode' },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const auth = await checkServerPermission(request, 'canManageInventory');
+    if (!auth.authorized) {
+      return auth.response!;
+    }
+
+    const body = await request.json().catch(() => ({}));
+    const itemId = typeof body?.itemId === 'string' ? body.itemId.trim() : '';
+    const itemType = body?.itemType === 'Cartons' || body?.itemType === 'Kilos' ? body.itemType : null;
+
+    await dbConnect();
+
+    // Generate a unique EAN-13 not currently used by any Stock or Product
+    let candidate = '';
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const code = generateEan13();
+      const [inStock, inProduct] = await Promise.all([
+        Stock.exists({ barcode: code }),
+        Product.exists({ barcode: code }),
+      ]);
+      if (!inStock && !inProduct) {
+        candidate = code;
+        break;
+      }
+    }
+
+    if (!candidate) {
+      return NextResponse.json(
+        { success: false, message: 'Could not generate a unique barcode; please retry' },
+        { status: 500 }
+      );
+    }
+
+    // Optionally assign immediately to an existing stock/product item
+    if (itemId && itemType) {
+      if (!mongoose.Types.ObjectId.isValid(itemId)) {
+        return NextResponse.json(
+          { success: false, message: 'Invalid itemId' },
+          { status: 400 }
+        );
+      }
+
+      if (itemType === 'Cartons') {
+        const updated = await Stock.findByIdAndUpdate(
+          itemId,
+          { $set: { barcode: candidate } },
+          { new: true, runValidators: true }
+        ).lean();
+        if (!updated) {
+          return NextResponse.json({ success: false, message: 'Stock item not found' }, { status: 404 });
+        }
+      } else {
+        const updated = await Product.findByIdAndUpdate(
+          itemId,
+          { $set: { barcode: candidate } },
+          { new: true, runValidators: true }
+        ).lean();
+        if (!updated) {
+          return NextResponse.json({ success: false, message: 'Product not found' }, { status: 404 });
+        }
+      }
+    }
+
+    return NextResponse.json({ success: true, barcode: candidate });
+  } catch {
+    return NextResponse.json(
+      { success: false, message: 'Failed to generate barcode' },
+      { status: 500 }
+    );
+  }
+}

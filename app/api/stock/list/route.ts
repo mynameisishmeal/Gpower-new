@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
     await dbConnect();
 
     const stocks = await Stock.find({})
-      .select('stockname stockprice stockquantity stockweight')
+      .select('stockname barcode stockprice stockquantity stockweight')
       .sort({ stockname: 1 })
       .lean();
 

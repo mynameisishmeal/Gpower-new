@@ -1,7 +1,8 @@
 Add-Type -AssemblyName System.Drawing
 
-$srcPath = "C:\Users\ABROG\Documents\GitHub\Gpower-new\electron\logo.png"
-$destPath = "C:\Users\ABROG\Documents\GitHub\Gpower-new\electron\icon.ico"
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$srcPath = Join-Path $repoRoot "electron\logo.png"
+$destPath = Join-Path $repoRoot "electron\icon.ico"
 
 $srcBmp = [System.Drawing.Bitmap]::FromFile($srcPath)
 $sizes = @(256, 128, 64, 48, 32, 16)

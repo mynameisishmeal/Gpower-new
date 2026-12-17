@@ -1,4 +1,4 @@
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { SignJWT, jwtVerify } from 'jose';
 import crypto from 'crypto';
 
@@ -107,6 +107,21 @@ export async function verifySession(token: string): Promise<SessionData | null> 
 }
 
 export async function getSession(): Promise<SessionData | null> {
+  // 1. Check Authorization: Bearer <token> header first (for native Android / mobile POS clients)
+  try {
+    const hdrs = await headers();
+    const authHeader = hdrs.get('authorization');
+    if (authHeader && /^Bearer\s+/i.test(authHeader)) {
+      const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+      if (bearerToken) {
+        return verifySession(bearerToken);
+      }
+    }
+  } catch {
+    // Fall through to cookie check if headers() is unavailable
+  }
+
+  // 2. Fall back to HttpOnly session cookie (for Web & Electron desktop clients)
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
 

@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
-import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 import { Plus, Trash2, TrendingDown, Loader2 } from 'lucide-react';
 import { useConfirmModal } from '@/components/ConfirmModal';
 
@@ -53,8 +53,7 @@ export default function ExpensesPage() {
     notes: '',
   });
 
-  const canManageFinance =
-    role.trim().toLowerCase() === 'sadmin' || permissions.canManageFinance === true;
+  const canManageFinance = isSuperAdminRole(role) || permissions.canManageFinance === true;
 
   const fetchExpenses = useCallback(async () => {
     setLoading(true);

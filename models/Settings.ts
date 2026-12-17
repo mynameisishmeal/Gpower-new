@@ -1,4 +1,5 @@
 import mongoose, { Schema, Model } from 'mongoose';
+import { IServerEndpoint } from '@/types';
 
 export interface ISettings {
   _id?: string;
@@ -31,13 +32,15 @@ export interface ISettings {
   showPaymentMethod?: boolean;
   autoCut?: boolean;
   lineSpacing?: number; // 0=tight, 1=normal, 2=loose
+  // Multi-server automatic failover list synced to Android POS / mobile clients
+  serverEndpoints?: IServerEndpoint[];
   createdAt?: Date;
   updatedAt?: Date;
 }
 
 const SettingsSchema = new Schema<ISettings>(
   {
-    singletonKey: { type: String, default: 'global', unique: true },
+    singletonKey: { type: String, default: 'global', enum: ['global'], unique: true },
     storeName: { type: String, required: true, default: 'GPOWER CRM' },
     storeLogo: { type: String },
     storeAddress: { type: String },
@@ -56,7 +59,7 @@ const SettingsSchema = new Schema<ISettings>(
     priceSize: { type: Number, default: 0, min: 0, max: 3 },
     totalSize: { type: Number, default: 2, min: 0, max: 3 },
     footerSize: { type: Number, default: 0, min: 0, max: 3 },
-    paperWidth: { type: Number, default: 58 },
+    paperWidth: { type: Number, default: 58, enum: [58, 80] },
     showLogo: { type: Boolean, default: false },
     showDateTime: { type: Boolean, default: true },
     showSeller: { type: Boolean, default: true },
@@ -65,6 +68,20 @@ const SettingsSchema = new Schema<ISettings>(
     showPaymentMethod: { type: Boolean, default: true },
     autoCut: { type: Boolean, default: true },
     lineSpacing: { type: Number, default: 1, min: 0, max: 2 },
+    serverEndpoints: [
+      {
+        id: { type: String, required: true, trim: true },
+        name: { type: String, required: true, trim: true },
+        url: { type: String, required: true, trim: true },
+        type: {
+          type: String,
+          enum: ['local-pc', 'vps', 'vercel', 'custom'],
+          default: 'custom',
+        },
+        priority: { type: Number, required: true, min: 1, max: 99, default: 1 },
+        enabled: { type: Boolean, default: true },
+      },
+    ],
   },
   { timestamps: true }
 );

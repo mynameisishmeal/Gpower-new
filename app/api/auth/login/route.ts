@@ -67,6 +67,7 @@ export async function POST(request: NextRequest) {
       permissions: user.permissions as Record<string, boolean> | undefined,
     });
 
+    const includeToken = body?.includeToken === true;
     const userIdStr = user._id.toString();
     const response = NextResponse.json<ApiResponse>({
       success: true,
@@ -79,6 +80,7 @@ export async function POST(request: NextRequest) {
         firstname: user.firstname,
         lastname: user.lastname,
         permissions: user.permissions,
+        ...(includeToken ? { token } : {}),
       },
     });
 

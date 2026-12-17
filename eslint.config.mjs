@@ -15,6 +15,7 @@ const eslintConfig = defineConfig([
     "electron/**",
     "*.js",
     "scripts/**",
+    "junk/**",
     "next-env.d.ts",
   ]),
 ]);

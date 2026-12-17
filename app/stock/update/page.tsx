@@ -1,8 +1,8 @@
 'use client';
 
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Save, ArrowLeft, Loader2 } from 'lucide-react';
+import { Save, ArrowLeft, Loader2, Sparkles } from 'lucide-react';
 import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
@@ -13,6 +13,13 @@ function UpdateStockForm() {
   const searchParams = useSearchParams();
   const id = searchParams.get('id');
   const { showToast, ToastContainer } = useToast();
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
 
   const { isAuthorized, loading: authLoading } = usePageGuard({
     requiredPermission: 'canManageInventory',
@@ -21,11 +28,13 @@ function UpdateStockForm() {
 
   const [formData, setFormData] = useState({
     stockname: '',
+    barcode: '',
     stockprice: '',
     stockquantity: '',
     stockweight: '',
   });
   const [submitting, setSubmitting] = useState(false);
+  const [generatingBarcode, setGeneratingBarcode] = useState(false);
   const [fetchingStock, setFetchingStock] = useState(true);
   const [notFound, setNotFound] = useState(false);
 
@@ -60,6 +69,7 @@ function UpdateStockForm() {
         if (stock) {
           setFormData({
             stockname: String(stock.stockname ?? ''),
+            barcode: String(stock.barcode ?? ''),
             stockprice: String(stock.stockprice ?? ''),
             stockquantity: String(stock.stockquantity ?? ''),
             stockweight: String(stock.stockweight ?? ''),
@@ -84,6 +94,29 @@ function UpdateStockForm() {
     };
   }, [id, isAuthorized, showToast]);
 
+  const handleGenerateBarcode = async () => {
+    if (generatingBarcode) return;
+    setGeneratingBarcode(true);
+    try {
+      const res = await fetch('/api/inventory/barcode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.barcode) {
+        setFormData((prev) => ({ ...prev, barcode: data.barcode }));
+        showToast(`Generated barcode: ${data.barcode}`, 'success');
+      } else {
+        showToast(data.message || 'Failed to generate barcode', 'error');
+      }
+    } catch {
+      showToast('Network error generating barcode', 'error');
+    } finally {
+      setGeneratingBarcode(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAuthorized || !id || submitting) return;
@@ -101,7 +134,7 @@ function UpdateStockForm() {
       if (res.ok && data.success) {
         succeeded = true;
         showToast('Stock updated successfully!', 'success');
-        setTimeout(() => {
+        redirectTimerRef.current = setTimeout(() => {
           router.push('/stock');
         }, 600);
       } else {
@@ -179,6 +212,29 @@ function UpdateStockForm() {
                     value={formData.stockname}
                     onChange={(e) => setFormData({ ...formData, stockname: e.target.value })}
                   />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Barcode (Optional — Scan or Generate)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="Scan barcode or leave blank"
+                      className="flex-1 p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none font-mono"
+                      value={formData.barcode}
+                      onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerateBarcode()}
+                      disabled={generatingBarcode}
+                      className="px-4 py-3 bg-indigo-600 text-white rounded-lg font-semibold hover:bg-indigo-700 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Sparkles className="h-4 w-4" />
+                      {generatingBarcode ? '...' : 'Generate'}
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">

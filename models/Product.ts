@@ -1,10 +1,23 @@
 import mongoose, { Schema, Model } from 'mongoose';
 import { IProduct } from '@/types';
 
+const emptyToUndefined = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
 const ProductSchema = new Schema<IProduct>({
   unique_id: { type: Number },
   email: { type: String },
   productname: { type: String, required: true, trim: true, index: true },
+  barcode: {
+    type: String,
+    trim: true,
+    unique: true,
+    sparse: true,
+    set: emptyToUndefined,
+  },
   productprice: { type: Number, required: true, min: 0 },
   productquantity: { type: Number, default: 0, min: 0 },
   productweight: { type: Number, required: true, min: 0 },

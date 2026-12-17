@@ -29,8 +29,10 @@ export default function DbStatusIndicator() {
   const [lastChecked, setLastChecked] = useState<string>('');
   // Only auto-expand once per outage transition so dismissing stays dismissed
   const hasAutoExpandedRef = useRef(false);
+  const lastCheckAtRef = useRef(0);
 
   const checkConnection = useCallback(async () => {
+    lastCheckAtRef.current = Date.now();
     setLoading(true);
     try {
       const res = await fetch('/api/health/db', { cache: 'no-store' });
@@ -73,15 +75,32 @@ export default function DbStatusIndicator() {
   }, []);
 
   useEffect(() => {
+    const POLL_INTERVAL_MS = 60_000;
+    const RESUME_COOLDOWN_MS = 15_000;
+
     const initTimer = setTimeout(() => {
-      void checkConnection();
+      if (!document.hidden) {
+        void checkConnection();
+      }
     }, 0);
+
     const interval = setInterval(() => {
-      void checkConnection();
-    }, 30000);
+      if (!document.hidden) {
+        void checkConnection();
+      }
+    }, POLL_INTERVAL_MS);
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden && Date.now() - lastCheckAtRef.current >= RESUME_COOLDOWN_MS) {
+        void checkConnection();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       clearTimeout(initTimer);
       clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [checkConnection]);
 

@@ -1,8 +1,21 @@
 import mongoose, { Schema, Model } from 'mongoose';
 import { IStock } from '@/types';
 
+const emptyToUndefined = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
 const StockSchema = new Schema<IStock>({
   stockname: { type: String, required: true, trim: true, index: true },
+  barcode: {
+    type: String,
+    trim: true,
+    unique: true,
+    sparse: true,
+    set: emptyToUndefined,
+  },
   email: { type: String },
   stockprice: { type: Number, required: true, min: 0 },
   stockquantity: { type: Number, required: true, min: 0, index: true },

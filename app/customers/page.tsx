@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { UserPlus, Search, Edit, Trash2, Loader2, X } from 'lucide-react';
 import { useToast } from '@/components/Toast';
 import { useConfirmModal } from '@/components/ConfirmModal';
-import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 
 interface CustomerRow {
   _id: string;
@@ -37,8 +37,7 @@ export default function CustomersPage() {
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const canManage =
-    role.trim().toLowerCase() === 'sadmin' || permissions.canManageCustomers === true;
+  const canManage = isSuperAdminRole(role) || permissions.canManageCustomers === true;
 
   const fetchCustomers = useCallback(async () => {
     setLoading(true);

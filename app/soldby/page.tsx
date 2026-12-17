@@ -20,23 +20,32 @@ function SoldByContent() {
     redirectTo: '/dashboard',
   });
   const searchParams = useSearchParams();
+  const sellerParam = searchParams.get('seller')?.trim() || '';
   const [sales, setSales] = useState<SaleRow[]>([]);
-  const [seller, setSeller] = useState('');
   const [totalAmount, setTotalAmount] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
-  const [page, setPage] = useState(1);
+  // Key pagination by seller so changing ?seller= automatically resets to page 1 without setState-in-effect
+  const [pageState, setPageState] = useState<{ seller: string; page: number }>({
+    seller: sellerParam,
+    page: 1,
+  });
+  const page = pageState.seller === sellerParam ? pageState.page : 1;
+  const setPage = (updater: (prev: number) => number) => {
+    setPageState((prev) => {
+      const base = prev.seller === sellerParam ? prev.page : 1;
+      return { seller: sellerParam, page: updater(base) };
+    });
+  };
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isAuthorized) return;
-    const sellerParam = searchParams.get('seller')?.trim() || '';
     const controller = new AbortController();
     let active = true;
 
     const load = async () => {
-      setSeller(sellerParam);
       setError(null);
 
       if (!sellerParam) {
@@ -80,7 +89,7 @@ function SoldByContent() {
       active = false;
       controller.abort();
     };
-  }, [searchParams, page, isAuthorized]);
+  }, [sellerParam, page, isAuthorized]);
 
   if (authLoading || !isAuthorized) {
     return (
@@ -95,7 +104,7 @@ function SoldByContent() {
       <Navigation />
       <div className="max-w-6xl mx-auto p-6">
         <h1 className="text-2xl font-bold mb-2">
-          {seller ? `Sales by ${seller}` : 'Seller Sales Report'}
+          {sellerParam ? `Sales by ${sellerParam}` : 'Seller Sales Report'}
         </h1>
         <p className="text-sm text-gray-600 mb-4">
           {totalCount.toLocaleString()} total record(s)
@@ -107,7 +116,7 @@ function SoldByContent() {
           </div>
         )}
 
-        {!seller ? (
+        {!sellerParam ? (
           <div className="bg-white rounded-xl border p-8 text-center text-gray-500">
             No seller parameter provided. Pass <code>?seller=email@example.com</code>.
           </div>
@@ -130,7 +139,7 @@ function SoldByContent() {
                   {sales.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="p-6 text-center text-gray-500">
-                        No sales recorded for {seller}.
+                        No sales recorded for {sellerParam}.
                       </td>
                     </tr>
                   ) : (

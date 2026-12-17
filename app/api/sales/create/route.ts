@@ -6,6 +6,7 @@ import Stock from '@/models/Stock';
 import Product from '@/models/Product';
 import Customer from '@/models/Customer';
 import Credit from '@/models/Credit';
+import IdempotencyKey from '@/models/IdempotencyKey';
 import { getNextSaleNo } from '@/models/Counter';
 import { ApiResponse, IPaymentMethod } from '@/types';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
@@ -72,6 +73,20 @@ export async function POST(request: NextRequest) {
   let createdSharedId: string | null = null;
   let salesInserted = false;
   let customerPurchaseIncrement: { customerId: string; amount: number } | null = null;
+  let claimedIdempotencyId: string | null = null;
+  let idempotencyCompleted = false;
+
+  const releaseIdempotencyClaim = async () => {
+    if (claimedIdempotencyId && !idempotencyCompleted) {
+      const keyToRelease = claimedIdempotencyId;
+      claimedIdempotencyId = null;
+      try {
+        await IdempotencyKey.deleteOne({ _id: keyToRelease, status: 'in_progress' });
+      } catch {
+        // best-effort cleanup
+      }
+    }
+  };
 
   const rollbackStocks = async () => {
     while (decrementedStocks.length > 0) {
@@ -103,12 +118,29 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { data, paymentDetails, discount = 0, customerName } = body as {
+    const { data, paymentDetails, discount = 0, customerName, clientRequestId } = body as {
       data?: RawSaleItem[];
       paymentDetails?: unknown;
       discount?: unknown;
       customerName?: unknown;
+      clientRequestId?: unknown;
     };
+
+    const rawIdemKey =
+      typeof clientRequestId === 'string' && clientRequestId.trim()
+        ? clientRequestId.trim()
+        : (request.headers.get('x-idempotency-key') || '').trim();
+    const safeClientRequestId =
+      rawIdemKey.length >= 8 && rawIdemKey.length <= 128 && /^[a-zA-Z0-9._:-]+$/.test(rawIdemKey)
+        ? rawIdemKey
+        : '';
+
+    if (rawIdemKey && !safeClientRequestId) {
+      return NextResponse.json<ApiResponse>(
+        { success: false, message: 'Invalid clientRequestId format' },
+        { status: 400 }
+      );
+    }
 
     if (!Array.isArray(data) || data.length === 0) {
       return NextResponse.json<ApiResponse>(
@@ -313,6 +345,38 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // 4b. Atomic idempotency claim (prevents duplicate sales on failover retries across servers)
+    if (safeClientRequestId) {
+      const lockId = `sale:${safeClientRequestId}`;
+      try {
+        await IdempotencyKey.create({ _id: lockId, status: 'in_progress' });
+        claimedIdempotencyId = lockId;
+      } catch (dupErr: unknown) {
+        const code = (dupErr as { code?: number })?.code;
+        if (code === 11000) {
+          const existingLock = await IdempotencyKey.findById(lockId).lean();
+          if (existingLock?.status === 'completed' && existingLock.response) {
+            return NextResponse.json<ApiResponse>({
+              success: true,
+              message: 'Sale already recorded (idempotent replay)',
+              data: {
+                ...(existingLock.response as Record<string, unknown>),
+                idempotentReplay: true,
+              },
+            });
+          }
+          return NextResponse.json<ApiResponse>(
+            {
+              success: false,
+              message: 'This sale request is already being processed. Please wait and check receipts.',
+            },
+            { status: 409 }
+          );
+        }
+        throw dupErr;
+      }
+    }
+
     // 5. Atomically deduct carton stocks with conditional $gte guard to prevent negative inventory races
     for (const [stockname, totalQty] of requiredCartonTotals) {
       const updatedStock = await Stock.findOneAndUpdate(
@@ -322,6 +386,7 @@ export async function POST(request: NextRequest) {
       );
       if (!updatedStock) {
         await rollbackStocks();
+        await releaseIdempotencyClaim();
         return NextResponse.json<ApiResponse>(
           { success: false, message: `Insufficient stock for ${stockname} (concurrent update)` },
           { status: 409 }
@@ -399,6 +464,7 @@ export async function POST(request: NextRequest) {
           customerName: trimmedCustomerName || undefined,
           customerId,
           weightDeducted: false,
+          ...(safeClientRequestId ? { clientRequestId: safeClientRequestId } : {}),
         });
       }
     }
@@ -421,23 +487,34 @@ export async function POST(request: NextRequest) {
       });
     }
 
+    const responseData = {
+      sharedId,
+      saleNo: nextSaleNo,
+      subtotal,
+      discount: discountAmount,
+      total: finalTotal,
+      items: normalizedItems,
+      payments,
+      customerName: trimmedCustomerName || undefined,
+      datentime,
+    };
+
+    if (claimedIdempotencyId) {
+      idempotencyCompleted = true;
+      await IdempotencyKey.updateOne(
+        { _id: claimedIdempotencyId },
+        { $set: { status: 'completed', response: responseData } }
+      ).catch(() => {});
+    }
+
     return NextResponse.json<ApiResponse>({
       success: true,
       message: 'Sales created successfully',
-      data: {
-        sharedId,
-        saleNo: nextSaleNo,
-        subtotal,
-        discount: discountAmount,
-        total: finalTotal,
-        items: normalizedItems,
-        payments,
-        customerName: trimmedCustomerName || undefined,
-        datentime,
-      },
+      data: responseData,
     });
   } catch (error: unknown) {
     // Full compensating rollback in reverse order if Sales/Credit/Customer step failed
+    await releaseIdempotencyClaim();
     if (salesInserted && createdSharedId) {
       try {
         await Sales.deleteMany({ sharedid: createdSharedId });

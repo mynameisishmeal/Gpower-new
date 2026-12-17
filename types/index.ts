@@ -38,6 +38,7 @@ export interface IUser {
 export interface IStock {
   _id?: string;
   stockname: string;
+  barcode?: string;
   email?: string;
   stockprice: number;
   stockquantity: number;
@@ -51,10 +52,20 @@ export interface IProduct {
   unique_id?: number;
   email?: string;
   productname: string;
+  barcode?: string;
   productprice: number;
   productquantity?: number;
   productweight: number;
   regtime?: Date;
+}
+
+export interface IServerEndpoint {
+  id: string;
+  name: string;
+  url: string;
+  type: 'local-pc' | 'vps' | 'vercel' | 'custom';
+  priority: number;
+  enabled: boolean;
 }
 
 // Payment Method Types
@@ -84,6 +95,7 @@ export interface ISale {
   customerName?: string;
   customerId?: string;
   weightDeducted?: boolean;
+  clientRequestId?: string;
 }
 
 // Customer Types

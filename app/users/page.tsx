@@ -6,7 +6,7 @@ import Navigation from '@/components/Navigation';
 import { Users, UserPlus, Edit, Trash2, User, Loader2, Lock, Search, X } from 'lucide-react';
 import { useToast } from '@/components/Toast';
 import { useConfirmModal } from '@/components/ConfirmModal';
-import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 
 interface UserRow {
   _id: string;
@@ -37,8 +37,7 @@ export default function UsersPage() {
   const [promotingId, setPromotingId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
 
-  const normalizedRole = currentRoleRaw.trim().toLowerCase();
-  const isSuperAdmin = normalizedRole === 'sadmin' || normalizedRole === 'super admin';
+  const isSuperAdmin = isSuperAdminRole(currentRoleRaw);
   const currentUserEmail = (currentUser?.email || '').trim().toLowerCase();
 
   const fetchUsers = useCallback(async () => {
@@ -69,7 +68,7 @@ export default function UsersPage() {
       return;
     }
 
-    const isTargetSuperAdmin = (targetRole || '').trim().toLowerCase() === 'sadmin';
+    const isTargetSuperAdmin = isSuperAdminRole(targetRole);
     if (!isSuperAdmin && isTargetSuperAdmin) {
       showToast('Access denied! Regular admins cannot delete Super Admin accounts.', 'error');
       return;
@@ -137,12 +136,13 @@ export default function UsersPage() {
   };
 
   const getRoleBadge = (role: string) => {
+    const normalized = isSuperAdminRole(role) ? 'sadmin' : (role || '').trim().toLowerCase();
     const styles: Record<string, string> = {
       sadmin: 'bg-purple-100 text-purple-700',
       admin: 'bg-blue-100 text-blue-700',
       worker: 'bg-green-100 text-green-700',
     };
-    return styles[(role || '').trim().toLowerCase()] || 'bg-gray-100 text-gray-700';
+    return styles[normalized] || 'bg-gray-100 text-gray-700';
   };
 
   const filteredUsers = users.filter((user) => {
@@ -162,16 +162,12 @@ export default function UsersPage() {
 
   if (authLoading || !isAuthorized) {
     return (
-      <>
-        <ToastContainer />
-        <Navigation />
-        <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
-          <div className="text-center text-gray-500">
-            <Loader2 className="h-10 w-10 animate-spin text-blue-600 mx-auto mb-3" />
-            <p>Verifying permissions...</p>
-          </div>
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
+        <div className="text-center text-gray-500">
+          <Loader2 className="h-10 w-10 animate-spin text-blue-600 mx-auto mb-3" />
+          <p>Verifying permissions...</p>
         </div>
-      </>
+      </div>
     );
   }
 
@@ -287,9 +283,11 @@ export default function UsersPage() {
                   </thead>
                   <tbody>
                     {filteredUsers.map((user) => {
-                      const targetRole = (user.role || '').trim().toLowerCase();
+                      const targetRole = isSuperAdminRole(user.role)
+                        ? 'sadmin'
+                        : (user.role || 'worker').trim().toLowerCase();
                       const isSelf = (user.email || '').trim().toLowerCase() === currentUserEmail;
-                      const isProtectedFromAdmin = !isSuperAdmin && targetRole === 'sadmin';
+                      const isProtectedFromAdmin = !isSuperAdmin && isSuperAdminRole(user.role);
 
                       return (
                         <tr key={user._id} className="border-t border-gray-200 hover:bg-gray-50">

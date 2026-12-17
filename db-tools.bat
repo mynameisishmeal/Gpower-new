@@ -29,7 +29,7 @@ goto menu
 cls
 echo Building database indexes...
 echo.
-start /min cmd /c "node scripts/buildIndexes.js && pause"
+start /min cmd /c "node scripts/buildIndexes.js & pause"
 echo.
 echo Script running in minimized window...
 echo Check the minimized window for progress.
@@ -46,7 +46,7 @@ echo The oldest entry will be kept and references migrated.
 echo.
 set /p confirm="Continue? (Y/N): "
 if /i "%confirm%"=="Y" (
-    start /min cmd /c "node scripts/removeDuplicateCustomers.js && pause"
+    start /min cmd /c "node scripts/removeDuplicateCustomers.js & pause"
     echo.
     echo Script running in minimized window...
     echo Check the minimized window for progress.

@@ -1,11 +1,11 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Navigation from '@/components/Navigation';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useToast } from '@/components/Toast';
-import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 
 const CURRENT_YEAR = new Date().getFullYear();
 
@@ -20,6 +20,13 @@ export default function CreateUserPage() {
     redirectTo: '/dashboard',
   });
   const { showToast, ToastContainer } = useToast();
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
 
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -82,7 +89,7 @@ export default function CreateUserPage() {
       if (res.ok) {
         succeeded = true;
         showToast('User created successfully!', 'success');
-        setTimeout(() => router.push('/users'), 800);
+        redirectTimerRef.current = setTimeout(() => router.push('/users'), 800);
       } else {
         const data = await res.json().catch(() => ({}));
         showToast(data.error || data.message || 'Failed to create user', 'error');
@@ -98,20 +105,16 @@ export default function CreateUserPage() {
 
   if (authLoading || !isAuthorized) {
     return (
-      <>
-        <ToastContainer />
-        <Navigation />
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-          <div className="text-center text-gray-500">
-            <Loader2 className="h-10 w-10 animate-spin text-blue-600 mx-auto mb-3" />
-            <p>Verifying permissions...</p>
-          </div>
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="text-center text-gray-500">
+          <Loader2 className="h-10 w-10 animate-spin text-blue-600 mx-auto mb-3" />
+          <p>Verifying permissions...</p>
         </div>
-      </>
+      </div>
     );
   }
 
-  const isSuperAdmin = currentUserRole.trim().toLowerCase() === 'sadmin';
+  const isSuperAdmin = isSuperAdminRole(currentUserRole);
 
   return (
     <>

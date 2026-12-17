@@ -1,8 +1,11 @@
 import { NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import Stock from '@/models/Stock';
+import Product from '@/models/Product';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
 import { escapeRegex, parseFiniteNumber } from '@/lib/dateUtils';
+
+const BARCODE_RE = /^[a-zA-Z0-9._-]{3,64}$/;
 
 export async function POST(request: Request) {
   try {
@@ -13,12 +16,19 @@ export async function POST(request: Request) {
 
     const body = await request.json().catch(() => null);
     const stockname = typeof body?.stockname === 'string' ? body.stockname.trim() : '';
+    const barcode = typeof body?.barcode === 'string' ? body.barcode.trim() : '';
     const stockprice = parseFiniteNumber(body?.stockprice);
     const stockquantity = parseFiniteNumber(body?.stockquantity);
     const stockweight = parseFiniteNumber(body?.stockweight);
 
     if (!stockname) {
       return NextResponse.json({ error: 'Stock name is required' }, { status: 400 });
+    }
+    if (barcode && !BARCODE_RE.test(barcode)) {
+      return NextResponse.json(
+        { error: 'Barcode must be 3-64 characters (letters, digits, ., _, or -)' },
+        { status: 400 }
+      );
     }
     if (stockprice === null || stockprice < 0) {
       return NextResponse.json({ error: 'Valid non-negative stock price is required' }, { status: 400 });
@@ -42,8 +52,26 @@ export async function POST(request: Request) {
       );
     }
 
+    if (barcode) {
+      const [dupStockBarcode, dupProductBarcode] = await Promise.all([
+        Stock.findOne({ barcode }).select('stockname').lean(),
+        Product.findOne({ barcode }).select('productname').lean(),
+      ]);
+      if (dupStockBarcode || dupProductBarcode) {
+        return NextResponse.json(
+          {
+            error: `Barcode "${barcode}" is already assigned to "${
+              dupStockBarcode?.stockname || dupProductBarcode?.productname
+            }"`,
+          },
+          { status: 409 }
+        );
+      }
+    }
+
     const stock = await Stock.create({
       stockname,
+      ...(barcode ? { barcode } : {}),
       email: auth.user.email,
       stockprice,
       stockquantity,
@@ -51,7 +79,10 @@ export async function POST(request: Request) {
     });
 
     return NextResponse.json({ success: true, stock }, { status: 201 });
-  } catch {
+  } catch (error: unknown) {
+    if ((error as { code?: number })?.code === 11000) {
+      return NextResponse.json({ error: 'Duplicate stock name or barcode' }, { status: 409 });
+    }
     return NextResponse.json({ error: 'Failed to create stock' }, { status: 500 });
   }
 }

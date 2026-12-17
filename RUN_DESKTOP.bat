@@ -1,20 +1,15 @@
 @echo off
-title Gpower CRM - Desktop App
+title Gpower CRM - Desktop App (Dev)
 color 0B
 cd /d "%~dp0"
 
 echo ===================================================
-echo Starting Gpower CRM Desktop App...
+echo Starting Gpower CRM Desktop App (Development Mode)
 echo ===================================================
 
 if not exist "node_modules\" (
     echo Installing dependencies...
     call npm install
-)
-
-if not exist ".next\" (
-    echo Building application...
-    call npm run build
 )
 
 echo Launching Electron Desktop App...

@@ -23,6 +23,7 @@ const SalesSchema = new Schema<ISale>({
   customerName: { type: String, index: true },
   customerId: { type: String, index: true },
   weightDeducted: { type: Boolean, default: false },
+  clientRequestId: { type: String, index: true, sparse: true },
 });
 
 // Compound indexes for common queries

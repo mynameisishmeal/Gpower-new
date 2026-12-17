@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
-import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 import {
   Shield,
   Save,
@@ -104,7 +104,7 @@ export default function PermissionsPage() {
         }
 
         const managedUsers: ManagedUser[] = Array.isArray(data.users)
-          ? data.users.filter((u: ManagedUser) => (u.role || '').trim().toLowerCase() !== 'sadmin')
+          ? data.users.filter((u: ManagedUser) => !isSuperAdminRole(u.role))
           : [];
         setUsers(managedUsers);
         if (managedUsers.length > 0) {
@@ -234,16 +234,12 @@ export default function PermissionsPage() {
 
   if (authLoading || !isAuthorized) {
     return (
-      <>
-        <ToastContainer />
-        <Navigation />
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-          <div className="text-center text-gray-500">
-            <Loader2 className="h-10 w-10 animate-spin text-blue-600 mx-auto mb-3" />
-            <p>Verifying Super Admin permissions...</p>
-          </div>
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="text-center text-gray-500">
+          <Loader2 className="h-10 w-10 animate-spin text-blue-600 mx-auto mb-3" />
+          <p>Verifying Super Admin permissions...</p>
         </div>
-      </>
+      </div>
     );
   }
 

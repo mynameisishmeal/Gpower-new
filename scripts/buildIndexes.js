@@ -6,6 +6,10 @@ require('dotenv').config({ path: '.env.local' });
 
 async function buildIndexes() {
   try {
+    if (!process.env.MONGODB_URI) {
+      throw new Error('MONGODB_URI is not set in .env.local');
+    }
+
     console.log('🔌 Connecting to MongoDB...');
 
     await mongoose.connect(process.env.MONGODB_URI, {
@@ -18,12 +22,22 @@ async function buildIndexes() {
 
     console.log('\n📊 Building indexes...\n');
 
+    // User indexes
+    console.log('Building User indexes...');
+    try {
+      await db.collection('users').createIndex({ email: 1 }, { unique: true });
+    } catch (e) {
+      console.log(`⚠️  User email unique index skipped: ${e.message}`);
+    }
+    console.log('✅ User indexes created');
+
     // Stock indexes
     console.log('Building Stock indexes...');
     await db.collection('stocks').createIndex({ stockname: 1 });
     await db.collection('stocks').createIndex({ stockquantity: 1 });
     await db.collection('stocks').createIndex({ regtime: -1 });
     await db.collection('stocks').createIndex({ stockname: 1, regtime: -1 });
+    await db.collection('stocks').createIndex({ barcode: 1 }, { unique: true, sparse: true });
     console.log('✅ Stock indexes created');
 
     // Product indexes
@@ -31,11 +45,17 @@ async function buildIndexes() {
     await db.collection('products').createIndex({ productname: 1 });
     await db.collection('products').createIndex({ regtime: -1 });
     await db.collection('products').createIndex({ productname: 1, regtime: -1 });
+    await db.collection('products').createIndex({ barcode: 1 }, { unique: true, sparse: true });
     console.log('✅ Product indexes created');
 
     // Customer indexes (avoid conflicting non-unique name_1 vs collated unique name index)
     console.log('Building Customer indexes...');
     await db.collection('customers').createIndex({ email: 1 }, { sparse: true });
+    try {
+      await db.collection('customers').createIndex({ phone: 1 }, { unique: true, sparse: true });
+    } catch (e) {
+      console.log(`⚠️  Customer phone unique index skipped: ${e.message}`);
+    }
     await db.collection('customers').createIndex({ createdAt: -1 });
     await db.collection('customers').createIndex({ lastPurchaseDate: -1 });
     await db.collection('customers').createIndex({ name: 1, createdAt: -1 });
@@ -81,11 +101,13 @@ async function buildIndexes() {
     await db.collection('sales').createIndex({ saledate: -1, seller: 1 });
     await db.collection('sales').createIndex({ seller: 1, saledate: -1 });
     await db.collection('sales').createIndex({ sharedid: 1, saledate: -1 });
+    await db.collection('sales').createIndex({ clientRequestId: 1 }, { sparse: true });
     console.log('✅ Sales indexes created');
 
     // Credit indexes
     console.log('Building Credit indexes...');
     await db.collection('credits').createIndex({ customerId: 1 });
+    await db.collection('credits').createIndex({ customerName: 1 });
     await db.collection('credits').createIndex({ saleId: 1 });
     await db.collection('credits').createIndex({ status: 1 });
     await db.collection('credits').createIndex({ saleDate: -1 });
@@ -96,6 +118,26 @@ async function buildIndexes() {
     await db.collection('expenses').createIndex({ expenseDate: -1 });
     await db.collection('expenses').createIndex({ category: 1 });
     console.log('✅ Expense indexes created');
+
+    // Printer indexes
+    console.log('Building Printer indexes...');
+    await db.collection('printers').createIndex({ email: 1 });
+    console.log('✅ Printer indexes created');
+
+    // Settings singleton index
+    console.log('Building Settings indexes...');
+    try {
+      await db.collection('settings').createIndex({ singletonKey: 1 }, { unique: true });
+    } catch (e) {
+      console.log(`⚠️  Settings singletonKey index skipped: ${e.message}`);
+    }
+    console.log('✅ Settings indexes created');
+
+    // IdempotencyKey indexes (used by offline POS sync / Android client)
+    console.log('Building IdempotencyKey indexes...');
+    await db.collection('idempotencykeys').createIndex({ key: 1 }, { unique: true });
+    await db.collection('idempotencykeys').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    console.log('✅ IdempotencyKey indexes created');
 
     console.log('\n🎉 All indexes built successfully!\n');
 

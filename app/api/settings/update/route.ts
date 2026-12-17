@@ -124,6 +124,89 @@ export async function POST(req: NextRequest) {
       updates.lineSpacing = spacing;
     }
 
+    if (body.serverEndpoints !== undefined) {
+      if (!Array.isArray(body.serverEndpoints) || body.serverEndpoints.length > 20) {
+        return NextResponse.json(
+          { success: false, message: 'serverEndpoints must be an array of at most 20 servers' },
+          { status: 400 }
+        );
+      }
+      const VALID_TYPES = new Set(['local-pc', 'vps', 'vercel', 'custom']);
+      const seenIds = new Set<string>();
+      const cleanedServers: Array<{
+        id: string;
+        name: string;
+        url: string;
+        type: 'local-pc' | 'vps' | 'vercel' | 'custom';
+        priority: number;
+        enabled: boolean;
+      }> = [];
+
+      for (let i = 0; i < body.serverEndpoints.length; i++) {
+        const entry = body.serverEndpoints[i] as Record<string, unknown> | null;
+        if (!entry || typeof entry !== 'object') {
+          return NextResponse.json(
+            { success: false, message: `Invalid server entry at index ${i}` },
+            { status: 400 }
+          );
+        }
+        const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+        const rawUrl = typeof entry.url === 'string' ? entry.url.trim().replace(/\/+$/, '') : '';
+        const type =
+          typeof entry.type === 'string' && VALID_TYPES.has(entry.type)
+            ? (entry.type as 'local-pc' | 'vps' | 'vercel' | 'custom')
+            : 'custom';
+        const priority = parseFiniteNumber(entry.priority ?? i + 1);
+        const enabled = typeof entry.enabled === 'boolean' ? entry.enabled : true;
+        const id =
+          typeof entry.id === 'string' && entry.id.trim()
+            ? entry.id.trim().slice(0, 64)
+            : `srv-${i + 1}`;
+
+        if (!name || name.length > 80) {
+          return NextResponse.json(
+            { success: false, message: 'Each server must have a name (1-80 chars)' },
+            { status: 400 }
+          );
+        }
+        let parsedUrl: URL;
+        try {
+          parsedUrl = new URL(rawUrl);
+        } catch {
+          return NextResponse.json(
+            { success: false, message: `Invalid URL for server "${name}"` },
+            { status: 400 }
+          );
+        }
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+          return NextResponse.json(
+            { success: false, message: `Server "${name}" URL must use http:// or https://` },
+            { status: 400 }
+          );
+        }
+        if (priority === null || !Number.isInteger(priority) || priority < 1 || priority > 99) {
+          return NextResponse.json(
+            { success: false, message: `Priority for "${name}" must be an integer between 1 and 99` },
+            { status: 400 }
+          );
+        }
+        const uniqueId = seenIds.has(id) ? `${id}-${i + 1}` : id;
+        seenIds.add(uniqueId);
+
+        cleanedServers.push({
+          id: uniqueId,
+          name,
+          url: parsedUrl.origin + parsedUrl.pathname.replace(/\/+$/, ''),
+          type,
+          priority,
+          enabled,
+        });
+      }
+
+      cleanedServers.sort((a, b) => a.priority - b.priority);
+      updates.serverEndpoints = cleanedServers;
+    }
+
     if (Object.keys(updates).length === 0) {
       return NextResponse.json(
         { success: false, message: 'No valid settings fields provided to update' },

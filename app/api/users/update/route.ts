@@ -110,17 +110,15 @@ export async function PUT(request: Request) {
     }
 
     // Update password only when a non-empty, non-masked password string is provided
-    if (typeof body.password === 'string') {
-      const trimmedPass = body.password.trim();
-      if (trimmedPass && trimmedPass !== '••••••••') {
-        if (trimmedPass.length < 4) {
-          return NextResponse.json(
-            { error: 'Password must be at least 4 characters' },
-            { status: 400 }
-          );
-        }
-        updates.password = await hashPassword(trimmedPass);
+    // Preserve exact characters (no .trim()) to match users/create and auth/login
+    if (typeof body.password === 'string' && body.password.length > 0 && body.password !== '••••••••') {
+      if (body.password.length < 4) {
+        return NextResponse.json(
+          { error: 'Password must be at least 4 characters' },
+          { status: 400 }
+        );
       }
+      updates.password = await hashPassword(body.password);
     }
 
     const stringFields = [

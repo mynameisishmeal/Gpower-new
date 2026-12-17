@@ -4,8 +4,21 @@
 const mongoose = require('mongoose');
 require('dotenv').config({ path: '.env.local' });
 
+function pickFirstNonEmpty(docs, field) {
+  for (const doc of docs) {
+    if (typeof doc[field] === 'string' && doc[field].trim().length > 0) {
+      return doc[field].trim();
+    }
+  }
+  return undefined;
+}
+
 async function removeDuplicates() {
   try {
+    if (!process.env.MONGODB_URI) {
+      throw new Error('MONGODB_URI is not set in .env.local');
+    }
+
     console.log('🔌 Connecting to MongoDB...');
 
     await mongoose.connect(process.env.MONGODB_URI, {
@@ -33,6 +46,8 @@ async function removeDuplicates() {
                 _id: '$_id',
                 name: '$name',
                 phone: '$phone',
+                email: '$email',
+                address: '$address',
                 totalPurchases: '$totalPurchases',
                 lastPurchaseDate: '$lastPurchaseDate',
                 createdAt: '$createdAt',
@@ -44,65 +59,70 @@ async function removeDuplicates() {
       ])
       .toArray();
 
-    if (duplicates.length === 0) {
-      console.log('✅ No duplicate customers found!\n');
-      await mongoose.connection.close();
-      process.exit(0);
-    }
-
-    console.log(`⚠️  Found ${duplicates.length} duplicate customer names:\n`);
-
     let totalRemoved = 0;
 
-    for (const dup of duplicates) {
-      dup.docs.sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
-      const kept = dup.docs[0];
-      const keptIdStr = kept._id.toString();
-      const duplicatesToRemove = dup.docs.slice(1);
-      const idsToRemove = duplicatesToRemove.map((doc) => doc._id);
-      const idStrsToRemove = duplicatesToRemove.map((doc) => doc._id.toString());
+    if (duplicates.length === 0) {
+      console.log('✅ No duplicate customers found!\n');
+    } else {
+      console.log(`⚠️  Found ${duplicates.length} duplicate customer names:\n`);
 
-      const mergedPurchases = dup.docs.reduce(
-        (sum, doc) => sum + (Number(doc.totalPurchases) || 0),
-        0
-      );
-      const latestPurchase = dup.docs
-        .map((doc) => (doc.lastPurchaseDate ? new Date(doc.lastPurchaseDate) : null))
-        .filter(Boolean)
-        .sort((a, b) => b - a)[0];
+      for (const dup of duplicates) {
+        dup.docs.sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+        const kept = dup.docs[0];
+        const keptIdStr = kept._id.toString();
+        const duplicatesToRemove = dup.docs.slice(1);
+        const idsToRemove = duplicatesToRemove.map((doc) => doc._id);
+        const idStrsToRemove = duplicatesToRemove.map((doc) => doc._id.toString());
 
-      // Reassign Sales and Credits referencing duplicate customer IDs before deleting
-      if (idStrsToRemove.length > 0) {
-        const salesRes = await sales.updateMany(
-          { customerId: { $in: idStrsToRemove } },
-          { $set: { customerId: keptIdStr, customerName: kept.name } }
+        const mergedPurchases = dup.docs.reduce(
+          (sum, doc) => sum + (Number(doc.totalPurchases) || 0),
+          0
         );
-        const creditsRes = await credits.updateMany(
-          { customerId: { $in: idStrsToRemove } },
-          { $set: { customerId: keptIdStr, customerName: kept.name } }
-        );
-        console.log(
-          `   🔗 Migrated ${salesRes.modifiedCount} sales and ${creditsRes.modifiedCount} credits to ${kept.name}`
-        );
+        const latestPurchase = dup.docs
+          .map((doc) => (doc.lastPurchaseDate ? new Date(doc.lastPurchaseDate) : null))
+          .filter(Boolean)
+          .sort((a, b) => b - a)[0];
 
-        await customers.updateOne(
-          { _id: kept._id },
-          {
-            $set: {
-              totalPurchases: mergedPurchases,
-              ...(latestPurchase ? { lastPurchaseDate: latestPurchase } : {}),
-            },
-          }
-        );
+        // Preserve contact info from duplicate records if missing on the kept record
+        const mergedPhone = pickFirstNonEmpty(dup.docs, 'phone');
+        const mergedEmail = pickFirstNonEmpty(dup.docs, 'email')?.toLowerCase();
+        const mergedAddress = pickFirstNonEmpty(dup.docs, 'address');
 
-        const result = await customers.deleteMany({ _id: { $in: idsToRemove } });
-        totalRemoved += result.deletedCount;
-        console.log(`   🗑️  Removed ${result.deletedCount} duplicate(s) of "${kept.name}"`);
+        if (idStrsToRemove.length > 0) {
+          const salesRes = await sales.updateMany(
+            { customerId: { $in: idStrsToRemove } },
+            { $set: { customerId: keptIdStr, customerName: kept.name } }
+          );
+          const creditsRes = await credits.updateMany(
+            { customerId: { $in: idStrsToRemove } },
+            { $set: { customerId: keptIdStr, customerName: kept.name } }
+          );
+          console.log(
+            `   🔗 Migrated ${salesRes.modifiedCount} sales and ${creditsRes.modifiedCount} credits to ${kept.name}`
+          );
+
+          // Delete duplicates BEFORE writing merged phone onto the kept doc (avoids sparse unique collision)
+          const result = await customers.deleteMany({ _id: { $in: idsToRemove } });
+          totalRemoved += result.deletedCount;
+
+          const setFields = {
+            totalPurchases: mergedPurchases,
+            ...(latestPurchase ? { lastPurchaseDate: latestPurchase } : {}),
+            ...(mergedPhone ? { phone: mergedPhone } : {}),
+            ...(mergedEmail ? { email: mergedEmail } : {}),
+            ...(mergedAddress ? { address: mergedAddress } : {}),
+          };
+
+          await customers.updateOne({ _id: kept._id }, { $set: setFields });
+
+          console.log(`   🗑️  Removed ${result.deletedCount} duplicate(s) of "${kept.name}"`);
+        }
       }
+
+      console.log(`\n🎉 Cleanup complete! Removed ${totalRemoved} duplicates.\n`);
     }
 
-    console.log(`\n🎉 Cleanup complete! Removed ${totalRemoved} duplicates.\n`);
-
+    // Always ensure unique indexes exist (aligned with models/Customer.ts)
     try {
       await customers.createIndex(
         { name: 1 },
@@ -112,16 +132,16 @@ async function removeDuplicates() {
           name: 'name_unique_case_insensitive',
         }
       );
-      console.log('✅ Unique name index created');
-    } catch {
-      console.log('⚠️  Name index already exists');
+      console.log('✅ Unique name index verified');
+    } catch (e) {
+      console.log(`⚠️  Name index skipped: ${e.message}`);
     }
 
     try {
-      await customers.createIndex({ phone: 1 }, { unique: true, sparse: true, name: 'phone_unique' });
-      console.log('✅ Unique phone index created');
-    } catch {
-      console.log('⚠️  Phone index already exists');
+      await customers.createIndex({ phone: 1 }, { unique: true, sparse: true });
+      console.log('✅ Unique phone index verified');
+    } catch (e) {
+      console.log(`⚠️  Phone index skipped: ${e.message}`);
     }
 
     await mongoose.connection.close();

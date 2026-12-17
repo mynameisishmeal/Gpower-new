@@ -6,7 +6,7 @@ import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
 import { useConfirmModal } from '@/components/ConfirmModal';
-import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 
 interface ProductItem {
   _id: string;
@@ -24,59 +24,43 @@ export default function ProductsPage() {
     redirectTo: '/dashboard',
   });
 
-  const canManage =
-    role === 'sadmin' ||
-    role === 'super admin' ||
-    permissions?.canManageInventory === true;
+  const canManage = isSuperAdminRole(role) || permissions?.canManageInventory === true;
 
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
 
-  const fetchProducts = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/api/products/list');
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        showToast(data.error || 'Failed to load products', 'error');
-        setProducts([]);
-        return;
-      }
-      setProducts(Array.isArray(data.products) ? data.products : []);
-    } catch {
-      showToast('Failed to load products', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [showToast]);
-
-  useEffect(() => {
-    if (!isAuthorized) return;
-    let active = true;
-    const load = async () => {
+  const fetchProducts = useCallback(
+    async (signal?: AbortSignal) => {
       try {
-        const res = await fetch('/api/products/list');
+        const res = await fetch('/api/products/list', { signal });
         const data = await res.json().catch(() => ({}));
-        if (!active) return;
+        if (signal?.aborted) return;
         if (!res.ok) {
           showToast(data.error || 'Failed to load products', 'error');
           setProducts([]);
           return;
         }
         setProducts(Array.isArray(data.products) ? data.products : []);
-      } catch {
-        if (active) showToast('Failed to load products', 'error');
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        showToast('Failed to load products', 'error');
       } finally {
-        if (active) setLoading(false);
+        if (!signal?.aborted) setLoading(false);
       }
-    };
-    void load();
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    const controller = new AbortController();
+    void fetchProducts(controller.signal);
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [isAuthorized, showToast]);
+  }, [isAuthorized, fetchProducts]);
 
   const handleDelete = (id: string, productName: string) => {
     if (!canManage) {

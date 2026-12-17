@@ -33,6 +33,9 @@ export async function PUT(request: Request) {
     }
 
     if (body.email !== undefined) {
+      if (body.email !== null && typeof body.email !== 'string') {
+        return NextResponse.json({ error: 'Email must be a string' }, { status: 400 });
+      }
       const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
       if (email) {
         setUpdates.email = email;
@@ -42,6 +45,9 @@ export async function PUT(request: Request) {
     }
 
     if (body.phone !== undefined) {
+      if (body.phone !== null && typeof body.phone !== 'string') {
+        return NextResponse.json({ error: 'Phone must be a string' }, { status: 400 });
+      }
       const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
       if (phone) {
         setUpdates.phone = phone;
@@ -51,6 +57,9 @@ export async function PUT(request: Request) {
     }
 
     if (body.address !== undefined) {
+      if (body.address !== null && typeof body.address !== 'string') {
+        return NextResponse.json({ error: 'Address must be a string' }, { status: 400 });
+      }
       setUpdates.address = typeof body.address === 'string' ? body.address.trim() : '';
     }
 

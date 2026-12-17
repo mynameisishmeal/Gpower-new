@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
 import Navigation from '@/components/Navigation';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useToast } from '@/components/Toast';
-import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 
 const CURRENT_YEAR = new Date().getFullYear();
 
@@ -22,6 +22,13 @@ function UpdateUserForm() {
     redirectTo: '/dashboard',
   });
   const { showToast, ToastContainer } = useToast();
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
 
   const [loading, setLoading] = useState(false);
   const [fetchingUser, setFetchingUser] = useState(true);
@@ -47,7 +54,7 @@ function UpdateUserForm() {
     role: 'worker',
   });
 
-  const isSuperAdmin = currentUserRole.trim().toLowerCase() === 'sadmin';
+  const isSuperAdmin = isSuperAdminRole(currentUserRole);
 
   useEffect(() => {
     if (!isAuthorized) return;
@@ -72,12 +79,16 @@ function UpdateUserForm() {
           return;
         }
 
-        if (!isSuperAdmin && (data.user.role || '').trim().toLowerCase() === 'sadmin') {
+        if (!isSuperAdmin && isSuperAdminRole(data.user.role)) {
           setLoadError('Access denied: Regular admins cannot view or edit Super Admin accounts.');
           showToast('Access denied! Regular admins cannot edit Super Admin accounts.', 'error');
-          setTimeout(() => router.replace('/users'), 1200);
+          redirectTimerRef.current = setTimeout(() => router.replace('/users'), 1200);
           return;
         }
+
+        const normalizedRole = isSuperAdminRole(data.user.role)
+          ? 'sadmin'
+          : (data.user.role || 'worker').trim().toLowerCase();
 
         setFormData({
           firstname: data.user.firstname || '',
@@ -94,7 +105,7 @@ function UpdateUserForm() {
           city: data.user.city || '',
           countrycode: data.user.countrycode || '',
           phonenumber: data.user.phonenumber || '',
-          role: data.user.role || 'worker',
+          role: normalizedRole,
         });
       } catch {
         if (active) {
@@ -152,7 +163,7 @@ function UpdateUserForm() {
       if (res.ok) {
         succeeded = true;
         showToast('User updated successfully!', 'success');
-        setTimeout(() => router.push('/users'), 800);
+        redirectTimerRef.current = setTimeout(() => router.push('/users'), 800);
       } else {
         const data = await res.json().catch(() => ({}));
         showToast(data.error || data.message || 'Failed to update user', 'error');
@@ -168,16 +179,12 @@ function UpdateUserForm() {
 
   if (authLoading || !isAuthorized) {
     return (
-      <>
-        <ToastContainer />
-        <Navigation />
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-          <div className="text-center text-gray-500">
-            <Loader2 className="h-10 w-10 animate-spin text-blue-600 mx-auto mb-3" />
-            <p>Verifying permissions...</p>
-          </div>
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="text-center text-gray-500">
+          <Loader2 className="h-10 w-10 animate-spin text-blue-600 mx-auto mb-3" />
+          <p>Verifying permissions...</p>
         </div>
-      </>
+      </div>
     );
   }
 
@@ -336,11 +343,10 @@ function UpdateUserForm() {
 
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">
-                    Date of Birth *
+                    Date of Birth
                   </label>
                   <div className="grid grid-cols-3 gap-4">
                     <select
-                      required
                       value={formData.birthday}
                       onChange={(e) => setFormData({ ...formData, birthday: e.target.value })}
                       className="px-4 py-3 border border-gray-300 rounded-lg"
@@ -353,7 +359,6 @@ function UpdateUserForm() {
                       ))}
                     </select>
                     <select
-                      required
                       value={formData.birthmonth}
                       onChange={(e) => setFormData({ ...formData, birthmonth: e.target.value })}
                       className="px-4 py-3 border border-gray-300 rounded-lg"
@@ -379,7 +384,6 @@ function UpdateUserForm() {
                       ))}
                     </select>
                     <select
-                      required
                       value={formData.birthyear}
                       onChange={(e) => setFormData({ ...formData, birthyear: e.target.value })}
                       className="px-4 py-3 border border-gray-300 rounded-lg"
@@ -395,13 +399,12 @@ function UpdateUserForm() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">Gender *</label>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">Gender</label>
                   <div className="flex gap-4">
                     <label className="flex items-center">
                       <input
                         type="radio"
                         name="gender"
-                        required
                         value="male"
                         checked={formData.gender === 'male'}
                         onChange={(e) => setFormData({ ...formData, gender: e.target.value })}
@@ -413,7 +416,6 @@ function UpdateUserForm() {
                       <input
                         type="radio"
                         name="gender"
-                        required
                         value="female"
                         checked={formData.gender === 'female'}
                         onChange={(e) => setFormData({ ...formData, gender: e.target.value })}
@@ -427,11 +429,10 @@ function UpdateUserForm() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 mb-2">
-                      Country *
+                      Country
                     </label>
                     <input
                       type="text"
-                      required
                       value={formData.country}
                       onChange={(e) => setFormData({ ...formData, country: e.target.value })}
                       className="w-full px-4 py-3 border border-gray-300 rounded-lg"
@@ -439,11 +440,10 @@ function UpdateUserForm() {
                   </div>
                   <div>
                     <label className="block text-sm font-semibold text-gray-700 mb-2">
-                      City *
+                      City
                     </label>
                     <input
                       type="text"
-                      required
                       value={formData.city}
                       onChange={(e) => setFormData({ ...formData, city: e.target.value })}
                       className="w-full px-4 py-3 border border-gray-300 rounded-lg"

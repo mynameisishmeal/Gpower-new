@@ -20,10 +20,12 @@ import {
   Bell,
   Receipt,
   Shield,
+  Server,
 } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import UpdateNavTab from '@/components/UpdateNavTab';
+import { isSuperAdminRole } from '@/lib/auth/usePageGuard';
 
 export default function Navigation() {
   const router = useRouter();
@@ -127,7 +129,7 @@ export default function Navigation() {
   }, [mobileMenuOpen]);
 
   const isAuthenticated = Boolean(role);
-  const isSuperAdmin = role === 'sadmin' || role === 'super admin';
+  const isSuperAdmin = isSuperAdminRole(role);
 
   // Render mobile drawer via portal outside <nav backdrop-blur-md> so fixed positioning covers the viewport
   const mobileDrawer =
@@ -289,6 +291,15 @@ export default function Navigation() {
                     >
                       <Bell className="h-4 w-4" />
                       <span>Alert Settings</span>
+                    </Link>
+
+                    <Link
+                      href="/settings/servers"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-100 transition-all text-gray-700 font-medium"
+                    >
+                      <Server className="h-4 w-4" />
+                      <span>Failover Servers</span>
                     </Link>
                   </>
                 )}
@@ -550,10 +561,17 @@ export default function Navigation() {
                         </Link>
                         <Link
                           href="/settings/alerts"
-                          className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-b-lg"
+                          className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50"
                         >
                           <Bell className="h-4 w-4" />
                           <span>Alerts</span>
+                        </Link>
+                        <Link
+                          href="/settings/servers"
+                          className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-b-lg"
+                        >
+                          <Server className="h-4 w-4" />
+                          <span>Servers</span>
                         </Link>
                       </div>
                     </div>
