@@ -22,6 +22,7 @@ const SalesSchema = new Schema<ISale>({
   subtotal: { type: Number, min: 0 },
   customerName: { type: String, index: true },
   customerId: { type: String, index: true },
+  weightDeducted: { type: Boolean, default: false },
 });
 
 // Compound indexes for common queries

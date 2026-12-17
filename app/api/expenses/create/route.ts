@@ -20,7 +20,8 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json().catch(() => null);
     const description = typeof body?.description === 'string' ? body.description.trim() : '';
-    const amount = parseFiniteNumber(body?.amount);
+    const rawAmount = parseFiniteNumber(body?.amount);
+    const roundedAmount = rawAmount !== null ? roundCurrency(rawAmount) : null;
     const category = typeof body?.category === 'string' ? body.category.trim() : '';
     const paymentMethod =
       typeof body?.paymentMethod === 'string' ? body.paymentMethod.trim().toLowerCase() : 'cash';
@@ -33,9 +34,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (amount === null || amount <= 0) {
+    if (roundedAmount === null || roundedAmount <= 0) {
       return NextResponse.json(
-        { success: false, message: 'Expense amount must be a positive number' },
+        { success: false, message: 'Expense amount must be at least ₦0.01' },
         { status: 400 }
       );
     }
@@ -72,7 +73,7 @@ export async function POST(req: NextRequest) {
 
     const expense = await Expense.create({
       description,
-      amount: roundCurrency(amount),
+      amount: roundedAmount,
       category,
       expenseDate,
       paymentMethod,

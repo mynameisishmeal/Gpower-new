@@ -69,6 +69,23 @@ function allocatePaymentShares(itemTotals: number[], paymentAmount: number): num
 
 export async function POST(request: NextRequest) {
   const decrementedStocks: Array<{ stockname: string; quantity: number }> = [];
+  let createdSharedId: string | null = null;
+  let salesInserted = false;
+  let customerPurchaseIncrement: { customerId: string; amount: number } | null = null;
+
+  const rollbackStocks = async () => {
+    while (decrementedStocks.length > 0) {
+      const prev = decrementedStocks.pop()!;
+      try {
+        await Stock.findOneAndUpdate(
+          { stockname: prev.stockname },
+          { $inc: { stockquantity: prev.quantity } }
+        );
+      } catch {
+        // best-effort rollback
+      }
+    }
+  };
 
   try {
     const auth = await checkServerPermission(request, 'canSell');
@@ -124,7 +141,8 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const qty = parseFiniteNumber(rawItem.Column2);
+      const rawQty = parseFiniteNumber(rawItem.Column2);
+      const qty = rawQty !== null ? roundCurrency(rawQty) : null;
       if (qty === null || qty <= 0) {
         return NextResponse.json<ApiResponse>(
           { success: false, message: `Invalid quantity for "${name}"` },
@@ -203,17 +221,17 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (parsedDiscount > subtotal) {
+    const discountAmount = roundCurrency(parsedDiscount);
+    if (discountAmount > subtotal) {
       return NextResponse.json<ApiResponse>(
         { success: false, message: 'Discount cannot exceed subtotal' },
         { status: 400 }
       );
     }
 
-    const discountAmount = roundCurrency(parsedDiscount);
     const finalTotal = roundCurrency(subtotal - discountAmount);
 
-    // 3. Validate payment details BEFORE any DB write
+    // 3. Validate and consolidate payment details BEFORE any DB write (prevents duplicate-method split corruption)
     let payments: IPaymentMethod[];
     if (paymentDetails === undefined || paymentDetails === null) {
       payments = [{ method: 'cash', amount: finalTotal }];
@@ -233,7 +251,7 @@ export async function POST(request: NextRequest) {
         );
       }
     } else {
-      payments = [];
+      const mergedPayments = new Map<IPaymentMethod['method'], number>();
       for (const p of paymentDetails) {
         if (!p || typeof p !== 'object') {
           return NextResponse.json<ApiResponse>(
@@ -244,7 +262,8 @@ export async function POST(request: NextRequest) {
         const method = typeof (p as { method?: unknown }).method === 'string'
           ? (p as { method: string }).method.trim().toLowerCase()
           : '';
-        const amount = parseFiniteNumber((p as { amount?: unknown }).amount);
+        const rawAmount = parseFiniteNumber((p as { amount?: unknown }).amount);
+        const amount = rawAmount !== null ? roundCurrency(rawAmount) : null;
 
         if (!VALID_PAYMENT_METHODS.has(method)) {
           return NextResponse.json<ApiResponse>(
@@ -252,22 +271,28 @@ export async function POST(request: NextRequest) {
             { status: 400 }
           );
         }
-        if (amount === null || amount < 0 || (finalTotal > 0 && amount === 0)) {
+        if (amount === null || amount < 0 || (finalTotal > 0 && amount <= 0)) {
           return NextResponse.json<ApiResponse>(
             { success: false, message: `Invalid payment amount for ${method}` },
             { status: 400 }
           );
         }
 
-        payments.push({
-          method: method as IPaymentMethod['method'],
-          amount: roundCurrency(amount),
-        });
+        const typedMethod = method as IPaymentMethod['method'];
+        mergedPayments.set(
+          typedMethod,
+          roundCurrency((mergedPayments.get(typedMethod) || 0) + amount)
+        );
       }
+
+      payments = Array.from(mergedPayments.entries()).map(([method, amount]) => ({
+        method,
+        amount,
+      }));
     }
 
     const paymentSum = roundCurrency(payments.reduce((sum, p) => sum + p.amount, 0));
-    if (Math.abs(paymentSum - finalTotal) > 0.01) {
+    if (Math.abs(paymentSum - finalTotal) > 0.001) {
       return NextResponse.json<ApiResponse>(
         {
           success: false,
@@ -296,13 +321,7 @@ export async function POST(request: NextRequest) {
         { new: true }
       );
       if (!updatedStock) {
-        // Roll back any prior stock decrements from this request
-        for (const prev of decrementedStocks) {
-          await Stock.findOneAndUpdate(
-            { stockname: prev.stockname },
-            { $inc: { stockquantity: prev.quantity } }
-          );
-        }
+        await rollbackStocks();
         return NextResponse.json<ApiResponse>(
           { success: false, message: `Insufficient stock for ${stockname} (concurrent update)` },
           { status: 409 }
@@ -313,6 +332,7 @@ export async function POST(request: NextRequest) {
 
     // 6. Generate shared ID and atomic sale number
     const sharedId = generateSharedId();
+    createdSharedId = sharedId;
     const nextSaleNo = await getNextSaleNo();
     const now = new Date();
     const saledate = formatDateDMY(now);
@@ -340,10 +360,14 @@ export async function POST(request: NextRequest) {
         {
           upsert: true,
           new: true,
+          setDefaultsOnInsert: true,
           collation: { locale: 'en', strength: 2 },
         }
       );
       customerId = customer._id?.toString();
+      if (customerId && finalTotal > 0) {
+        customerPurchaseIncrement = { customerId, amount: finalTotal };
+      }
     }
 
     // 8. Build sales records with exact non-negative proportional split allocation
@@ -374,12 +398,14 @@ export async function POST(request: NextRequest) {
           subtotal: pIdx === 0 && i === 0 ? subtotal : item.total,
           customerName: trimmedCustomerName || undefined,
           customerId,
+          weightDeducted: false,
         });
       }
     }
 
     // 9. Persist sales and optional credit record
     await Sales.insertMany(salesRecords);
+    salesInserted = true;
 
     if (totalCreditAmount > 0) {
       await Credit.create({
@@ -404,22 +430,55 @@ export async function POST(request: NextRequest) {
         subtotal,
         discount: discountAmount,
         total: finalTotal,
+        items: normalizedItems,
+        payments,
         customerName: trimmedCustomerName || undefined,
         datentime,
       },
     });
   } catch (error: unknown) {
-    // Compensating rollback of stock decrements if insertMany/Credit failed
-    for (const prev of decrementedStocks) {
+    // Full compensating rollback in reverse order if Sales/Credit/Customer step failed
+    if (salesInserted && createdSharedId) {
       try {
-        await Stock.findOneAndUpdate(
-          { stockname: prev.stockname },
-          { $inc: { stockquantity: prev.quantity } }
+        await Sales.deleteMany({ sharedid: createdSharedId });
+      } catch {
+        // best-effort rollback
+      }
+    }
+
+    if (customerPurchaseIncrement) {
+      try {
+        await Customer.updateOne(
+          { _id: customerPurchaseIncrement.customerId },
+          [
+            {
+              $set: {
+                totalPurchases: {
+                  $max: [
+                    0,
+                    {
+                      $round: [
+                        {
+                          $subtract: [
+                            { $ifNull: ['$totalPurchases', 0] },
+                            customerPurchaseIncrement.amount,
+                          ],
+                        },
+                        2,
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          ]
         );
       } catch {
         // best-effort rollback
       }
     }
+
+    await rollbackStocks();
 
     console.error('Sales creation error:', error);
     return NextResponse.json<ApiResponse>(

@@ -1,26 +1,29 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
+import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import { SearchableSelect } from '@/components/SearchableSelect';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { formatDateISO } from '@/lib/dateUtils';
 import {
-  Calendar,
   Search,
   Loader2,
   Download,
-  X,
+  RotateCcw,
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
   ChevronLeft,
   ChevronRight,
+  Receipt,
 } from 'lucide-react';
 import { useToast } from '@/components/Toast';
 
 interface SaleRecord {
   _id?: string;
   sale_no?: number;
+  sharedid?: string;
   productname?: string;
   productprice?: string | number;
   productquantity?: string | number;
@@ -33,18 +36,56 @@ interface SaleRecord {
 }
 
 interface FilterState {
-  date: string;
+  startDate: string;
+  endDate: string;
   seller: string;
   saletype: string;
   paymentmethod: string;
+  search: string;
 }
 
-const DEFAULT_FILTERS: FilterState = {
-  date: '',
-  seller: '',
-  saletype: 'all',
-  paymentmethod: '',
-};
+type QuickPreset = 'today' | 'yesterday' | '7d' | '30d' | 'this_month';
+
+function getTodayFilters(): FilterState {
+  const today = formatDateISO(new Date());
+  return {
+    startDate: today,
+    endDate: today,
+    seller: '',
+    saletype: 'all',
+    paymentmethod: '',
+    search: '',
+  };
+}
+
+function getPresetDates(preset: QuickPreset): { startDate: string; endDate: string } {
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+  switch (preset) {
+    case 'today': {
+      const iso = formatDateISO(today);
+      return { startDate: iso, endDate: iso };
+    }
+    case 'yesterday': {
+      const y = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+      const iso = formatDateISO(y);
+      return { startDate: iso, endDate: iso };
+    }
+    case '7d': {
+      const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6);
+      return { startDate: formatDateISO(start), endDate: formatDateISO(today) };
+    }
+    case '30d': {
+      const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29);
+      return { startDate: formatDateISO(start), endDate: formatDateISO(today) };
+    }
+    case 'this_month': {
+      const start = new Date(today.getFullYear(), today.getMonth(), 1);
+      return { startDate: formatDateISO(start), endDate: formatDateISO(today) };
+    }
+  }
+}
 
 function parseDMYTimestamp(saledate?: string, regtime?: string): number {
   if (regtime) {
@@ -59,6 +100,14 @@ function parseDMYTimestamp(saledate?: string, regtime?: string): number {
   return 0;
 }
 
+function csvCell(val: unknown): string {
+  const str = String(val ?? '');
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 export default function SalesHistoryPage() {
   const { isAuthorized, loading: authLoading } = usePageGuard({
     requiredPermission: 'canViewSales',
@@ -66,6 +115,7 @@ export default function SalesHistoryPage() {
   });
   const { showToast, ToastContainer } = useToast();
 
+  const [todayIso] = useState<string>(() => formatDateISO(new Date()));
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [sellers, setSellers] = useState<string[]>([]);
@@ -79,8 +129,8 @@ export default function SalesHistoryPage() {
   const [totalSales, setTotalSales] = useState(0);
   const [totalPages, setTotalPages] = useState(1);
   const [totalAmount, setTotalAmount] = useState(0);
-  const [draftFilters, setDraftFilters] = useState<FilterState>(DEFAULT_FILTERS);
-  const [appliedFilters, setAppliedFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const [draftFilters, setDraftFilters] = useState<FilterState>(() => getTodayFilters());
+  const [appliedFilters, setAppliedFilters] = useState<FilterState>(() => getTodayFilters());
 
   useEffect(() => {
     if (!isAuthorized) return;
@@ -118,13 +168,25 @@ export default function SalesHistoryPage() {
       setLoading(true);
       try {
         const params = new URLSearchParams();
-        if (appliedFilters.date) params.append('date', appliedFilters.date);
+        const safeStart = appliedFilters.startDate || appliedFilters.endDate || todayIso;
+        const safeEnd = appliedFilters.endDate || appliedFilters.startDate || todayIso;
+
+        if (safeStart === safeEnd) {
+          params.append('date', safeStart);
+        } else {
+          params.append('startDate', safeStart);
+          params.append('endDate', safeEnd);
+        }
+
         if (appliedFilters.seller) params.append('seller', appliedFilters.seller);
         if (appliedFilters.saletype && appliedFilters.saletype !== 'all') {
           params.append('saletype', appliedFilters.saletype);
         }
         if (appliedFilters.paymentmethod) {
           params.append('paymentmethod', appliedFilters.paymentmethod);
+        }
+        if (appliedFilters.search.trim()) {
+          params.append('search', appliedFilters.search.trim());
         }
         params.append('page', currentPage.toString());
         params.append('limit', itemsPerPage.toString());
@@ -157,7 +219,7 @@ export default function SalesHistoryPage() {
       active = false;
       controller.abort();
     };
-  }, [isAuthorized, currentPage, itemsPerPage, appliedFilters, showToast]);
+  }, [isAuthorized, currentPage, itemsPerPage, appliedFilters, todayIso, showToast]);
 
   const sortedSales = useMemo(() => {
     const { key, direction } = sortConfig;
@@ -252,34 +314,117 @@ export default function SalesHistoryPage() {
   };
 
   const applyFilters = () => {
+    const start = draftFilters.startDate || draftFilters.endDate || todayIso;
+    const end = draftFilters.endDate || draftFilters.startDate || todayIso;
+    if (start > end) {
+      showToast('From date cannot be after To date', 'error');
+      return;
+    }
+    const normalized: FilterState = {
+      ...draftFilters,
+      startDate: start,
+      endDate: end,
+    };
+    setDraftFilters(normalized);
+    setAppliedFilters(normalized);
     setCurrentPage(1);
     setPageInput('1');
-    setAppliedFilters({ ...draftFilters });
   };
 
-  const clearFilters = () => {
-    setDraftFilters(DEFAULT_FILTERS);
-    setAppliedFilters(DEFAULT_FILTERS);
+  const applyQuickPreset = (preset: QuickPreset) => {
+    const { startDate, endDate } = getPresetDates(preset);
+    const next: FilterState = {
+      ...draftFilters,
+      startDate,
+      endDate,
+    };
+    setDraftFilters(next);
+    setAppliedFilters(next);
     setCurrentPage(1);
     setPageInput('1');
-    showToast('Filters cleared', 'success');
   };
 
-  const hasActiveFilters = Boolean(
-    appliedFilters.date ||
-      appliedFilters.seller ||
-      appliedFilters.saletype !== 'all' ||
-      appliedFilters.paymentmethod
-  );
+  const resetToToday = () => {
+    const freshToday = getTodayFilters();
+    setDraftFilters(freshToday);
+    setAppliedFilters(freshToday);
+    setCurrentPage(1);
+    setPageInput('1');
+    showToast("Reset to today's sales", 'success');
+  };
 
-  const hasDraftOrAppliedFilters =
-    hasActiveFilters ||
-    Boolean(
-      draftFilters.date ||
-        draftFilters.seller ||
-        draftFilters.saletype !== 'all' ||
-        draftFilters.paymentmethod
+  const handleExportCsv = () => {
+    if (sortedSales.length === 0) {
+      showToast('No sales rows to export for this filter', 'warning');
+      return;
+    }
+    const headers = [
+      'Sale #',
+      'Product',
+      'Price',
+      'Quantity',
+      'Total',
+      'Payment',
+      'Type',
+      'Seller',
+      'Date',
+    ];
+    const rows = sortedSales.map((s) =>
+      [
+        s.sale_no ?? '',
+        s.productname ?? '',
+        s.productprice ?? '',
+        s.productquantity ?? '',
+        s.producttotal ?? '',
+        s.paymentmethod ?? '',
+        s.saletype ?? '',
+        s.seller ?? '',
+        s.saledate ?? '',
+      ]
+        .map(csvCell)
+        .join(',')
     );
+    const csvContent = [headers.join(','), ...rows].join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const suffix =
+      appliedFilters.startDate === appliedFilters.endDate
+        ? appliedFilters.startDate
+        : `${appliedFilters.startDate}_to_${appliedFilters.endDate}`;
+    link.download = `sales-history-${suffix}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const isViewingTodayOnly =
+    appliedFilters.startDate === todayIso &&
+    appliedFilters.endDate === todayIso &&
+    !appliedFilters.seller &&
+    appliedFilters.saletype === 'all' &&
+    !appliedFilters.paymentmethod &&
+    !appliedFilters.search.trim();
+
+  const hasCustomFilters =
+    !isViewingTodayOnly ||
+    draftFilters.startDate !== todayIso ||
+    draftFilters.endDate !== todayIso ||
+    Boolean(
+      draftFilters.seller ||
+        draftFilters.saletype !== 'all' ||
+        draftFilters.paymentmethod ||
+        draftFilters.search.trim()
+    );
+
+  const activeRangeLabel =
+    appliedFilters.startDate === appliedFilters.endDate
+      ? appliedFilters.startDate === todayIso
+        ? `Today (${todayIso})`
+        : appliedFilters.startDate
+      : `${appliedFilters.startDate} to ${appliedFilters.endDate}`;
 
   if (authLoading || !isAuthorized) {
     return (
@@ -290,6 +435,13 @@ export default function SalesHistoryPage() {
   }
 
   const sellerOptions = sellers.map((s) => ({ value: s, label: s }));
+  const quickPresets: Array<{ id: QuickPreset; label: string }> = [
+    { id: 'today', label: 'Today' },
+    { id: 'yesterday', label: 'Yesterday' },
+    { id: '7d', label: 'Last 7 Days' },
+    { id: '30d', label: 'Last 30 Days' },
+    { id: 'this_month', label: 'This Month' },
+  ];
 
   return (
     <>
@@ -297,52 +449,91 @@ export default function SalesHistoryPage() {
       <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-50">
         <Navigation />
         <div className="container mx-auto px-4 py-8">
-          <h1 className="text-4xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent mb-8">
-            Sales History
-          </h1>
+          <div className="mb-6">
+            <h1 className="text-4xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent mb-1">
+              Sales History
+            </h1>
+            <p className="text-gray-600 text-sm">
+              Defaults to today&apos;s sales. Use the filters below to inspect other dates, sellers,
+              sale types, or payment methods.
+            </p>
+          </div>
 
           <div className="bg-white rounded-2xl shadow-lg p-6 mb-6">
-            <div className="flex justify-between items-center mb-4">
+            <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
               <h2 className="text-xl font-semibold text-gray-800">Filters</h2>
-              {hasDraftOrAppliedFilters && (
+              {hasCustomFilters && (
                 <button
                   type="button"
-                  onClick={clearFilters}
-                  className="text-sm text-red-600 hover:text-red-800 font-semibold flex items-center gap-1"
+                  onClick={resetToToday}
+                  className="text-sm text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1 cursor-pointer"
                 >
-                  <X className="h-4 w-4" />
-                  Clear Filters
+                  <RotateCcw className="h-4 w-4" />
+                  Reset to Today
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+
+            {/* Quick Date Presets (no All-Time option) */}
+            <div className="flex flex-wrap gap-2 mb-4">
+              {quickPresets.map((preset) => {
+                const { startDate, endDate } = getPresetDates(preset.id);
+                const isActive =
+                  appliedFilters.startDate === startDate && appliedFilters.endDate === endDate;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => applyQuickPreset(preset.id)}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                      isActive
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4 mb-4">
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Date</label>
-                <div className="relative">
-                  <input
-                    type="date"
-                    className="w-full px-4 py-3 border border-gray-300 rounded-lg"
-                    value={draftFilters.date}
-                    onChange={(e) => handleFilterChange('date', e.target.value)}
-                  />
-                  <Calendar className="absolute right-3 top-3 h-5 w-5 text-gray-400 pointer-events-none" />
-                </div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">From Date</label>
+                <input
+                  type="date"
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg text-sm"
+                  value={draftFilters.startDate}
+                  onChange={(e) => handleFilterChange('startDate', e.target.value)}
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">To Date</label>
+                <input
+                  type="date"
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg text-sm"
+                  value={draftFilters.endDate}
+                  onChange={(e) => handleFilterChange('endDate', e.target.value)}
+                />
               </div>
 
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-2">Seller</label>
-                <SearchableSelect
-                  options={[{ value: '', label: 'All Sellers' }, ...sellerOptions]}
-                  value={draftFilters.seller}
-                  onChange={(value) => handleFilterChange('seller', value)}
-                  placeholder="Select Seller"
-                />
+                <div className="[&>div]:mb-0">
+                  <SearchableSelect
+                    options={[{ value: '', label: 'All Sellers' }, ...sellerOptions]}
+                    value={draftFilters.seller}
+                    onChange={(value) => handleFilterChange('seller', value)}
+                    placeholder="Select Seller"
+                  />
+                </div>
               </div>
 
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-2">Sale Type</label>
                 <select
-                  className="w-full px-4 py-3 border border-gray-300 rounded-lg"
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg text-sm bg-white"
                   value={draftFilters.saletype}
                   onChange={(e) => handleFilterChange('saletype', e.target.value)}
                 >
@@ -357,7 +548,7 @@ export default function SalesHistoryPage() {
                   Payment Method
                 </label>
                 <select
-                  className="w-full px-4 py-3 border border-gray-300 rounded-lg"
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg text-sm bg-white"
                   value={draftFilters.paymentmethod}
                   onChange={(e) => handleFilterChange('paymentmethod', e.target.value)}
                 >
@@ -368,24 +559,40 @@ export default function SalesHistoryPage() {
                   <option value="credit">Credit</option>
                 </select>
               </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Product / Sale #
+                </label>
+                <input
+                  type="text"
+                  placeholder="Search product or #..."
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg text-sm"
+                  value={draftFilters.search}
+                  onChange={(e) => handleFilterChange('search', e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') applyFilters();
+                  }}
+                />
+              </div>
             </div>
 
             <div className="flex flex-col sm:flex-row gap-3">
               <button
                 type="button"
                 onClick={applyFilters}
-                className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 transition-all font-semibold"
+                className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 transition-all font-semibold cursor-pointer"
               >
                 <Search className="h-5 w-5" />
                 Apply Filters
               </button>
               <button
                 type="button"
-                onClick={() => showToast('Export feature coming soon!', 'warning')}
-                className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-green-600 text-white px-6 py-3 rounded-lg hover:bg-green-700 transition-all font-semibold"
+                onClick={handleExportCsv}
+                className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-green-600 text-white px-6 py-3 rounded-lg hover:bg-green-700 transition-all font-semibold cursor-pointer"
               >
                 <Download className="h-5 w-5" />
-                Export to Excel
+                Export CSV
               </button>
             </div>
           </div>
@@ -401,9 +608,11 @@ export default function SalesHistoryPage() {
                 <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4">
                   <div>
                     <span className="text-xl font-semibold text-gray-800">
-                      {hasActiveFilters ? 'Filtered Sales Total:' : 'Total Sales:'}
+                      {isViewingTodayOnly ? "Today's Sales:" : 'Filtered Sales Total:'}
                     </span>
                     <p className="text-sm text-gray-600 mt-1">
+                      <span className="font-medium text-gray-800">{activeRangeLabel}</span>
+                      {' · '}
                       {totalSales === 0
                         ? 'Showing 0 transactions'
                         : `Showing ${startIndex + 1}-${endIndex} of ${totalSales.toLocaleString()} transaction${
@@ -439,7 +648,9 @@ export default function SalesHistoryPage() {
               <div className="bg-white rounded-2xl shadow-lg overflow-hidden">
                 <div className="md:hidden">
                   {sortedSales.length === 0 ? (
-                    <div className="p-8 text-center text-gray-500">No sales found</div>
+                    <div className="p-8 text-center text-gray-500">
+                      No sales found for {activeRangeLabel}
+                    </div>
                   ) : (
                     <div className="divide-y">
                       {sortedSales.map((sale, i) => (
@@ -483,9 +694,20 @@ export default function SalesHistoryPage() {
                               </span>
                             </div>
                           </div>
-                          <div className="mt-2 pt-2 border-t text-xs text-gray-500">
-                            <div>Seller: {sale.seller}</div>
-                            <div>Date: {sale.saledate}</div>
+                          <div className="mt-2 pt-2 border-t flex items-center justify-between text-xs text-gray-500">
+                            <div>
+                              <div>Seller: {sale.seller}</div>
+                              <div>Date: {sale.saledate}</div>
+                            </div>
+                            {sale.sharedid && (
+                              <Link
+                                href={`/receipt?id=${encodeURIComponent(sale.sharedid)}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 font-semibold hover:bg-blue-100"
+                              >
+                                <Receipt className="h-3.5 w-3.5" />
+                                Receipt
+                              </Link>
+                            )}
                           </div>
                         </div>
                       ))}
@@ -519,13 +741,14 @@ export default function SalesHistoryPage() {
                             </div>
                           </th>
                         ))}
+                        <th className="px-4 py-4 text-left text-sm font-semibold">Receipt</th>
                       </tr>
                     </thead>
                     <tbody>
                       {sortedSales.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="px-4 py-8 text-center text-gray-500">
-                            No sales found
+                          <td colSpan={10} className="px-4 py-8 text-center text-gray-500">
+                            No sales found for {activeRangeLabel}
                           </td>
                         </tr>
                       ) : (
@@ -561,6 +784,19 @@ export default function SalesHistoryPage() {
                             </td>
                             <td className="px-4 py-3 text-sm">{sale.seller}</td>
                             <td className="px-4 py-3 text-sm">{sale.saledate}</td>
+                            <td className="px-4 py-3 text-sm">
+                              {sale.sharedid ? (
+                                <Link
+                                  href={`/receipt?id=${encodeURIComponent(sale.sharedid)}`}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 text-xs font-semibold hover:bg-blue-100 transition"
+                                >
+                                  <Receipt className="h-3.5 w-3.5" />
+                                  View
+                                </Link>
+                              ) : (
+                                <span className="text-gray-400">—</span>
+                              )}
+                            </td>
                           </tr>
                         ))
                       )}

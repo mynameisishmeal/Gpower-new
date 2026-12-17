@@ -51,9 +51,12 @@ jobs:
           if [ "$HTTP_CODE" = "200" ] && [ "$FORCE_RELEASE" != "true" ]; then
             echo "Release ${TAG} already exists on GitHub. Skipping Windows build."
             echo "should_release=false" >> "$GITHUB_OUTPUT"
-          else
+          elif [ "$HTTP_CODE" = "404" ] || [ "$FORCE_RELEASE" = "true" ]; then
             echo "Release ${TAG} not found (or forced). Proceeding to build & publish (event: ${EVENT_NAME})."
             echo "should_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ERROR: Unexpected GitHub API status ${HTTP_CODE} while checking release ${TAG}." >&2
+            exit 1
           fi
 
   build:
@@ -139,6 +142,7 @@ jobs:
           else
             echo "Creating published release ${TAG} with all 3 update artifacts..."
             gh release create "$TAG" "$EXE" "$BLOCKMAP" "$YML" \
+              --target "$GITHUB_SHA" \
               --title "Gpower CRM ${TAG}" \
               --generate-notes \
               --latest

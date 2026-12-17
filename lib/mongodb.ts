@@ -5,7 +5,6 @@ import dotenv from 'dotenv';
 
 function resolveMongoUri(): string {
   if (process.env.MONGODB_URI) return process.env.MONGODB_URI;
-  if (process.env.ONLINE_URI) return process.env.ONLINE_URI;
 
   try {
     const processWithResources = process as NodeJS.Process & { resourcesPath?: string };
@@ -21,10 +20,9 @@ function resolveMongoUri(): string {
     for (const envPath of candidates) {
       if (fs.existsSync(envPath)) {
         dotenv.config({ path: envPath });
-        const uri = process.env.MONGODB_URI || process.env.ONLINE_URI;
-        if (uri) {
+        if (process.env.MONGODB_URI) {
           console.log(`[MongoDB] Loaded connection string from: ${envPath}`);
-          return uri;
+          return process.env.MONGODB_URI;
         }
       }
     }
@@ -56,47 +54,82 @@ async function dbConnect(): Promise<typeof mongoose> {
     return cached.conn;
   }
 
-  // If connection dropped or disconnected, reset cache before reconnecting
-  if (mongoose.connection.readyState === 0 || mongoose.connection.readyState === 3) {
+  const state = mongoose.connection.readyState;
+
+  // If currently connecting via an in-flight promise, await it
+  if (cached.promise) {
+    cached.conn = await cached.promise;
+    if (mongoose.connection.readyState === 1) {
+      return cached.conn;
+    }
+  }
+
+  // Clear stale connection references when disconnected or disconnecting
+  if (state === 0 || state === 3) {
     cached.conn = null;
-    if (mongoose.connection.readyState === 0) {
-      cached.promise = null;
+    if (state === 3) {
+      await mongoose.disconnect().catch(() => {});
     }
+  } else if (state === 2) {
+    // Already connecting outside our promise: wait briefly for connected/error
+    await new Promise<void>((resolve, reject) => {
+      const onConnected = () => {
+        cleanup();
+        resolve();
+      };
+      const onError = (err: unknown) => {
+        cleanup();
+        reject(err);
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error('Timed out waiting for MongoDB connection'));
+      }, 10000);
+      const cleanup = () => {
+        clearTimeout(timer);
+        mongoose.connection.off('connected', onConnected);
+        mongoose.connection.off('error', onError);
+      };
+      mongoose.connection.once('connected', onConnected);
+      mongoose.connection.once('error', onError);
+    });
+    cached.conn = mongoose;
+    return cached.conn;
   }
 
-  if (!cached.promise) {
-    const mongoUri = resolveMongoUri();
-    if (!mongoUri) {
-      throw new Error('Please define the MONGODB_URI environment variable inside .env.local');
-    }
-
-    const opts: mongoose.ConnectOptions = {
-      bufferCommands: false,
-      family: 4,
-      serverSelectionTimeoutMS: 10000,
-    };
-
-    const connectPromise = mongoose
-      .connect(mongoUri, opts)
-      .then((mongooseInstance) => {
-        console.log('✅ MongoDB Connected Successfully');
-        return mongooseInstance;
-      })
-      .catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error('❌ MongoDB Connection Error:', message);
-        // Only clear if this promise is still the active one
-        if (cached.promise === connectPromise) {
-          cached.promise = null;
-          cached.conn = null;
-        }
-        throw error;
-      });
-
-    cached.promise = connectPromise;
+  const mongoUri = resolveMongoUri();
+  if (!mongoUri) {
+    throw new Error('Please define the MONGODB_URI environment variable inside .env.local');
   }
 
-  cached.conn = await cached.promise;
+  const opts: mongoose.ConnectOptions = {
+    bufferCommands: false,
+    family: 4,
+    serverSelectionTimeoutMS: 10000,
+  };
+
+  const connectPromise = mongoose
+    .connect(mongoUri, opts)
+    .then((mongooseInstance) => {
+      console.log('✅ MongoDB Connected Successfully');
+      cached.conn = mongooseInstance;
+      return mongooseInstance;
+    })
+    .catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('❌ MongoDB Connection Error:', message);
+      cached.conn = null;
+      throw error;
+    })
+    .finally(() => {
+      // Always clear in-flight promise once settled so future drops can cleanly reconnect
+      if (cached.promise === connectPromise) {
+        cached.promise = null;
+      }
+    });
+
+  cached.promise = connectPromise;
+  cached.conn = await connectPromise;
   return cached.conn;
 }
 

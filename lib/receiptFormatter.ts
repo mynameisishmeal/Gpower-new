@@ -34,6 +34,24 @@ export interface ReceiptSettings {
   autoCut?: boolean;
 }
 
+/**
+ * Sanitizes plain receipt text to safe printable ASCII before ESC/POS commands are added.
+ * Prevents curly quotes (U+201C/U+201D -> 0x1C/0x1D) or control chars from becoming ESC/POS commands.
+ */
+export function sanitizeReceiptText(content: string): string {
+  return content
+    .replace(/\u20A6/g, 'N')
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u2013\u2014\u2212]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/\u00A0/g, ' ')
+    // Strip ASCII control characters except CR, LF, and TAB
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    // Replace any remaining non-ASCII characters with safe placeholder
+    .replace(/[^\x20-\x7E\r\n\t]/g, '?');
+}
+
 export function formatReceiptWithSettings(
   content: string,
   settings: ReceiptSettings = {}
@@ -44,11 +62,12 @@ export function formatReceiptWithSettings(
   formatted += ESC + '@'; // Initialize
   formatted += ESC + 'a' + '\x01'; // Center align
 
-  // Normalize CRLF and sanitize Naira symbol for raw ESC/POS printers
-  const lines = content.replace(/\u20A6/g, 'N').split(/\r?\n/);
+  // Normalize CRLF and sanitize non-ASCII / control chars before inserting ESC/POS commands
+  const lines = sanitizeReceiptText(content).split(/\r?\n/);
 
   let dividerCount = 0;
   let seenStoreName = false;
+  let seenTotal = false;
   let inFooterSection = false;
 
   for (let i = 0; i < lines.length; i++) {
@@ -57,6 +76,9 @@ export function formatReceiptWithSettings(
 
     if (trimmed.includes('===')) {
       dividerCount += 1;
+      if (seenTotal) {
+        inFooterSection = true;
+      }
       formatted += ESC + '!' + '\x00'; // Normal size
       formatted += line + '\n';
       continue;
@@ -84,7 +106,9 @@ export function formatReceiptWithSettings(
       trimmed.startsWith('Date:') ||
       trimmed.startsWith('Time:') ||
       trimmed.startsWith('Seller:') ||
-      trimmed.startsWith('Customer:')
+      trimmed.startsWith('Customer:') ||
+      trimmed.startsWith('Sale #:') ||
+      trimmed.startsWith('Receipt #:')
     ) {
       formatted += ESC + '!' + '\x00'; // Normal
       formatted += ESC + 'a' + '\x00'; // Left align
@@ -94,6 +118,7 @@ export function formatReceiptWithSettings(
     }
 
     if (trimmed.startsWith('TOTAL:')) {
+      seenTotal = true;
       formatted += getSizeCommand(settings.totalSize ?? 2);
       formatted += ESC + 'E' + '\x01'; // Bold
       formatted += line + '\n';
@@ -140,7 +165,7 @@ export function formatReceiptWithSettings(
 
     if (
       trimmed.toLowerCase().includes('thank you') ||
-      (inFooterSection && dividerCount >= 4 && trimmed.length > 0 && !trimmed.includes('---'))
+      (inFooterSection && trimmed.length > 0 && !trimmed.includes('---'))
     ) {
       formatted += getSizeCommand(settings.footerSize ?? 0);
       formatted += line + '\n';

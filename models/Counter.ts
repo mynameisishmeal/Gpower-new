@@ -22,15 +22,22 @@ export async function getNextSaleNo(): Promise<number> {
   const existing = await Counter.findById('sale_no').lean();
   if (!existing) {
     const maxSaleDoc = await Sales.findOne().sort({ sale_no: -1 }).select('sale_no').lean();
-    const currentMax = typeof maxSaleDoc?.sale_no === 'number' ? maxSaleDoc.sale_no : 0;
+    const currentMax =
+      typeof maxSaleDoc?.sale_no === 'number' && Number.isFinite(maxSaleDoc.sale_no)
+        ? maxSaleDoc.sale_no
+        : 0;
     try {
       await Counter.updateOne(
         { _id: 'sale_no' },
         { $setOnInsert: { seq: currentMax } },
         { upsert: true }
       );
-    } catch {
-      // Concurrent initialization race is benign
+    } catch (err: unknown) {
+      // Only ignore duplicate-key races when two requests seed the counter concurrently
+      const code = (err as { code?: number })?.code;
+      if (code !== 11000) {
+        throw err;
+      }
     }
   }
 

@@ -201,7 +201,7 @@ function UpdateStockForm() {
                   <input
                     type="number"
                     required
-                    step="0.5"
+                    step="any"
                     min="0"
                     className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     value={formData.stockquantity}
@@ -215,7 +215,7 @@ function UpdateStockForm() {
                   <input
                     type="number"
                     required
-                    step="0.1"
+                    step="any"
                     min="0"
                     className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     value={formData.stockweight}

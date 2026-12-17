@@ -19,8 +19,10 @@ declare global {
 }
 
 function getSessionSecret(): Uint8Array {
-  const configured = process.env.SESSION_SECRET || process.env.NEXTAUTH_SECRET;
-  if (configured && configured.trim().length >= 16) {
+  const configured = [process.env.SESSION_SECRET, process.env.NEXTAUTH_SECRET].find(
+    (s): s is string => typeof s === 'string' && s.trim().length >= 16
+  );
+  if (configured) {
     return new TextEncoder().encode(configured.trim());
   }
 
@@ -41,7 +43,7 @@ export function shouldUseSecureCookie(request?: Request): boolean {
   if (request) {
     const forwardedProto = request.headers.get('x-forwarded-proto');
     if (forwardedProto) {
-      return forwardedProto.split(',')[0].trim() === 'https';
+      return forwardedProto.split(',')[0].trim().toLowerCase() === 'https';
     }
     try {
       const url = new URL(request.url);

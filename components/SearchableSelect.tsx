@@ -70,17 +70,15 @@ export function SearchableSelect({
   }, [isOpen, search, options, allowCustom, onChange]);
 
   const handleToggleOpen = () => {
-    setIsOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setHighlightedIndex(0);
-        // When re-opening with an existing custom value, populate search so editing doesn't wipe it
-        setSearch(allowCustom && value && !selectedOption ? value : '');
-      } else {
-        setSearch('');
-      }
-      return next;
-    });
+    const next = !isOpen;
+    setIsOpen(next);
+    if (next) {
+      setHighlightedIndex(0);
+      // When re-opening with an existing custom value, populate search so editing doesn't wipe it
+      setSearch(allowCustom && value && !selectedOption ? value : '');
+    } else {
+      setSearch('');
+    }
   };
 
   const handleSelect = (optionValue: string) => {
@@ -178,19 +176,24 @@ export function SearchableSelect({
           </div>
 
           <div ref={listRef} className="max-h-48 overflow-y-auto divide-y divide-gray-100">
-            {filteredOptions.length === 0 ? (
-              <div className="px-4 py-4 text-gray-500 text-center text-sm">
-                {allowCustom && search.trim() ? (
+            {allowCustom &&
+              search.trim() &&
+              !options.some(
+                (opt) => (opt.label || opt.value).toLowerCase() === search.trim().toLowerCase()
+              ) && (
+                <div className="px-4 py-2.5 bg-blue-50/60">
                   <button
                     type="button"
                     onClick={() => handleSelect(search.trim())}
-                    className="text-blue-600 hover:text-blue-700 font-semibold text-sm underline cursor-pointer"
+                    className="w-full text-left text-blue-700 hover:text-blue-800 font-semibold text-sm cursor-pointer"
                   >
-                    Add &quot;{search.trim()}&quot;
+                    + Add &quot;{search.trim()}&quot;
                   </button>
-                ) : (
-                  <span>No results found</span>
-                )}
+                </div>
+              )}
+            {filteredOptions.length === 0 ? (
+              <div className="px-4 py-4 text-gray-500 text-center text-sm">
+                <span>No matching options</span>
               </div>
             ) : (
               filteredOptions.map((option, index) => {

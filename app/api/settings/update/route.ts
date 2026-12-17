@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import connectDB from '@/lib/mongodb';
 import Settings from '@/models/Settings';
 import { requireSuperAdmin } from '@/lib/auth/serverAuth';
+import { parseFiniteNumber } from '@/lib/dateUtils';
 
 const STRING_FIELDS = [
   'storeName',
@@ -79,8 +80,8 @@ export async function POST(req: NextRequest) {
 
     for (const field of SIZE_FIELDS) {
       if (body[field] !== undefined) {
-        const num = Number(body[field]);
-        if (!Number.isInteger(num) || num < 0 || num > 3) {
+        const num = parseFiniteNumber(body[field]);
+        if (num === null || !Number.isInteger(num) || num < 0 || num > 3) {
           return NextResponse.json(
             { success: false, message: `${field} must be an integer between 0 and 3` },
             { status: 400 }
@@ -91,8 +92,8 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.lowStockThreshold !== undefined) {
-      const threshold = Number(body.lowStockThreshold);
-      if (!Number.isFinite(threshold) || threshold < 1) {
+      const threshold = parseFiniteNumber(body.lowStockThreshold);
+      if (threshold === null || threshold < 1) {
         return NextResponse.json(
           { success: false, message: 'lowStockThreshold must be at least 1' },
           { status: 400 }
@@ -102,7 +103,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.paperWidth !== undefined) {
-      const width = Number(body.paperWidth);
+      const width = parseFiniteNumber(body.paperWidth);
       if (width !== 58 && width !== 80) {
         return NextResponse.json(
           { success: false, message: 'paperWidth must be 58 or 80' },
@@ -113,14 +114,21 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.lineSpacing !== undefined) {
-      const spacing = Number(body.lineSpacing);
-      if (!Number.isInteger(spacing) || spacing < 0 || spacing > 2) {
+      const spacing = parseFiniteNumber(body.lineSpacing);
+      if (spacing === null || !Number.isInteger(spacing) || spacing < 0 || spacing > 2) {
         return NextResponse.json(
           { success: false, message: 'lineSpacing must be 0, 1, or 2' },
           { status: 400 }
         );
       }
       updates.lineSpacing = spacing;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return NextResponse.json(
+        { success: false, message: 'No valid settings fields provided to update' },
+        { status: 400 }
+      );
     }
 
     await connectDB();
@@ -138,7 +146,7 @@ export async function POST(req: NextRequest) {
     const settings = await Settings.findOneAndUpdate(
       { singletonKey: 'global' },
       { $set: updates, $setOnInsert: { singletonKey: 'global' } },
-      { upsert: true, new: true, runValidators: true }
+      { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
     ).lean();
 
     return NextResponse.json({ success: true, settings });

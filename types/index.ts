@@ -3,7 +3,7 @@ export interface IUser {
   _id?: string;
   unique_id?: number;
   email: string;
-  password: string;
+  password?: string;
   firstname?: string;
   lastname?: string;
   phonenumber?: string;
@@ -83,6 +83,7 @@ export interface ISale {
   subtotal?: number;
   customerName?: string;
   customerId?: string;
+  weightDeducted?: boolean;
 }
 
 // Customer Types
@@ -141,7 +142,14 @@ export interface ISalesSummary {
 }
 
 export interface UpdateStatusEvent {
-  status: 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
+  status:
+    | 'checking'
+    | 'available'
+    | 'not-available'
+    | 'downloading'
+    | 'downloaded'
+    | 'installing'
+    | 'error';
   version?: string;
   releaseDate?: string;
   releaseNotes?: string;
@@ -151,6 +159,9 @@ export interface UpdateStatusEvent {
   total?: number;
   message?: string;
   timestamp?: string;
+  forceUpdate?: boolean;
+  forceInstallAt?: number;
+  gracePeriodMs?: number;
 }
 
 export interface BluetoothDiscoveredDevice {
@@ -163,14 +174,17 @@ export interface ElectronAPI {
   isElectron: boolean;
   platform?: string;
   getVersion: () => Promise<string>;
+  getUpdateStatus?: () => Promise<UpdateStatusEvent | null>;
   checkForUpdates: () => Promise<{
     success: boolean;
     error?: string;
     updateAvailable?: boolean;
+    downloaded?: boolean;
     version?: string;
+    forceInstallAt?: number;
   }>;
   startDownload: () => Promise<{ success: boolean; error?: string }>;
-  installUpdate: () => void;
+  installUpdate: () => Promise<{ success: boolean }> | void;
   onUpdateStatus: (callback: (data: UpdateStatusEvent) => void) => () => void;
   onBluetoothDevicesFound?: (
     callback: (devices: BluetoothDiscoveredDevice[]) => void

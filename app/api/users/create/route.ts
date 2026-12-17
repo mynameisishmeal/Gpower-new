@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import User from '@/models/User';
-import { checkServerPermission, isSuperAdminRole } from '@/lib/auth/serverAuth';
+import { checkServerPermission, getRoleRank, isSuperAdminRole } from '@/lib/auth/serverAuth';
 import { hashPassword } from '@/lib/auth/password';
 import { escapeRegex } from '@/lib/dateUtils';
 
@@ -35,10 +35,16 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Invalid role' }, { status: 400 });
     }
 
-    // Only Super Admin can create Super Admin accounts
+    // Enforce role hierarchy (worker < admin < sadmin)
     if (role === 'sadmin' && !isSuperAdminRole(auth.user.role)) {
       return NextResponse.json(
         { error: 'Access denied: Only Super Admin can create Super Admin accounts' },
+        { status: 403 }
+      );
+    }
+    if (getRoleRank(role) > getRoleRank(auth.user.role)) {
+      return NextResponse.json(
+        { error: 'Access denied: You cannot create a user with a higher role than your own' },
         { status: 403 }
       );
     }

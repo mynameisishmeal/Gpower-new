@@ -66,14 +66,37 @@ export default function SettingsProfilePage() {
           showToast('Failed to load profile details', 'error');
         }
 
-        const serviceUUID = localStorage.getItem('serviceUUID') || '';
-        const characteristicUUID = localStorage.getItem('characteristicUUID') || '';
+        let serviceUUID = localStorage.getItem('serviceUUID') || '';
+        let characteristicUUID = localStorage.getItem('characteristicUUID') || '';
         const rawMode = localStorage.getItem('printerType');
-        const printerType: PrinterMode =
+        let printerType: PrinterMode =
           rawMode === 'wired' || rawMode === 'test' || rawMode === 'wireless'
             ? rawMode
             : 'wireless';
-        const savedPrinterName = localStorage.getItem('wiredPrinterName') || '';
+        let savedPrinterName = localStorage.getItem('wiredPrinterName') || '';
+
+        // Hydrate from user's own MongoDB printer record if localStorage has no printer config yet
+        if (!serviceUUID && !characteristicUUID && !savedPrinterName && !rawMode) {
+          try {
+            const pRes = await fetch('/api/printers/list');
+            const pData = await pRes.json().catch(() => ({}));
+            if (active && pRes.ok && Array.isArray(pData.printers)) {
+              const owned = pData.printers.find((p: { isOwned?: boolean }) => p.isOwned);
+              if (owned) {
+                serviceUUID = owned.serviceUUID || '';
+                characteristicUUID = owned.characteristicUUID || '';
+                savedPrinterName = owned.printerName || '';
+                printerType = owned.printerType === 'wired' ? 'wired' : 'wireless';
+                localStorage.setItem('serviceUUID', serviceUUID);
+                localStorage.setItem('characteristicUUID', characteristicUUID);
+                localStorage.setItem('wiredPrinterName', savedPrinterName);
+                localStorage.setItem('printerType', printerType);
+              }
+            }
+          } catch {
+            // non-fatal hydration failure
+          }
+        }
 
         setWiredPrinterName(savedPrinterName);
         setPrinterConfig({ serviceUUID, characteristicUUID, printerType });
@@ -101,6 +124,12 @@ export default function SettingsProfilePage() {
       localStorage.setItem('characteristicUUID', trimmedChar);
       localStorage.setItem('printerType', printerConfig.printerType);
       localStorage.setItem('wiredPrinterName', trimmedPrinterName);
+
+      // Do not overwrite saved MongoDB printerType when toggling local Test Mode
+      if (printerConfig.printerType === 'test') {
+        showToast('Test Mode enabled locally (shared DB printer record left unchanged).', 'success');
+        return;
+      }
 
       // Persist to MongoDB so other staff can clone this printer on /printers
       const res = await fetch('/api/printers/save', {
@@ -229,17 +258,23 @@ export default function SettingsProfilePage() {
       }
 
       if (printerConfig.printerType === 'wired') {
+        if (!wiredPrinterName.trim()) {
+          showToast('Please enter or detect a Windows printer name first.', 'error');
+          return;
+        }
         const res = await fetch('/api/print/wired', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             text,
-            printerName: wiredPrinterName.trim() || undefined,
+            printerName: wiredPrinterName.trim(),
           }),
         });
         const data = await res.json().catch(() => ({}));
-        if (res.ok && data.success) {
+        if (res.ok && data.printed) {
           showToast('Test receipt sent to wired printer!', 'success');
+        } else if (res.ok && data.webSerial) {
+          showToast('Wired Windows printing is unavailable on this OS (Web Serial required).', 'warning');
         } else {
           showToast(data.error || 'Wired test print failed', 'error');
         }
@@ -501,7 +536,7 @@ export default function SettingsProfilePage() {
                             setWiredPrinterName(e.target.value);
                             localStorage.setItem('wiredPrinterName', e.target.value);
                           }}
-                          placeholder="Leave blank for default printer"
+                          placeholder="Click Detect or enter exact Windows printer name"
                           className="flex-1 px-4 py-3 border border-gray-300 rounded-lg"
                         />
                         <button

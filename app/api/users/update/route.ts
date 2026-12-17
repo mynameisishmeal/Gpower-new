@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import mongoose from 'mongoose';
 import dbConnect from '@/lib/mongodb';
 import User from '@/models/User';
-import { checkServerPermission, isSuperAdminRole } from '@/lib/auth/serverAuth';
+import { checkServerPermission, getRoleRank, isSuperAdminRole } from '@/lib/auth/serverAuth';
 import { hashPassword } from '@/lib/auth/password';
 import { escapeRegex } from '@/lib/dateUtils';
 
@@ -33,10 +33,19 @@ export async function PUT(request: Request) {
 
     const requesterIsSuperAdmin = isSuperAdminRole(auth.user.role);
     const targetIsSuperAdmin = isSuperAdminRole(targetUser.role);
+    const actorRank = getRoleRank(auth.user.role);
+    const targetRank = getRoleRank(targetUser.role);
 
     if (targetIsSuperAdmin && !requesterIsSuperAdmin) {
       return NextResponse.json(
         { error: 'Access denied: Regular admin cannot modify Super Admin accounts' },
+        { status: 403 }
+      );
+    }
+
+    if (targetRank > actorRank) {
+      return NextResponse.json(
+        { error: 'Access denied: You cannot modify an account with a higher role than your own' },
         { status: 403 }
       );
     }
@@ -69,15 +78,27 @@ export async function PUT(request: Request) {
           { status: 403 }
         );
       }
-      // Prevent self-demotion or demoting the last Super Admin
+      if (getRoleRank(nextRole) > actorRank) {
+        return NextResponse.json(
+          { error: 'Access denied: You cannot assign a role higher than your own' },
+          { status: 403 }
+        );
+      }
+      const isSelf = targetUser._id.toString() === auth.user._id.toString();
+      const currentNormalizedRole = targetIsSuperAdmin
+        ? 'sadmin'
+        : (targetUser.role || 'worker').trim().toLowerCase();
+      if (isSelf && nextRole !== currentNormalizedRole) {
+        return NextResponse.json(
+          { error: 'You cannot change your own role' },
+          { status: 400 }
+        );
+      }
+      // Prevent demoting the last Super Admin (including legacy 'super admin' records)
       if (targetIsSuperAdmin && nextRole !== 'sadmin') {
-        if (targetUser._id.toString() === auth.user._id.toString()) {
-          return NextResponse.json(
-            { error: 'You cannot demote your own Super Admin account' },
-            { status: 400 }
-          );
-        }
-        const sadminCount = await User.countDocuments({ role: 'sadmin' });
+        const sadminCount = await User.countDocuments({
+          role: { $in: ['sadmin', 'super admin', 'Super Admin'] },
+        });
         if (sadminCount <= 1) {
           return NextResponse.json(
             { error: 'Cannot demote the last remaining Super Admin account' },

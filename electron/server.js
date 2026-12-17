@@ -38,10 +38,7 @@ function formatArg(a) {
   }
   if (typeof a === 'object' && a !== null) {
     try {
-      if (a.message || a.stack) {
-        return `${a.name || 'Error'}: ${a.message}\n${a.stack || ''}`;
-      }
-      return JSON.stringify(a, Object.getOwnPropertyNames(a));
+      return JSON.stringify(a);
     } catch {
       return String(a);
     }
@@ -81,17 +78,32 @@ function loadEnvironment(appDir) {
     path.join(__dirname, '..', '.env.local'),
   ].filter(Boolean);
 
+  let isPackaged = false;
+  try {
+    const { app } = require('electron');
+    isPackaged = Boolean(app && app.isPackaged);
+  } catch {
+    // not in electron main context
+  }
+
   for (const envPath of envCandidates) {
     if (fs.existsSync(envPath)) {
-      dotenv.config({ path: envPath, override: true });
+      dotenv.config({ path: envPath, override: false });
       try {
         const raw = fs.readFileSync(envPath, 'utf8');
         const parsed = dotenv.parse(raw);
         for (const [k, v] of Object.entries(parsed)) {
-          process.env[k] = v;
+          if (k === 'NODE_ENV' && isPackaged) continue;
+          if (process.env[k] === undefined || process.env[k] === '') {
+            process.env[k] = v;
+          }
         }
       } catch {
         // ignore parse fallback
+      }
+
+      if (isPackaged) {
+        process.env.NODE_ENV = 'production';
       }
 
       if (process.resourcesPath) {
@@ -103,6 +115,9 @@ function loadEnvironment(appDir) {
       );
       return;
     }
+  }
+  if (isPackaged) {
+    process.env.NODE_ENV = 'production';
   }
   console.warn('[Electron Server] No .env.local found in standard paths, relying on system env.');
 }
@@ -150,11 +165,25 @@ async function startNextServer({ appDir, preferredPort = 3000 }) {
   const server = http.createServer((req, res) => {
     const cleanPath = (req.url || '/').split('?')[0];
     logToFile(`${req.method} ${cleanPath}`);
-    handle(req, res);
+    Promise.resolve(handle(req, res)).catch((err) => {
+      console.error('[Electron Server] Request handler error:', err);
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.end('Internal Server Error');
+      }
+    });
   });
 
   return new Promise((resolve, reject) => {
+    let retriedEphemeral = false;
+
     server.on('error', (err) => {
+      if (err && err.code === 'EADDRINUSE' && !retriedEphemeral) {
+        retriedEphemeral = true;
+        console.warn(`[Electron Server] Port ${requestedPort} became busy; retrying on ephemeral port...`);
+        server.listen(0, '127.0.0.1');
+        return;
+      }
       console.error(`[Electron Server] Server error: ${err.message || err}`);
       reject(err);
     });

@@ -26,6 +26,27 @@ const ROLE_LEVEL: Record<string, number> = {
   'super admin': 3,
 };
 
+export function isSuperAdminRole(role?: string): boolean {
+  const normalized = (role || '').trim().toLowerCase();
+  return normalized === 'sadmin' || normalized === 'super admin';
+}
+
+export function getDefaultLandingRoute(user?: GuardUser | null): string {
+  if (!user) return '/login';
+  if (isSuperAdminRole(user.role)) return '/dashboard';
+  const perms = user.permissions || {};
+  if (perms.canViewDashboard === true) return '/dashboard';
+  if (perms.canSell === true) return '/sell/mixed';
+  if (perms.canViewSales === true) return '/sales/history';
+  if (perms.canViewInventory === true) return '/stock';
+  if (perms.canViewCustomers === true) return '/customers';
+  if (perms.canViewFinance === true) return '/credits';
+  if (perms.canViewAnalytics === true) return '/analytics';
+  if (perms.canManageReceipts === true) return '/receipt/manage';
+  if (perms.canManagePrinters === true) return '/printers';
+  return '/settings/profile';
+}
+
 function clearClientAuth() {
   try {
     localStorage.removeItem('user');
@@ -82,35 +103,15 @@ export function usePageGuard(options: PageGuardOptions = {}) {
     const controller = new AbortController();
 
     const init = async () => {
-      let localUser: GuardUser | null = null;
-      const rawUser = localStorage.getItem('user');
-
-      if (rawUser) {
-        try {
-          localUser = JSON.parse(rawUser) as GuardUser;
-        } catch {
-          clearClientAuth();
-        }
-      }
-
-      if (localUser && active) {
-        setCurrentUser(localUser);
-        setRole(localUser.role || '');
-        setPermissions(localUser.permissions || {});
-
-        if (evaluatePermission(localUser)) {
-          setIsAuthorized(true);
-          setLoading(false);
-        }
-      }
-
-      // Always verify session & latest permissions with the server
+      // Never authorize optimistically from localStorage; always verify session with server first
       try {
         const res = await fetch('/api/auth/me', { signal: controller.signal });
         if (!active) return;
 
-        if (res.status === 401 || res.status === 403) {
-          clearClientAuth();
+        if (res.status === 401 || res.status === 403 || !res.ok) {
+          if (res.status === 401 || res.status === 403) {
+            clearClientAuth();
+          }
           setCurrentUser(null);
           setRole('');
           setPermissions({});
@@ -120,16 +121,7 @@ export function usePageGuard(options: PageGuardOptions = {}) {
           return;
         }
 
-        if (!res.ok) {
-          if (!localUser) {
-            setIsAuthorized(false);
-            setLoading(false);
-            router.replace('/login');
-          }
-          return;
-        }
-
-        const freshUser = (await res.json()) as GuardUser | null;
+        const freshUser = (await res.json().catch(() => null)) as GuardUser | null;
         if (!active) return;
 
         if (!freshUser || (!freshUser._id && !freshUser.id && !freshUser.email)) {
@@ -144,16 +136,22 @@ export function usePageGuard(options: PageGuardOptions = {}) {
         }
 
         const updated: GuardUser = {
-          ...(localUser || {}),
-          ...freshUser,
-          id: freshUser.id || freshUser._id || localUser?.id,
+          id: freshUser.id || freshUser._id,
+          _id: freshUser._id,
+          email: freshUser.email,
+          firstname: freshUser.firstname,
+          lastname: freshUser.lastname,
           role: freshUser.role,
           permissions: freshUser.permissions || {},
         };
 
-        localStorage.setItem('user', JSON.stringify(updated));
-        if (updated.email) localStorage.setItem('userEmail', updated.email);
-        if (updated.id) localStorage.setItem('userId', String(updated.id));
+        try {
+          localStorage.setItem('user', JSON.stringify(updated));
+          if (updated.email) localStorage.setItem('userEmail', updated.email);
+          if (updated.id) localStorage.setItem('userId', String(updated.id));
+        } catch {
+          // ignore storage quota errors so valid sessions still work
+        }
 
         setCurrentUser(updated);
         setRole(updated.role || '');
@@ -164,16 +162,24 @@ export function usePageGuard(options: PageGuardOptions = {}) {
         setLoading(false);
 
         if (!freshAllowed) {
-          router.replace(options.redirectTo || '/dashboard');
+          const fallback =
+            options.redirectTo && options.redirectTo !== '/login'
+              ? options.redirectTo === '/dashboard' &&
+                !isSuperAdminRole(updated.role) &&
+                updated.permissions?.canViewDashboard !== true
+                ? getDefaultLandingRoute(updated)
+                : options.redirectTo
+              : getDefaultLandingRoute(updated);
+          router.replace(fallback);
         }
       } catch (err) {
         if (!active || (err instanceof DOMException && err.name === 'AbortError')) return;
-        // Network error: fall back to cached authorization if available
-        if (!localUser || !evaluatePermission(localUser)) {
-          setIsAuthorized(false);
-          setLoading(false);
-          router.replace(localUser ? options.redirectTo || '/dashboard' : '/login');
-        }
+        setCurrentUser(null);
+        setRole('');
+        setPermissions({});
+        setIsAuthorized(false);
+        setLoading(false);
+        router.replace('/login');
       }
     };
 
@@ -185,10 +191,8 @@ export function usePageGuard(options: PageGuardOptions = {}) {
     };
   }, [router, evaluatePermission, options.redirectTo]);
 
-  const normalizedRole = role.trim().toLowerCase();
   const canManage =
-    normalizedRole === 'sadmin' ||
-    normalizedRole === 'super admin' ||
+    isSuperAdminRole(role) ||
     (options.requiredPermission ? permissions[options.requiredPermission] === true : false);
 
   return { isAuthorized, loading, currentUser, role, permissions, canManage };

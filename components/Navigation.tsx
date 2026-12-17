@@ -126,6 +126,7 @@ export default function Navigation() {
     };
   }, [mobileMenuOpen]);
 
+  const isAuthenticated = Boolean(role);
   const isSuperAdmin = role === 'sadmin' || role === 'super admin';
 
   // Render mobile drawer via portal outside <nav backdrop-blur-md> so fixed positioning covers the viewport
@@ -135,7 +136,7 @@ export default function Navigation() {
           <div className="md:hidden fixed inset-0 top-16 bg-white z-50 overflow-y-auto print:hidden">
             <div className="py-4 px-4">
               <div className="flex flex-col space-y-2">
-                {(isSuperAdmin || permissions.canViewDashboard !== false) && (
+                {isAuthenticated && (isSuperAdmin || permissions.canViewDashboard === true) && (
                   <Link
                     href="/dashboard"
                     onClick={() => setMobileMenuOpen(false)}
@@ -146,7 +147,7 @@ export default function Navigation() {
                   </Link>
                 )}
 
-                {(isSuperAdmin || permissions.canSell !== false) && (
+                {isAuthenticated && (isSuperAdmin || permissions.canSell === true) && (
                   <Link
                     href="/sell/mixed"
                     onClick={() => setMobileMenuOpen(false)}
@@ -157,7 +158,7 @@ export default function Navigation() {
                   </Link>
                 )}
 
-                {(isSuperAdmin || permissions.canViewSales !== false) && (
+                {isAuthenticated && (isSuperAdmin || permissions.canViewSales === true) && (
                   <Link
                     href="/sales/history"
                     onClick={() => setMobileMenuOpen(false)}
@@ -165,6 +166,17 @@ export default function Navigation() {
                   >
                     <BarChart3 className="h-4 w-4" />
                     <span>Sales</span>
+                  </Link>
+                )}
+
+                {isAuthenticated && (isSuperAdmin || permissions.canManageReceipts === true) && (
+                  <Link
+                    href="/receipt/manage"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-100 transition-all text-gray-700 font-medium"
+                  >
+                    <Receipt className="h-4 w-4" />
+                    <span>Receipts</span>
                   </Link>
                 )}
 
@@ -303,7 +315,7 @@ export default function Navigation() {
                   </Link>
                 )}
 
-                {(isSuperAdmin || permissions.canManagePrinters !== false) && (
+                {isAuthenticated && (isSuperAdmin || permissions.canManagePrinters === true) && (
                   <Link
                     href="/printers"
                     onClick={() => setMobileMenuOpen(false)}
@@ -314,7 +326,7 @@ export default function Navigation() {
                   </Link>
                 )}
 
-                {!isSuperAdmin && permissions.canViewSettings !== false && (
+                {isAuthenticated && !isSuperAdmin && permissions.canViewSettings === true && (
                   <Link
                     href="/settings/profile"
                     onClick={() => setMobileMenuOpen(false)}
@@ -360,7 +372,7 @@ export default function Navigation() {
 
             {/* Desktop Navigation */}
             <div className="hidden md:flex items-center gap-1 flex-wrap">
-              {(isSuperAdmin || permissions.canViewDashboard !== false) && (
+              {isAuthenticated && (isSuperAdmin || permissions.canViewDashboard === true) && (
                 <Link
                   href="/dashboard"
                   className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-100 transition-all text-gray-700 font-medium"
@@ -370,7 +382,7 @@ export default function Navigation() {
                 </Link>
               )}
 
-              {(isSuperAdmin || permissions.canSell !== false) && (
+              {isAuthenticated && (isSuperAdmin || permissions.canSell === true) && (
                 <Link
                   href="/sell/mixed"
                   className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-100 transition-all text-gray-700 font-medium"
@@ -380,7 +392,7 @@ export default function Navigation() {
                 </Link>
               )}
 
-              {(isSuperAdmin || permissions.canViewSales !== false) && (
+              {isAuthenticated && (isSuperAdmin || permissions.canViewSales === true) && (
                 <Link
                   href="/sales/history"
                   className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-100 transition-all text-gray-700 font-medium"
@@ -390,7 +402,17 @@ export default function Navigation() {
                 </Link>
               )}
 
-              {(isSuperAdmin || permissions.canViewInventory) && (
+              {isAuthenticated && (isSuperAdmin || permissions.canManageReceipts === true) && (
+                <Link
+                  href="/receipt/manage"
+                  className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-100 transition-all text-gray-700 font-medium"
+                >
+                  <Receipt className="h-4 w-4" />
+                  <span>Receipts</span>
+                </Link>
+              )}
+
+              {isAuthenticated && (isSuperAdmin || permissions.canViewInventory) && (
                 <div className="relative group">
                   <button
                     type="button"
@@ -400,26 +422,28 @@ export default function Navigation() {
                     <span>Inventory</span>
                     <ChevronDown className="h-4 w-4" />
                   </button>
-                  <div className="absolute left-0 mt-2 w-48 bg-white rounded-lg shadow-lg border border-gray-200 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
-                    <Link
-                      href="/stock"
-                      className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-t-lg"
-                    >
-                      <Package className="h-4 w-4" />
-                      <span>Stock (Cartons)</span>
-                    </Link>
-                    <Link
-                      href="/products"
-                      className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-b-lg"
-                    >
-                      <Package className="h-4 w-4" />
-                      <span>Products (Kilos)</span>
-                    </Link>
+                  <div className="absolute left-0 top-full pt-1 w-48 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
+                    <div className="bg-white rounded-lg shadow-lg border border-gray-200">
+                      <Link
+                        href="/stock"
+                        className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-t-lg"
+                      >
+                        <Package className="h-4 w-4" />
+                        <span>Stock (Cartons)</span>
+                      </Link>
+                      <Link
+                        href="/products"
+                        className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-b-lg"
+                      >
+                        <Package className="h-4 w-4" />
+                        <span>Products (Kilos)</span>
+                      </Link>
+                    </div>
                   </div>
                 </div>
               )}
 
-              {(isSuperAdmin || permissions.canViewCustomers) && (
+              {isAuthenticated && (isSuperAdmin || permissions.canViewCustomers) && (
                 <Link
                   href="/customers"
                   className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-100 transition-all text-gray-700 font-medium"
@@ -429,7 +453,7 @@ export default function Navigation() {
                 </Link>
               )}
 
-              {(isSuperAdmin || permissions.canViewFinance) && (
+              {isAuthenticated && (isSuperAdmin || permissions.canViewFinance) && (
                 <div className="relative group">
                   <button
                     type="button"
@@ -439,21 +463,23 @@ export default function Navigation() {
                     <span>Finance</span>
                     <ChevronDown className="h-4 w-4" />
                   </button>
-                  <div className="absolute left-0 mt-2 w-48 bg-white rounded-lg shadow-lg border border-gray-200 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
-                    <Link
-                      href="/credits"
-                      className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-t-lg"
-                    >
-                      <CreditCard className="h-4 w-4" />
-                      <span>Credits</span>
-                    </Link>
-                    <Link
-                      href="/expenses"
-                      className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-b-lg"
-                    >
-                      <TrendingDown className="h-4 w-4" />
-                      <span>Expenses</span>
-                    </Link>
+                  <div className="absolute left-0 top-full pt-1 w-48 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
+                    <div className="bg-white rounded-lg shadow-lg border border-gray-200">
+                      <Link
+                        href="/credits"
+                        className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-t-lg"
+                      >
+                        <CreditCard className="h-4 w-4" />
+                        <span>Credits</span>
+                      </Link>
+                      <Link
+                        href="/expenses"
+                        className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-b-lg"
+                      >
+                        <TrendingDown className="h-4 w-4" />
+                        <span>Expenses</span>
+                      </Link>
+                    </div>
                   </div>
                 </div>
               )}
@@ -469,21 +495,23 @@ export default function Navigation() {
                       <span>Users</span>
                       <ChevronDown className="h-4 w-4" />
                     </button>
-                    <div className="absolute left-0 mt-2 w-48 bg-white rounded-lg shadow-lg border border-gray-200 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
-                      <Link
-                        href="/users"
-                        className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-t-lg"
-                      >
-                        <Users className="h-4 w-4" />
-                        <span>Manage Users</span>
-                      </Link>
-                      <Link
-                        href="/users/permissions"
-                        className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-b-lg"
-                      >
-                        <Shield className="h-4 w-4" />
-                        <span>Permissions</span>
-                      </Link>
+                    <div className="absolute left-0 top-full pt-1 w-48 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
+                      <div className="bg-white rounded-lg shadow-lg border border-gray-200">
+                        <Link
+                          href="/users"
+                          className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-t-lg"
+                        >
+                          <Users className="h-4 w-4" />
+                          <span>Manage Users</span>
+                        </Link>
+                        <Link
+                          href="/users/permissions"
+                          className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-b-lg"
+                        >
+                          <Shield className="h-4 w-4" />
+                          <span>Permissions</span>
+                        </Link>
+                      </div>
                     </div>
                   </div>
 
@@ -504,34 +532,36 @@ export default function Navigation() {
                       <span>Settings</span>
                       <ChevronDown className="h-4 w-4" />
                     </button>
-                    <div className="absolute left-0 mt-2 w-48 bg-white rounded-lg shadow-lg border border-gray-200 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
-                      <Link
-                        href="/settings/profile"
-                        className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50"
-                      >
-                        <Settings className="h-4 w-4" />
-                        <span>Profile</span>
-                      </Link>
-                      <Link
-                        href="/settings/receipt"
-                        className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50"
-                      >
-                        <Receipt className="h-4 w-4" />
-                        <span>Receipt</span>
-                      </Link>
-                      <Link
-                        href="/settings/alerts"
-                        className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-b-lg"
-                      >
-                        <Bell className="h-4 w-4" />
-                        <span>Alerts</span>
-                      </Link>
+                    <div className="absolute left-0 top-full pt-1 w-48 opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all z-50">
+                      <div className="bg-white rounded-lg shadow-lg border border-gray-200">
+                        <Link
+                          href="/settings/profile"
+                          className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-t-lg"
+                        >
+                          <Settings className="h-4 w-4" />
+                          <span>Profile</span>
+                        </Link>
+                        <Link
+                          href="/settings/receipt"
+                          className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50"
+                        >
+                          <Receipt className="h-4 w-4" />
+                          <span>Receipt</span>
+                        </Link>
+                        <Link
+                          href="/settings/alerts"
+                          className="flex items-center gap-2 px-4 py-2 hover:bg-gray-50 rounded-b-lg"
+                        >
+                          <Bell className="h-4 w-4" />
+                          <span>Alerts</span>
+                        </Link>
+                      </div>
                     </div>
                   </div>
                 </>
               )}
 
-              {!isSuperAdmin && permissions.canViewAnalytics && (
+              {isAuthenticated && !isSuperAdmin && permissions.canViewAnalytics && (
                 <Link
                   href="/analytics"
                   className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-100 transition-all text-gray-700 font-medium"
@@ -541,7 +571,7 @@ export default function Navigation() {
                 </Link>
               )}
 
-              {!isSuperAdmin && permissions.canManageUsers === true && (
+              {isAuthenticated && !isSuperAdmin && permissions.canManageUsers === true && (
                 <Link
                   href="/users"
                   className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-100 transition-all text-gray-700 font-medium"
@@ -551,7 +581,7 @@ export default function Navigation() {
                 </Link>
               )}
 
-              {(isSuperAdmin || permissions.canManagePrinters !== false) && (
+              {isAuthenticated && (isSuperAdmin || permissions.canManagePrinters === true) && (
                 <Link
                   href="/printers"
                   className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-100 transition-all text-gray-700 font-medium"
@@ -561,7 +591,7 @@ export default function Navigation() {
                 </Link>
               )}
 
-              {!isSuperAdmin && permissions.canViewSettings !== false && (
+              {isAuthenticated && !isSuperAdmin && permissions.canViewSettings === true && (
                 <Link
                   href="/settings/profile"
                   className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-100 transition-all text-gray-700 font-medium"
@@ -570,26 +600,23 @@ export default function Navigation() {
                   <span>Settings</span>
                 </Link>
               )}
+            </div>
 
+            {/* Single shared right-side action controls (single UpdateNavTab avoids duplicate IPC listeners) */}
+            <div className="flex items-center gap-1">
               <UpdateNavTab />
-
               <button
                 type="button"
                 onClick={() => void handleLogout()}
-                className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-red-100 transition-all text-red-600 font-medium"
+                className="hidden md:flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-red-100 transition-all text-red-600 font-medium cursor-pointer"
               >
                 <LogOut className="h-4 w-4" />
                 <span>Logout</span>
               </button>
-            </div>
-
-            {/* Mobile Controls (single UpdateNavTab outside mobile drawer avoids duplicate listeners) */}
-            <div className="flex md:hidden items-center gap-1">
-              <UpdateNavTab />
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen((prev) => !prev)}
-                className="p-2 rounded-lg hover:bg-gray-100 transition-all"
+                className="md:hidden p-2 rounded-lg hover:bg-gray-100 transition-all"
                 aria-label="Toggle navigation menu"
               >
                 {mobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}

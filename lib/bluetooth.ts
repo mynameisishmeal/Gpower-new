@@ -39,9 +39,14 @@ interface NavigatorBluetoothLike {
 // Global singleton to persist across React re-renders
 let globalBluetoothDevice: BluetoothDeviceLike | null = null;
 let globalCharacteristic: BluetoothRemoteGATTCharacteristicLike | null = null;
+let writeQueue: Promise<void> = Promise.resolve();
 
 function isBrowser(): boolean {
   return typeof window !== 'undefined' && typeof localStorage !== 'undefined';
+}
+
+function normalizeUuid(uuid?: string): string {
+  return (uuid || '').trim().toLowerCase();
 }
 
 function handleGattDisconnected() {
@@ -60,6 +65,16 @@ export class BluetoothPrinter {
     this.characteristicUUID = characteristicUUID || 'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f';
   }
 
+  private hasMatchingLiveCharacteristic(): boolean {
+    if (!globalBluetoothDevice?.gatt?.connected || !globalCharacteristic) {
+      return false;
+    }
+    if (globalCharacteristic.uuid) {
+      return normalizeUuid(globalCharacteristic.uuid) === normalizeUuid(this.characteristicUUID);
+    }
+    return true;
+  }
+
   async tryRestoreConnection(): Promise<boolean> {
     if (!isBrowser()) return false;
 
@@ -70,11 +85,11 @@ export class BluetoothPrinter {
       return false;
     }
 
-    if (globalBluetoothDevice?.gatt?.connected && globalCharacteristic) {
+    if (this.hasMatchingLiveCharacteristic()) {
       return true;
     }
 
-    // Clear stale flag if the actual GATT session is gone
+    // Clear stale flag if the actual GATT session is gone or UUID changed
     localStorage.removeItem('bluetoothConnected');
     return false;
   }
@@ -117,9 +132,18 @@ export class BluetoothPrinter {
       const service = await gattServer.getPrimaryService(this.serviceUUID);
       const characteristic = await service.getCharacteristic(this.characteristicUUID);
 
-      // Detach listener from any prior device
-      if (globalBluetoothDevice && globalBluetoothDevice.removeEventListener) {
-        globalBluetoothDevice.removeEventListener('gattserverdisconnected', handleGattDisconnected);
+      // Detach listener and disconnect any prior distinct device to avoid GATT leaks
+      if (globalBluetoothDevice) {
+        if (globalBluetoothDevice.removeEventListener) {
+          globalBluetoothDevice.removeEventListener('gattserverdisconnected', handleGattDisconnected);
+        }
+        if (globalBluetoothDevice !== device && globalBluetoothDevice.gatt?.connected) {
+          try {
+            globalBluetoothDevice.gatt.disconnect();
+          } catch {
+            // ignore disconnect error on prior device
+          }
+        }
       }
 
       globalBluetoothDevice = device;
@@ -166,7 +190,7 @@ export class BluetoothPrinter {
   }
 
   isConnected(): boolean {
-    const live = Boolean(globalBluetoothDevice?.gatt?.connected && globalCharacteristic !== null);
+    const live = this.hasMatchingLiveCharacteristic();
     if (!live && isBrowser() && localStorage.getItem('bluetoothConnected') === 'true') {
       localStorage.removeItem('bluetoothConnected');
     }
@@ -180,45 +204,67 @@ export class BluetoothPrinter {
   }
 
   async sendData(data: string | Uint8Array): Promise<boolean> {
-    if (!globalBluetoothDevice?.gatt?.connected || !globalCharacteristic) {
+    if (!this.hasMatchingLiveCharacteristic()) {
       console.warn('⚠️ Bluetooth printer not connected');
       return false;
     }
 
-    try {
-      let dataArray: Uint8Array;
-      if (typeof data === 'string') {
-        const sanitized = data.replace(/\u20A6/g, 'N');
-        dataArray = new Uint8Array(sanitized.length);
-        for (let i = 0; i < sanitized.length; i++) {
-          dataArray[i] = sanitized.charCodeAt(i) & 0xff;
-        }
-      } else {
-        dataArray = data;
-      }
-
-      // Safe BLE chunk size compatible with thermal receipt printer MTU limits
-      const chunkSize = 100;
-
-      for (let i = 0; i < dataArray.length; i += chunkSize) {
-        const chunk = dataArray.slice(i, i + chunkSize);
-        if (
-          globalCharacteristic.properties?.writeWithoutResponse &&
-          typeof globalCharacteristic.writeValueWithoutResponse === 'function'
-        ) {
-          await globalCharacteristic.writeValueWithoutResponse(chunk);
-        } else if (typeof globalCharacteristic.writeValueWithResponse === 'function') {
-          await globalCharacteristic.writeValueWithResponse(chunk);
+    const executeWrite = async (): Promise<boolean> => {
+      try {
+        let dataArray: Uint8Array;
+        if (typeof data === 'string') {
+          // Preserve ESC/POS single-byte commands (< 0x100) while safely transliterating high Unicode
+          const sanitized = data
+            .replace(/\u20A6/g, 'N')
+            .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+            .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+            .replace(/[\u2013\u2014\u2212]/g, '-')
+            .replace(/\u2026/g, '...')
+            .replace(/\u00A0/g, ' ');
+          dataArray = new Uint8Array(sanitized.length);
+          for (let i = 0; i < sanitized.length; i++) {
+            const code = sanitized.charCodeAt(i);
+            dataArray[i] = code <= 0xff ? code : 0x3f; // '?' for any unsupported Unicode > 255
+          }
         } else {
-          await globalCharacteristic.writeValue(chunk);
+          dataArray = data;
         }
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      }
 
-      return true;
-    } catch (error) {
-      console.error('❌ Error sending Bluetooth data:', error);
-      return false;
-    }
+        // Safe BLE chunk size compatible with thermal receipt printer MTU limits
+        const chunkSize = 100;
+
+        for (let i = 0; i < dataArray.length; i += chunkSize) {
+          const activeChar = globalCharacteristic;
+          if (!globalBluetoothDevice?.gatt?.connected || !activeChar) {
+            throw new Error('Bluetooth printer disconnected during print');
+          }
+          const chunk = dataArray.slice(i, i + chunkSize);
+          if (
+            activeChar.properties?.writeWithoutResponse &&
+            typeof activeChar.writeValueWithoutResponse === 'function'
+          ) {
+            await activeChar.writeValueWithoutResponse(chunk);
+          } else if (typeof activeChar.writeValueWithResponse === 'function') {
+            await activeChar.writeValueWithResponse(chunk);
+          } else {
+            await activeChar.writeValue(chunk);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+
+        return true;
+      } catch (error) {
+        console.error('❌ Error sending Bluetooth data:', error);
+        return false;
+      }
+    };
+
+    // Serialize concurrent BLE writes so chunks never interleave or collide
+    const resultPromise = writeQueue.then(executeWrite, executeWrite);
+    writeQueue = resultPromise.then(
+      () => undefined,
+      () => undefined
+    );
+    return resultPromise;
   }
 }

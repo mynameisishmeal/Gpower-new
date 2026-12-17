@@ -21,6 +21,17 @@ export function isSuperAdminRole(role?: string): boolean {
 }
 
 /**
+ * Role hierarchy strictly enforced: worker (1) < admin (2) < sadmin (3).
+ */
+export function getRoleRank(role?: string): number {
+  const r = normalizeRole(role);
+  if (r === 'sadmin' || r === 'super admin') return 3;
+  if (r === 'admin') return 2;
+  if (r === 'worker') return 1;
+  return 0;
+}
+
+/**
  * Verifies the cryptographically signed session cookie and loads the current user from MongoDB.
  * Never trusts spoofable headers (`x-user-email`) or client-supplied body/query params.
  */

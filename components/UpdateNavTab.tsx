@@ -10,8 +10,16 @@ import {
   X,
   AlertCircle,
   Sparkles,
+  Clock,
 } from 'lucide-react';
 import { UpdateStatusEvent } from '@/types';
+
+function formatCountdown(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 export default function UpdateNavTab() {
   const [isElectron, setIsElectron] = useState(false);
@@ -22,6 +30,7 @@ export default function UpdateNavTab() {
   const [manualMessage, setManualMessage] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
   const [lastCheckedTime, setLastCheckedTime] = useState<string | null>(null);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
   const manualTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -40,10 +49,15 @@ export default function UpdateNavTab() {
         // ignore version lookup error
       });
 
-    const cleanup = api.onUpdateStatus((data: UpdateStatusEvent) => {
-      if (!active) return;
+    const handleStatus = (data: UpdateStatusEvent | null) => {
+      if (!active || !data) return;
       setUpdateInfo(data);
       setLastCheckedTime(new Date().toLocaleTimeString());
+      if (data.status === 'downloaded' && typeof data.forceInstallAt === 'number') {
+        setRemainingSeconds(Math.max(0, Math.ceil((data.forceInstallAt - Date.now()) / 1000)));
+      } else if (data.status !== 'downloaded') {
+        setRemainingSeconds(null);
+      }
       if (data.status === 'not-available') {
         setIsError(false);
         setManualMessage('You are running the latest version.');
@@ -53,6 +67,19 @@ export default function UpdateNavTab() {
       } else {
         setIsError(false);
       }
+    };
+
+    if (typeof api.getUpdateStatus === 'function') {
+      api
+        .getUpdateStatus()
+        .then((initialStatus) => handleStatus(initialStatus))
+        .catch(() => {
+          // ignore initial status fetch error
+        });
+    }
+
+    const cleanup = api.onUpdateStatus((data: UpdateStatusEvent) => {
+      handleStatus(data);
     });
 
     return () => {
@@ -65,6 +92,25 @@ export default function UpdateNavTab() {
       if (typeof cleanup === 'function') cleanup();
     };
   }, []);
+
+  const navForceInstallAt = updateInfo?.forceInstallAt;
+  const navIsDownloaded = updateInfo?.status === 'downloaded';
+
+  useEffect(() => {
+    if (!navIsDownloaded || typeof navForceInstallAt !== 'number') return;
+
+    const tick = () => {
+      setRemainingSeconds(Math.max(0, Math.ceil((navForceInstallAt - Date.now()) / 1000)));
+    };
+
+    const rafId = requestAnimationFrame(tick);
+    const intervalId = setInterval(tick, 1000);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearInterval(intervalId);
+    };
+  }, [navIsDownloaded, navForceInstallAt]);
 
   if (!isElectron) {
     return null;
@@ -110,7 +156,7 @@ export default function UpdateNavTab() {
     window.electronAPI?.installUpdate();
   };
 
-  const isDownloaded = updateInfo?.status === 'downloaded';
+  const isDownloaded = updateInfo?.status === 'downloaded' || updateInfo?.status === 'installing';
   const isAvailable = updateInfo?.status === 'available' || updateInfo?.status === 'downloading';
   const showErrorState = isError || updateInfo?.status === 'error';
 
@@ -156,12 +202,24 @@ export default function UpdateNavTab() {
                     <div className="flex items-center gap-2.5 text-emerald-800">
                       <CheckCircle2 className="h-5 w-5 text-emerald-600 flex-shrink-0" />
                       <div>
-                        <h4 className="font-semibold text-sm">Update Ready to Install!</h4>
+                        <h4 className="font-semibold text-sm">Mandatory Update Ready!</h4>
                         <p className="text-xs text-emerald-700 mt-0.5">
                           Version {updateInfo?.version || 'new update'} has finished downloading.
                         </p>
                       </div>
                     </div>
+
+                    {typeof remainingSeconds === 'number' && (
+                      <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-amber-100/80 border border-amber-300 text-amber-900">
+                        <span className="text-xs font-medium flex items-center gap-1.5">
+                          <Clock className="h-3.5 w-3.5" />
+                          Auto-restarting in
+                        </span>
+                        <span className="font-mono text-sm font-bold">
+                          {formatCountdown(remainingSeconds)}
+                        </span>
+                      </div>
+                    )}
 
                     <button
                       type="button"
@@ -169,7 +227,7 @@ export default function UpdateNavTab() {
                       className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-semibold text-sm shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <RefreshCw className="h-4 w-4" />
-                      <span>Restart &amp; Apply Update</span>
+                      <span>Restart &amp; Apply Now</span>
                     </button>
                   </div>
                 ) : isAvailable ? (
@@ -281,9 +339,9 @@ export default function UpdateNavTab() {
         <span>Updates</span>
 
         {isDownloaded && (
-          <span className="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white shadow animate-pulse">
+          <span className="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white shadow animate-pulse font-mono">
             <span className="h-1.5 w-1.5 rounded-full bg-white"></span>
-            Restart
+            {typeof remainingSeconds === 'number' ? formatCountdown(remainingSeconds) : 'Restart'}
           </span>
         )}
 

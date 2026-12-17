@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff } from 'lucide-react';
+import { getDefaultLandingRoute } from '@/lib/auth/usePageGuard';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -28,6 +29,7 @@ export default function LoginPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setError('');
     setLoading(true);
 
@@ -77,7 +79,7 @@ export default function LoginPage() {
         localStorage.setItem('userEmail', data.data.email || '');
         localStorage.setItem('userId', userId);
         succeeded = true;
-        router.replace('/dashboard');
+        router.replace(getDefaultLandingRoute(data.data));
       } else {
         const errorDetail = data.error
           ? `${data.message || 'Error'}: ${data.error}`

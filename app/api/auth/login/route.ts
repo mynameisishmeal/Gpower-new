@@ -33,7 +33,7 @@ export async function POST(request: NextRequest) {
       email: { $regex: new RegExp(`^${escapeRegex(email)}$`, 'i') },
     }).select('+password');
 
-    if (!user) {
+    if (!user || !user.password) {
       return NextResponse.json<ApiResponse>(
         { success: false, message: 'Invalid email or password' },
         { status: 401 }

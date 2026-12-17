@@ -12,10 +12,24 @@ import {
   roundCurrency,
 } from '@/lib/dateUtils';
 
-const VALID_PAYMENT_METHODS = new Set(['cash', 'transfer', 'card', 'credit']);
+const VALID_PAYMENT_METHODS = new Set(['cash', 'transfer', 'card']);
 
 export async function POST(request: Request) {
   const decrementedProducts: Array<{ productname: string; quantity: number }> = [];
+
+  const rollbackProducts = async () => {
+    while (decrementedProducts.length > 0) {
+      const prev = decrementedProducts.pop()!;
+      try {
+        await Product.findOneAndUpdate(
+          { productname: prev.productname },
+          { $inc: { productweight: prev.quantity } }
+        );
+      } catch {
+        // best-effort rollback
+      }
+    }
+  };
 
   try {
     const auth = await checkServerPermission(request, 'canSell');
@@ -42,7 +56,8 @@ export async function POST(request: Request) {
 
     for (const row of data) {
       const name = typeof row?.Column0 === 'string' ? row.Column0.trim() : '';
-      const qty = parseFiniteNumber(row?.Column2);
+      const rawQty = parseFiniteNumber(row?.Column2);
+      const qty = rawQty !== null ? roundCurrency(rawQty) : null;
 
       if (!name || qty === null || qty <= 0) {
         return NextResponse.json(
@@ -75,18 +90,30 @@ export async function POST(request: Request) {
 
     const totalSaleAmount = roundCurrency(normalizedItems.reduce((sum, r) => sum + r.total, 0));
 
-    const validPayments: Array<{ method: string; amount: number }> = [];
+    const mergedPayments = new Map<string, number>();
     for (const p of paymentDetails) {
       const method = typeof p?.method === 'string' ? p.method.trim().toLowerCase() : '';
-      const amount = parseFiniteNumber(p?.amount);
+      const rawAmount = parseFiniteNumber(p?.amount);
+      const amount = rawAmount !== null ? roundCurrency(rawAmount) : null;
+      if (method === 'credit') {
+        return NextResponse.json(
+          { error: 'Credit sales must be processed via /api/sales/create with customer details' },
+          { status: 400 }
+        );
+      }
       if (!VALID_PAYMENT_METHODS.has(method) || amount === null || amount <= 0) {
         return NextResponse.json({ error: 'Invalid payment method or amount' }, { status: 400 });
       }
-      validPayments.push({ method, amount: roundCurrency(amount) });
+      mergedPayments.set(method, roundCurrency((mergedPayments.get(method) || 0) + amount));
     }
 
+    const validPayments = Array.from(mergedPayments.entries()).map(([method, amount]) => ({
+      method,
+      amount,
+    }));
+
     const paymentSum = roundCurrency(validPayments.reduce((s, p) => s + p.amount, 0));
-    if (Math.abs(paymentSum - totalSaleAmount) > 0.01) {
+    if (Math.abs(paymentSum - totalSaleAmount) > 0.001) {
       return NextResponse.json(
         { error: 'Payment total must match sale total' },
         { status: 400 }
@@ -101,12 +128,7 @@ export async function POST(request: Request) {
         { new: true }
       );
       if (!updated) {
-        for (const prev of decrementedProducts) {
-          await Product.findOneAndUpdate(
-            { productname: prev.productname },
-            { $inc: { productweight: prev.quantity } }
-          );
-        }
+        await rollbackProducts();
         return NextResponse.json(
           { error: `Insufficient weight for ${productname} (concurrent update)` },
           { status: 409 }
@@ -162,6 +184,7 @@ export async function POST(request: Request) {
           datentime,
           regtime: now,
           sale_no: nextSaleNo,
+          weightDeducted: true,
         });
       }
     }
@@ -170,16 +193,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ success: true, message: 'Sale completed', sharedId, saleNo: nextSaleNo });
   } catch (error) {
-    for (const prev of decrementedProducts) {
-      try {
-        await Product.findOneAndUpdate(
-          { productname: prev.productname },
-          { $inc: { productweight: prev.quantity } }
-        );
-      } catch {
-        // best-effort rollback
-      }
-    }
+    await rollbackProducts();
     console.error('Error creating kilo sale:', error);
     return NextResponse.json({ error: 'Failed to create sale' }, { status: 500 });
   }

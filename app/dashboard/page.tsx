@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import Navigation from '@/components/Navigation';
-import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 import { ShoppingCart, Package, TrendingUp, Users, AlertTriangle, Plus, LogOut } from 'lucide-react';
 
 interface DashboardStats {
@@ -89,7 +89,7 @@ export default function DashboardPage() {
     );
   }
 
-  const isSuperAdmin = role.trim().toLowerCase() === 'sadmin';
+  const isSuperAdmin = isSuperAdminRole(role);
   const canSell = isSuperAdmin || permissions.canSell !== false;
   const canViewSales = isSuperAdmin || permissions.canViewSales !== false;
   const canViewInventory = isSuperAdmin || permissions.canViewInventory === true;

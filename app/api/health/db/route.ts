@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import mongoose from 'mongoose';
 import dbConnect from '@/lib/mongodb';
+import User from '@/models/User';
 import { getSession } from '@/lib/auth/session';
 import { isSuperAdminRole } from '@/lib/auth/serverAuth';
 
@@ -26,7 +27,11 @@ export async function GET() {
     }
 
     const session = await getSession();
-    const isSuperAdmin = isSuperAdminRole(session?.role);
+    let isSuperAdmin = false;
+    if (session?.userId && mongoose.Types.ObjectId.isValid(session.userId)) {
+      const dbUser = await User.findById(session.userId).select('role').lean();
+      isSuperAdmin = Boolean(dbUser && isSuperAdminRole(dbUser.role));
+    }
 
     if (!isSuperAdmin) {
       // Minimal health payload for unauthenticated/standard callers (no internal topology leaks)

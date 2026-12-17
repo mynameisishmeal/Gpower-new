@@ -44,6 +44,10 @@ electron_err.log
 .env*
 !.env.local.example
 
+# runtime uploads & db backups
+/public/uploads/
+/db_backup/
+
 # vercel
 .vercel
 

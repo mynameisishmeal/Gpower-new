@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import mongoose from 'mongoose';
 import dbConnect from '@/lib/mongodb';
 import User from '@/models/User';
-import { checkServerPermission, isSuperAdminRole } from '@/lib/auth/serverAuth';
+import { checkServerPermission, getRoleRank, isSuperAdminRole } from '@/lib/auth/serverAuth';
 
 export async function DELETE(request: Request) {
   try {
@@ -39,8 +39,17 @@ export async function DELETE(request: Request) {
       );
     }
 
+    if (getRoleRank(targetUser.role) > getRoleRank(auth.user.role)) {
+      return NextResponse.json(
+        { error: 'Access denied: You cannot delete an account with a higher role than your own' },
+        { status: 403 }
+      );
+    }
+
     if (targetIsSuperAdmin) {
-      const sadminCount = await User.countDocuments({ role: 'sadmin' });
+      const sadminCount = await User.countDocuments({
+        role: { $in: ['sadmin', 'super admin', 'Super Admin'] },
+      });
       if (sadminCount <= 1) {
         return NextResponse.json(
           { error: 'Cannot delete the last remaining Super Admin account' },

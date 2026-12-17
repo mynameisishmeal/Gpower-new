@@ -18,7 +18,7 @@ export async function GET(request: Request) {
     const todayString = formatDateDMY(new Date());
 
     const [settingsDoc, salesAgg, activeUsers] = await Promise.all([
-      Settings.findOne().select('lowStockThreshold').lean(),
+      Settings.findOne({ singletonKey: 'global' }).select('lowStockThreshold').lean(),
       Sales.aggregate([
         { $match: { saledate: todayString } },
         {

@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
     }
 
     await dbConnect();
-    const settingsDoc = await Settings.findOne().lean();
+    const settingsDoc = await Settings.findOne({ singletonKey: 'global' }).lean();
     const receiptSettings = {
       storeNameSize: settingsDoc?.storeNameSize ?? 3,
       addressSize: settingsDoc?.addressSize ?? 0,
@@ -90,8 +90,18 @@ export async function POST(request: NextRequest) {
       printed: false,
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : 'Print failed';
-    return NextResponse.json({ success: false, error: message }, { status: 500 });
+    const statusCode = (error as { statusCode?: number })?.statusCode;
+    if (statusCode === 400) {
+      return NextResponse.json(
+        { success: false, error: error instanceof Error ? error.message : 'Invalid printer' },
+        { status: 400 }
+      );
+    }
+    console.error('[Wired Print] Failed:', error);
+    return NextResponse.json(
+      { success: false, error: 'Failed to print receipt. Check printer connection and try again.' },
+      { status: 500 }
+    );
   } finally {
     if (txtPath) {
       try {

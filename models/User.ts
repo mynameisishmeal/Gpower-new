@@ -8,7 +8,16 @@ const UserSchema = new Schema<IUser>({
   firstname: { type: String, trim: true },
   lastname: { type: String, trim: true },
   phonenumber: { type: String, trim: true },
-  role: { type: String, enum: ['sadmin', 'admin', 'worker'], default: 'worker' },
+  role: {
+    type: String,
+    enum: ['sadmin', 'admin', 'worker'],
+    default: 'worker',
+    set: (v: unknown) => {
+      if (typeof v !== 'string') return 'worker';
+      const normalized = v.trim().toLowerCase();
+      return normalized === 'super admin' ? 'sadmin' : normalized;
+    },
+  },
   permissions: {
     canViewDashboard: { type: Boolean, default: true },
     canSell: { type: Boolean, default: true },

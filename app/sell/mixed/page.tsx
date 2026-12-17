@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import Navigation from '@/components/Navigation';
 import { Trash2, Bluetooth, Printer, TestTube2 } from 'lucide-react';
 import { BluetoothPrinter } from '@/lib/bluetooth';
+import { formatReceiptWithSettings } from '@/lib/receiptFormatter';
 import { useToast } from '@/components/Toast';
 import { SearchableSelect } from '@/components/SearchableSelect';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
@@ -71,7 +72,8 @@ export default function SellMixedPage() {
   const [printerMode, setPrinterMode] = useState<'wireless' | 'wired' | 'test'>('wireless');
   const [wiredPrinterName, setWiredPrinterName] = useState<string>('');
   const [bluetoothConnected, setBluetoothConnected] = useState(false);
-  const [bluetoothPrinter, setBluetoothPrinter] = useState<BluetoothPrinter | null>(null);
+  const [bluetoothDeviceName, setBluetoothDeviceName] = useState<string | null>(null);
+  const [connectingBluetooth, setConnectingBluetooth] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [receiptSettings, setReceiptSettings] = useState({
@@ -84,9 +86,18 @@ export default function SellMixedPage() {
     showCustomer: true,
     showDiscount: true,
     showPaymentMethod: true,
+    storeNameSize: 3,
+    addressSize: 0,
+    itemsSize: 0,
+    priceSize: 0,
+    totalSize: 2,
+    footerSize: 0,
+    autoCut: true,
+    paperWidth: 58 as 58 | 80,
   });
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethodsState>(EMPTY_PAYMENTS);
 
+  const bluetoothPrinterRef = useRef<BluetoothPrinter | null>(null);
   const lastPrinterConfigRef = useRef<string>('');
   const restoredToastShownRef = useRef(false);
 
@@ -109,23 +120,20 @@ export default function SellMixedPage() {
       return;
     }
 
-    if (lastPrinterConfigRef.current === configKey) {
-      // Only re-verify live connection state without recreating instance or spamming toasts
-      setBluetoothPrinter((prev) => {
-        if (prev) {
-          setBluetoothConnected(prev.isConnected());
-        }
-        return prev;
-      });
+    if (lastPrinterConfigRef.current === configKey && bluetoothPrinterRef.current) {
+      const live = bluetoothPrinterRef.current.isConnected();
+      setBluetoothConnected(live);
+      setBluetoothDeviceName(live ? bluetoothPrinterRef.current.getDeviceName() : null);
       return;
     }
 
     lastPrinterConfigRef.current = configKey;
     const printer = new BluetoothPrinter(serviceUUID || undefined, characteristicUUID || undefined);
-    setBluetoothPrinter(printer);
+    bluetoothPrinterRef.current = printer;
 
     const restored = await printer.tryRestoreConnection();
     setBluetoothConnected(restored);
+    setBluetoothDeviceName(restored ? printer.getDeviceName() : null);
     if (restored && !restoredToastShownRef.current) {
       restoredToastShownRef.current = true;
       showToast('Bluetooth connection restored!', 'success');
@@ -133,6 +141,7 @@ export default function SellMixedPage() {
   }, [showToast]);
 
   useEffect(() => {
+    if (!isAuthorized) return;
     void loadPrinterMode();
 
     const handleStorageChange = (e: StorageEvent) => {
@@ -157,7 +166,7 @@ export default function SellMixedPage() {
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [loadPrinterMode]);
+  }, [isAuthorized, loadPrinterMode]);
 
   const fetchProducts = useCallback(async () => {
     try {
@@ -213,6 +222,14 @@ export default function SellMixedPage() {
           showCustomer: data.settings.showCustomer ?? true,
           showDiscount: data.settings.showDiscount ?? true,
           showPaymentMethod: data.settings.showPaymentMethod ?? true,
+          storeNameSize: data.settings.storeNameSize ?? 3,
+          addressSize: data.settings.addressSize ?? 0,
+          itemsSize: data.settings.itemsSize ?? 0,
+          priceSize: data.settings.priceSize ?? 0,
+          totalSize: data.settings.totalSize ?? 2,
+          footerSize: data.settings.footerSize ?? 0,
+          autoCut: data.settings.autoCut ?? true,
+          paperWidth: data.settings.paperWidth === 80 ? 80 : 58,
         });
       }
     } catch {
@@ -369,9 +386,18 @@ export default function SellMixedPage() {
     const target = cart.find((c) => c.id === itemId);
     if (!target) return;
 
-    const newQty = Math.max(0.5, round2(target.quantity + delta));
+    let newQty: number;
+    if (delta < 0) {
+      if (target.quantity <= 0.5) {
+        newQty = Math.max(0.01, round2(target.quantity - 0.1));
+      } else {
+        newQty = Math.max(0.5, round2(target.quantity + delta));
+      }
+    } else {
+      newQty = round2(target.quantity + delta);
+    }
 
-    if (target.type === 'carton' && delta > 0) {
+    if (target.type === 'carton' && newQty > target.quantity) {
       const stockItem = stock.find((s) => s.stockname === target.name);
       const otherQty = round2(getCartonQtyInCart(target.name) - target.quantity);
       if (stockItem && round2(otherQty + newQty) > stockItem.stockquantity) {
@@ -461,29 +487,48 @@ export default function SellMixedPage() {
   };
 
   const handleBluetoothToggle = async () => {
-    if (!bluetoothPrinter) {
+    if (connectingBluetooth) return;
+    const printer = bluetoothPrinterRef.current;
+    if (!printer) {
       showToast('Bluetooth printer not initialized', 'error');
       return;
     }
 
-    if (bluetoothConnected) {
-      await bluetoothPrinter.disconnect();
-      setBluetoothConnected(false);
-      showToast('Bluetooth disconnected', 'success');
-    } else {
-      showToast('Connecting to Bluetooth printer...', 'warning');
-      const connected = await bluetoothPrinter.connect();
-      if (connected) {
-        setBluetoothConnected(true);
-        showToast('Bluetooth connected successfully!', 'success');
-      } else {
+    setConnectingBluetooth(true);
+    try {
+      if (bluetoothConnected) {
+        await printer.disconnect();
         setBluetoothConnected(false);
-        showToast('Failed to connect to Bluetooth printer', 'error');
+        setBluetoothDeviceName(null);
+        showToast('Bluetooth disconnected', 'success');
+      } else {
+        showToast('Connecting to Bluetooth printer...', 'warning');
+        const connected = await printer.connect();
+        if (connected) {
+          setBluetoothConnected(true);
+          setBluetoothDeviceName(printer.getDeviceName());
+          showToast('Bluetooth connected successfully!', 'success');
+        } else {
+          setBluetoothConnected(false);
+          setBluetoothDeviceName(null);
+          showToast('Failed to connect to Bluetooth printer', 'error');
+        }
       }
+    } finally {
+      setConnectingBluetooth(false);
     }
   };
 
-  const buildReceiptText = (seller: string) => {
+  const buildReceiptText = (payload: {
+    seller: string;
+    saleNo?: number;
+    customer: string;
+    items: Array<{ name: string; price: number; quantity: number; total: number; saletype: string }>;
+    subtotalVal: number;
+    discountVal: number;
+    totalVal: number;
+    paymentsList: Array<{ method: string; amount: number }>;
+  }) => {
     const now = new Date();
     const hours = now.getHours();
     const minutes = now.getMinutes().toString().padStart(2, '0');
@@ -491,13 +536,20 @@ export default function SellMixedPage() {
     const displayHours = hours % 12 || 12;
     const currentTime = `${displayHours}:${minutes} ${ampm}`;
     const currentDate = `${now.getDate()}-${now.getMonth() + 1}-${now.getFullYear()}`;
+    const cols = receiptSettings.paperWidth === 80 ? 48 : 32;
+    const eq = '='.repeat(cols);
+    const dash = '-'.repeat(cols);
 
-    let receipt = '\n================================\n';
-    receipt += `       ${receiptSettings.storeName}\n`;
+    let receipt = `\n${eq}\n`;
+    receipt += `${receiptSettings.storeName}\n`;
     if (receiptSettings.storeAddress) {
       receipt += `${receiptSettings.storeAddress}\n`;
     }
-    receipt += '================================\n';
+    receipt += `${eq}\n`;
+
+    if (payload.saleNo) {
+      receipt += `Receipt #: ${payload.saleNo}\n`;
+    }
 
     if (receiptSettings.showDateTime) {
       receipt += `Date: ${currentDate}\n`;
@@ -505,46 +557,46 @@ export default function SellMixedPage() {
     }
 
     if (receiptSettings.showSeller) {
-      receipt += `Seller: ${seller}\n`;
+      receipt += `Seller: ${payload.seller}\n`;
     }
 
-    receipt += '================================\n\n';
+    receipt += `${eq}\n\n`;
 
-    if (receiptSettings.showCustomer && customerName.trim()) {
-      receipt += `Customer: ${customerName.trim()}\n\n`;
+    if (receiptSettings.showCustomer && payload.customer) {
+      receipt += `Customer: ${payload.customer}\n\n`;
     }
     receipt += 'ITEMS:\n';
-    receipt += '--------------------------------\n';
+    receipt += `${dash}\n`;
 
-    cart.forEach((item) => {
+    payload.items.forEach((item) => {
       receipt += `${item.name}\n`;
-      receipt += `  ${item.quantity} ${item.type === 'carton' ? 'x' : 'KG x'} N${item.price.toLocaleString()}\n`;
+      receipt += `  ${item.quantity} ${item.saletype === 'Cartons' ? 'x' : 'KG x'} N${item.price.toLocaleString()}\n`;
       receipt += `  Total: N${item.total.toLocaleString()}\n\n`;
     });
 
-    receipt += '--------------------------------\n';
-    receipt += `Subtotal: N${subtotal.toLocaleString()}\n`;
-    if (receiptSettings.showDiscount && validDiscount > 0) {
-      receipt += `Discount: -N${validDiscount.toLocaleString()}\n`;
+    receipt += `${dash}\n`;
+    receipt += `Subtotal: N${payload.subtotalVal.toLocaleString()}\n`;
+    if (receiptSettings.showDiscount && payload.discountVal > 0) {
+      receipt += `Discount: -N${payload.discountVal.toLocaleString()}\n`;
     }
-    receipt += `TOTAL: N${total.toLocaleString()}\n`;
-    receipt += '================================\n';
+    receipt += `TOTAL: N${payload.totalVal.toLocaleString()}\n`;
+    receipt += `${eq}\n`;
 
-    if (receiptSettings.showPaymentMethod) {
+    if (receiptSettings.showPaymentMethod && payload.paymentsList.length > 0) {
       receipt += '\nPAYMENT:\n';
-      Object.entries(paymentMethods).forEach(([method, pm]) => {
-        if (pm.checked && Number(pm.amount) > 0) {
-          receipt += `${method.toUpperCase()}: N${Number(pm.amount).toLocaleString()}\n`;
+      payload.paymentsList.forEach((pm) => {
+        if (pm.amount > 0) {
+          receipt += `${pm.method.toUpperCase()}: N${pm.amount.toLocaleString()}\n`;
         }
       });
-      receipt += '\n================================\n';
+      receipt += `\n${eq}\n`;
     }
-    receipt += `     ${receiptSettings.receiptFooter}\n`;
+    receipt += `${receiptSettings.receiptFooter}\n`;
     if (receiptSettings.receiptDisclaimer) {
-      receipt += '--------------------------------\n';
+      receipt += `${dash}\n`;
       receipt += `${receiptSettings.receiptDisclaimer}\n`;
     }
-    receipt += '================================\n\n\n\n';
+    receipt += `${eq}\n`;
     return receipt;
   };
 
@@ -580,7 +632,8 @@ export default function SellMixedPage() {
       return;
     }
 
-    if (printerMode === 'wireless' && (!bluetoothPrinter || !bluetoothPrinter.isConnected())) {
+    const activeBtPrinter = bluetoothPrinterRef.current;
+    if (printerMode === 'wireless' && (!activeBtPrinter || !activeBtPrinter.isConnected())) {
       setBluetoothConnected(false);
       showToast('Bluetooth printer is not connected!', 'error');
       return;
@@ -592,10 +645,11 @@ export default function SellMixedPage() {
     }
 
     setIsProcessing(true);
-    const seller = currentUser?.email || localStorage.getItem('userEmail') || 'Unknown';
-    const receiptText = buildReceiptText(seller);
+    const seller = currentUser?.email || 'Unknown';
+    const trimmedCustomer = customerName.trim();
+    const cartSnapshot = [...cart];
 
-    const salesData = cart.map((item) => ({
+    const salesData = cartSnapshot.map((item) => ({
       Column0: item.name,
       Column1: item.price,
       Column2: item.quantity,
@@ -615,9 +669,8 @@ export default function SellMixedPage() {
         body: JSON.stringify({
           data: salesData,
           paymentDetails,
-          seller,
           discount: validDiscount,
-          customerName: customerName.trim(),
+          customerName: trimmedCustomer,
         }),
       });
 
@@ -631,17 +684,51 @@ export default function SellMixedPage() {
         localStorage.setItem('lastSaleTime', saveResult.data.datentime);
       }
 
+      // Build authoritative receipt text from server response (accurate prices, totals & saleNo)
+      const serverItems = Array.isArray(saveResult.data?.items)
+        ? saveResult.data.items
+        : cartSnapshot.map((it) => ({
+            name: it.name,
+            price: it.price,
+            quantity: it.quantity,
+            total: it.total,
+            saletype: it.type === 'carton' ? 'Cartons' : 'Kilos',
+          }));
+      const serverPayments = Array.isArray(saveResult.data?.payments)
+        ? saveResult.data.payments
+        : paymentDetails;
+      const receiptText = buildReceiptText({
+        seller,
+        saleNo: saveResult.data?.saleNo,
+        customer: saveResult.data?.customerName || trimmedCustomer,
+        items: serverItems,
+        subtotalVal: Number(saveResult.data?.subtotal ?? subtotal),
+        discountVal: Number(saveResult.data?.discount ?? validDiscount),
+        totalVal: Number(saveResult.data?.total ?? total),
+        paymentsList: serverPayments,
+      });
+
       // Sale is committed — reset cart & refresh stock immediately
       clearAll();
       setCustomerName('');
       void Promise.all([fetchProducts(), fetchStock(), fetchCustomers()]);
 
-      // Step 2: Print receipt now that sale is persisted
-      if (printerMode === 'wireless' && bluetoothPrinter) {
-        const printed = await bluetoothPrinter.sendData(receiptText);
+      // Step 2: Print receipt now that sale is persisted (apply ESC/POS formatting for Bluetooth too!)
+      if (printerMode === 'wireless' && activeBtPrinter) {
+        const formattedEscPos = formatReceiptWithSettings(receiptText, {
+          storeNameSize: receiptSettings.storeNameSize,
+          addressSize: receiptSettings.addressSize,
+          itemsSize: receiptSettings.itemsSize,
+          priceSize: receiptSettings.priceSize,
+          totalSize: receiptSettings.totalSize,
+          footerSize: receiptSettings.footerSize,
+          autoCut: receiptSettings.autoCut,
+        });
+        const printed = await activeBtPrinter.sendData(formattedEscPos);
         if (printed) {
           showToast('Sale completed & receipt printed!', 'success');
         } else {
+          setBluetoothConnected(activeBtPrinter.isConnected());
           showToast(
             `Sale #${saveResult.data?.saleNo || ''} saved, but Bluetooth printing failed. Reprint from Sales History.`,
             'warning'
@@ -722,14 +809,17 @@ export default function SellMixedPage() {
               <button
                 type="button"
                 onClick={() => void handleBluetoothToggle()}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg font-semibold text-sm md:text-base ${
+                disabled={connectingBluetooth}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg font-semibold text-sm md:text-base disabled:opacity-50 ${
                   bluetoothConnected ? 'bg-green-600 text-white' : 'bg-gray-300 text-gray-700'
                 }`}
               >
                 <Bluetooth className="h-5 w-5" />
                 <span className="hidden sm:inline">
-                  {bluetoothConnected
-                    ? `Connected: ${bluetoothPrinter?.getDeviceName() || 'Device'}`
+                  {connectingBluetooth
+                    ? 'Connecting...'
+                    : bluetoothConnected
+                    ? `Connected: ${bluetoothDeviceName || 'Device'}`
                     : 'Connect Bluetooth'}
                 </span>
                 <span className="sm:hidden">{bluetoothConnected ? 'Connected' : 'Connect'}</span>

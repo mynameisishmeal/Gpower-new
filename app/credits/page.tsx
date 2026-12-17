@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
-import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 import { DollarSign, CreditCard, Loader2 } from 'lucide-react';
 
 interface CreditRecord {
@@ -50,8 +50,7 @@ export default function CreditsPage() {
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('cash');
 
-  const canManageFinance =
-    role.trim().toLowerCase() === 'sadmin' || permissions.canManageFinance === true;
+  const canManageFinance = isSuperAdminRole(role) || permissions.canManageFinance === true;
 
   const fetchCredits = useCallback(
     async (signal?: AbortSignal) => {
@@ -75,7 +74,9 @@ export default function CreditsPage() {
         if (err instanceof DOMException && err.name === 'AbortError') return;
         showToast('Failed to load credits', 'error');
       } finally {
-        setLoading(false);
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
       }
     },
     [filter, showToast]

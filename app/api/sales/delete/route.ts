@@ -24,7 +24,7 @@ export async function DELETE(request: Request) {
         return NextResponse.json({ error: 'Invalid sale ID' }, { status: 400 });
       }
       query._id = id;
-    } else if (sharedid) {
+    } else if (sharedid && sharedid.trim()) {
       query.sharedid = sharedid.trim();
     } else if (saledate) {
       const normalized = normalizeDateToDMY(saledate);
@@ -42,7 +42,7 @@ export async function DELETE(request: Request) {
     await dbConnect();
     const result = await reverseAndDeleteSales(query);
 
-    if (result.blockedByPaidCredit) {
+    if (result.blockedByPaidCredit || result.blockedBySplitReceipt) {
       return NextResponse.json({ success: false, error: result.error }, { status: 409 });
     }
 

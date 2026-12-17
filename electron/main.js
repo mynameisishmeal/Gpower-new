@@ -107,20 +107,39 @@ function createMainWindow(loadUrl) {
     mainWindow.setMenuBarVisibility(false);
   }
 
-  // Allow toggling DevTools with F12 or Ctrl+Shift+I
+  // Allow toggling DevTools with F12 or Ctrl+Shift+I (keyDown only to prevent keyUp double-toggle)
   mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
     if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
       mainWindow.webContents.toggleDevTools();
       event.preventDefault();
     }
   });
 
-  // Strictly validate URL scheme and hostname for window.open / target="_blank"
+  const allowedOrigin = new URL(loadUrl).origin;
+
+  // Prevent same-window navigation away from our local app origin
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    try {
+      const parsed = new URL(url);
+      if (parsed.origin === allowedOrigin) {
+        return;
+      }
+      event.preventDefault();
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        shell.openExternal(parsed.href);
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
+
+  // Strictly validate URL scheme and exact origin for window.open / target="_blank"
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);
       if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+        if (parsed.origin === allowedOrigin) {
           return { action: 'allow' };
         }
         shell.openExternal(parsed.href);
@@ -185,27 +204,36 @@ function createMainWindow(loadUrl) {
 function waitForServer(url, timeoutMs = 45000) {
   const startTime = Date.now();
   return new Promise((resolve, reject) => {
+    let settled = false;
+
+    const retry = () => {
+      if (settled) return;
+      if (Date.now() - startTime > timeoutMs) {
+        settled = true;
+        reject(new Error(`Timeout waiting for server at ${url}`));
+      } else {
+        setTimeout(check, 400);
+      }
+    };
+
     const check = () => {
+      if (settled) return;
       const req = http.get(url, (res) => {
         // Consume response body so underlying sockets are freed immediately
         res.resume();
         if (res.statusCode && res.statusCode >= 200 && res.statusCode < 500) {
+          settled = true;
           resolve(true);
         } else {
           retry();
         }
       });
+      req.setTimeout(3000, () => {
+        req.destroy();
+      });
       req.on('error', () => {
         retry();
       });
-    };
-
-    const retry = () => {
-      if (Date.now() - startTime > timeoutMs) {
-        reject(new Error(`Timeout waiting for server at ${url}`));
-      } else {
-        setTimeout(check, 400);
-      }
     };
 
     check();
@@ -303,6 +331,9 @@ function cleanupServer() {
   if (nextServerInstance) {
     console.log('[Electron] Shutting down internal Next.js server...');
     try {
+      if (typeof nextServerInstance.closeAllConnections === 'function') {
+        nextServerInstance.closeAllConnections();
+      }
       nextServerInstance.close();
     } catch (e) {
       console.error('[Electron] Error closing server:', e);

@@ -32,9 +32,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (rawAmount === null || rawAmount <= 0) {
+    const paymentAmount = rawAmount !== null ? roundCurrency(rawAmount) : null;
+    if (paymentAmount === null || paymentAmount <= 0) {
       return NextResponse.json(
-        { success: false, message: 'Payment amount must be greater than zero' },
+        { success: false, message: 'Payment amount must be at least ₦0.01' },
         { status: 400 }
       );
     }
@@ -46,11 +47,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const paymentAmount = roundCurrency(rawAmount);
-    const paymentDate =
-      typeof body?.paymentDate === 'string' && body.paymentDate.trim()
-        ? normalizeDateToDMY(body.paymentDate) || formatDateDMY(new Date())
-        : formatDateDMY(new Date());
+    let paymentDate = formatDateDMY(new Date());
+    if (typeof body?.paymentDate === 'string' && body.paymentDate.trim()) {
+      const normalized = normalizeDateToDMY(body.paymentDate);
+      if (!normalized) {
+        return NextResponse.json(
+          { success: false, message: 'Invalid paymentDate format' },
+          { status: 400 }
+        );
+      }
+      paymentDate = normalized;
+    }
 
     await connectDB();
 

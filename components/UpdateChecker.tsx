@@ -1,40 +1,106 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Download, RefreshCw, CheckCircle2, X } from 'lucide-react';
+import {
+  Download,
+  RefreshCw,
+  CheckCircle2,
+  X,
+  Clock,
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
 import { UpdateStatusEvent } from '@/types';
+
+const DEFAULT_GRACE_SECONDS = 300; // 5 minutes
+
+function formatCountdown(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 export default function UpdateChecker() {
   const [isElectron, setIsElectron] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateStatusEvent | null>(null);
   const [dismissed, setDismissed] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
+  const [restarting, setRestarting] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.electronAPI?.isElectron) return;
 
     const api = window.electronAPI;
+    let active = true;
     const rafId = requestAnimationFrame(() => setIsElectron(true));
 
-    const cleanup = api.onUpdateStatus((data: UpdateStatusEvent) => {
+    const applyUpdateEvent = (data: UpdateStatusEvent | null) => {
+      if (!active || !data) return;
       setUpdateInfo(data);
-      if (data.status === 'available' || data.status === 'downloaded') {
+      if (data.status === 'available' || data.status === 'downloaded' || data.status === 'installing') {
         setDismissed(false);
       }
+      if (data.status === 'downloaded' || data.status === 'installing') {
+        setMinimized(false);
+      }
+      if (data.status === 'downloaded' && typeof data.forceInstallAt === 'number') {
+        const secs = Math.max(0, Math.ceil((data.forceInstallAt - Date.now()) / 1000));
+        setRemainingSeconds(secs);
+      } else if (data.status !== 'downloaded') {
+        setRemainingSeconds(null);
+      }
+    };
+
+    if (typeof api.getUpdateStatus === 'function') {
+      api
+        .getUpdateStatus()
+        .then((initialStatus) => applyUpdateEvent(initialStatus))
+        .catch(() => {
+          // ignore initial status fetch error
+        });
+    }
+
+    const cleanup = api.onUpdateStatus((data: UpdateStatusEvent) => {
+      applyUpdateEvent(data);
     });
 
     return () => {
+      active = false;
       cancelAnimationFrame(rafId);
       if (typeof cleanup === 'function') cleanup();
     };
   }, []);
 
-  if (!isElectron || dismissed || !updateInfo) {
+  const forceInstallAt = updateInfo?.forceInstallAt;
+  const isDownloaded = updateInfo?.status === 'downloaded';
+
+  useEffect(() => {
+    if (!isDownloaded || typeof forceInstallAt !== 'number') return;
+
+    const tick = () => {
+      const secs = Math.max(0, Math.ceil((forceInstallAt - Date.now()) / 1000));
+      setRemainingSeconds(secs);
+      // Automatically expand the banner in the final 60 seconds so the user cannot miss it
+      if (secs <= 60) {
+        setMinimized(false);
+      }
+    };
+
+    const rafId = requestAnimationFrame(tick);
+    const intervalId = setInterval(tick, 1000);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearInterval(intervalId);
+    };
+  }, [isDownloaded, forceInstallAt]);
+
+  if (!isElectron || !updateInfo) {
     return null;
   }
-
-  const handleInstall = () => {
-    window.electronAPI?.installUpdate();
-  };
 
   if (
     updateInfo.status === 'not-available' ||
@@ -44,38 +110,144 @@ export default function UpdateChecker() {
     return null;
   }
 
+  const isInstalling = updateInfo.status === 'installing';
+  const isMandatoryDownloaded = isDownloaded && (updateInfo.forceUpdate ?? true);
+
+  if (dismissed && !isMandatoryDownloaded && !isInstalling) {
+    return null;
+  }
+
+  const handleInstall = () => {
+    if (restarting) return;
+    setRestarting(true);
+    void window.electronAPI?.installUpdate();
+  };
+
+  if (isInstalling) {
+    return (
+      <div className="fixed inset-0 z-[99999] flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4 print:hidden">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-700 text-white rounded-2xl shadow-2xl p-6 text-center space-y-4">
+          <div className="mx-auto w-14 h-14 rounded-full bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center">
+            <RefreshCw className="w-7 h-7 text-emerald-400 animate-spin" />
+          </div>
+          <div>
+            <h3 className="text-lg font-bold text-white">Installing Mandatory Update</h3>
+            <p className="text-sm text-slate-300 mt-1">
+              {updateInfo.version
+                ? `Applying Gpower CRM v${updateInfo.version} and restarting automatically...`
+                : 'Applying update and restarting Gpower CRM automatically...'}
+            </p>
+          </div>
+          <p className="text-xs text-slate-400">Please wait — do not close this window.</p>
+        </div>
+      </div>
+    );
+  }
+
+  const totalGraceSeconds =
+    typeof updateInfo.gracePeriodMs === 'number' && updateInfo.gracePeriodMs > 0
+      ? Math.round(updateInfo.gracePeriodMs / 1000)
+      : DEFAULT_GRACE_SECONDS;
+  const displaySeconds = remainingSeconds ?? totalGraceSeconds;
+  const isUrgent = isMandatoryDownloaded && displaySeconds <= 60;
+  const remainingPct = Math.max(
+    0,
+    Math.min(100, (displaySeconds / Math.max(1, totalGraceSeconds)) * 100)
+  );
+
+  // Compact persistent corner pill when minimized during mandatory grace window
+  if (isMandatoryDownloaded && minimized && !isUrgent) {
+    return (
+      <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 bg-slate-900/95 backdrop-blur-md text-white px-3.5 py-2.5 rounded-full shadow-2xl border border-amber-500/60 print:hidden">
+        <Clock className="w-4 h-4 text-amber-400 animate-pulse flex-shrink-0" />
+        <span className="text-xs font-semibold">
+          Auto-update in{' '}
+          <span className="font-mono text-amber-300">{formatCountdown(displaySeconds)}</span>
+        </span>
+        <button
+          type="button"
+          onClick={handleInstall}
+          disabled={restarting}
+          className="text-[11px] px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-semibold transition disabled:opacity-50 cursor-pointer"
+        >
+          Update Now
+        </button>
+        <button
+          type="button"
+          onClick={() => setMinimized(false)}
+          className="text-slate-400 hover:text-white p-1 rounded-full hover:bg-slate-800 transition cursor-pointer"
+          aria-label="Expand update notice"
+          title="Expand"
+        >
+          <ChevronUp className="w-4 h-4" />
+        </button>
+      </div>
+    );
+  }
+
   return (
-    <div className="fixed bottom-5 right-5 z-50 max-w-sm w-full bg-slate-900/95 backdrop-blur-md text-white p-4 rounded-xl shadow-2xl border border-slate-700/60 animate-in slide-in-from-bottom duration-300 print:hidden">
+    <div
+      className={`fixed bottom-5 right-5 z-50 max-w-sm w-full bg-slate-900/95 backdrop-blur-md text-white p-4 rounded-xl shadow-2xl border animate-in slide-in-from-bottom duration-300 print:hidden ${
+        isUrgent
+          ? 'border-red-500 ring-2 ring-red-500/40'
+          : isMandatoryDownloaded
+          ? 'border-amber-500/70'
+          : 'border-slate-700/60'
+      }`}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-2.5">
           {updateInfo.status === 'downloading' && (
             <RefreshCw className="w-5 h-5 text-blue-400 animate-spin flex-shrink-0" />
           )}
-          {updateInfo.status === 'downloaded' && (
-            <CheckCircle2 className="w-5 h-5 text-emerald-400 flex-shrink-0" />
-          )}
+          {isMandatoryDownloaded &&
+            (isUrgent ? (
+              <AlertTriangle className="w-5 h-5 text-red-400 animate-pulse flex-shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-5 h-5 text-emerald-400 flex-shrink-0" />
+            ))}
           {updateInfo.status === 'available' && (
             <Download className="w-5 h-5 text-indigo-400 flex-shrink-0" />
           )}
 
           <div>
             <h4 className="text-sm font-semibold text-slate-100">
-              {updateInfo.status === 'downloaded' ? 'Update Ready to Install' : 'Software Update'}
+              {isUrgent
+                ? 'Restarting Very Soon!'
+                : isMandatoryDownloaded
+                ? `Mandatory Update v${updateInfo.version || ''} Ready`
+                : 'Mandatory Software Update'}
             </h4>
             <p className="text-xs text-slate-300 mt-0.5">
-              {updateInfo.message || `Version ${updateInfo.version || ''}`}
+              {isMandatoryDownloaded
+                ? 'Please round up your current task. The app will automatically restart and install the update.'
+                : updateInfo.message || `Version ${updateInfo.version || ''}`}
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setDismissed(true)}
-          className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition"
-          aria-label="Dismiss"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        {isMandatoryDownloaded ? (
+          !isUrgent && (
+            <button
+              type="button"
+              onClick={() => setMinimized(true)}
+              className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition cursor-pointer"
+              aria-label="Minimize update countdown"
+              title="Minimize"
+            >
+              <ChevronDown className="w-4 h-4" />
+            </button>
+          )
+        ) : (
+          <button
+            type="button"
+            onClick={() => setDismissed(true)}
+            className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition cursor-pointer"
+            aria-label="Dismiss"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {updateInfo.status === 'downloading' && typeof updateInfo.percent === 'number' && (
@@ -87,29 +259,50 @@ export default function UpdateChecker() {
             />
           </div>
           <div className="flex justify-between text-[11px] text-slate-400 mt-1">
-            <span>Downloading...</span>
+            <span>Downloading update...</span>
             <span>{updateInfo.percent}%</span>
           </div>
         </div>
       )}
 
-      {updateInfo.status === 'downloaded' && (
-        <div className="mt-3 pt-2 border-t border-slate-800 flex justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => setDismissed(true)}
-            className="text-xs px-3 py-1.5 rounded-lg text-slate-300 hover:bg-slate-800 transition"
+      {isMandatoryDownloaded && (
+        <div className="mt-3 space-y-2.5">
+          <div
+            className={`rounded-lg px-3 py-2 flex items-center justify-between border ${
+              isUrgent
+                ? 'bg-red-500/15 border-red-500/40 text-red-200'
+                : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+            }`}
           >
-            Later
-          </button>
-          <button
-            type="button"
-            onClick={handleInstall}
-            className="text-xs px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium shadow transition flex items-center gap-1.5"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Restart &amp; Apply
-          </button>
+            <span className="text-xs font-medium flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5" />
+              Auto-restarting in
+            </span>
+            <span className="font-mono text-base font-bold tracking-wider">
+              {formatCountdown(displaySeconds)}
+            </span>
+          </div>
+
+          <div className="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
+            <div
+              className={`h-1.5 rounded-full transition-all duration-1000 ease-linear ${
+                isUrgent ? 'bg-red-500' : 'bg-amber-400'
+              }`}
+              style={{ width: `${remainingPct}%` }}
+            />
+          </div>
+
+          <div className="pt-1 flex justify-end">
+            <button
+              type="button"
+              onClick={handleInstall}
+              disabled={restarting}
+              className="w-full text-xs px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold shadow transition flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${restarting ? 'animate-spin' : ''}`} />
+              {restarting ? 'Restarting & Installing...' : 'Restart & Apply Now'}
+            </button>
+          </div>
         </div>
       )}
     </div>

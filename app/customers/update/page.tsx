@@ -162,10 +162,9 @@ function UpdateCustomerForm() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">Phone *</label>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">Phone</label>
                   <input
                     type="text"
-                    required
                     value={formData.phone}
                     onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                     className="w-full px-4 py-3 border border-gray-300 rounded-lg"

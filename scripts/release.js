@@ -374,6 +374,7 @@ async function publishLocalReleaseAtomically({ token, tagName, distDir, artifact
   };
 
   let release;
+  let createdAsDraft = false;
   const existingRes = await fetch(`${apiBase}/releases/tags/${encodeURIComponent(tagName)}`, {
     headers,
   });
@@ -386,16 +387,16 @@ async function publishLocalReleaseAtomically({ token, tagName, distDir, artifact
       body: JSON.stringify({
         tag_name: tagName,
         name: `Gpower CRM ${tagName}`,
-        draft: false,
+        draft: true,
         prerelease: false,
         generate_release_notes: true,
-        make_latest: 'true',
       }),
     });
     if (!createRes.ok) {
       throw new Error(`Failed to create GitHub Release (${createRes.status}): ${await createRes.text()}`);
     }
     release = await createRes.json();
+    createdAsDraft = true;
   }
 
   const uploadUrlBase = release.upload_url.replace(/\{\?name,label\}$/, '');
@@ -403,10 +404,13 @@ async function publishLocalReleaseAtomically({ token, tagName, distDir, artifact
     // Delete existing asset with same name if re-uploading
     const existingAsset = (release.assets || []).find((a) => a.name === name);
     if (existingAsset) {
-      await fetch(`${apiBase}/releases/assets/${existingAsset.id}`, {
+      const delRes = await fetch(`${apiBase}/releases/assets/${existingAsset.id}`, {
         method: 'DELETE',
         headers,
       });
+      if (!delRes.ok && delRes.status !== 404) {
+        throw new Error(`Failed to delete existing asset ${name} (${delRes.status})`);
+      }
     }
 
     const filePath = path.join(distDir, name);
@@ -424,6 +428,21 @@ async function publishLocalReleaseAtomically({ token, tagName, distDir, artifact
     });
     if (!uploadRes.ok) {
       throw new Error(`Failed to upload ${name} (${uploadRes.status}): ${await uploadRes.text()}`);
+    }
+  }
+
+  // Publish release atomically only AFTER all 3 artifacts (exe, blockmap, latest.yml) succeeded
+  if (createdAsDraft || release.draft) {
+    const publishRes = await fetch(`${apiBase}/releases/${release.id}`, {
+      method: 'PATCH',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        draft: false,
+        make_latest: 'true',
+      }),
+    });
+    if (!publishRes.ok) {
+      throw new Error(`Failed to publish draft release (${publishRes.status}): ${await publishRes.text()}`);
     }
   }
 }

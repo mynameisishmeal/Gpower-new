@@ -25,21 +25,21 @@ using System;
 using System.Runtime.InteropServices;
 
 public class RawPrinter {
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
-    public class DOCINFOA {
-        [MarshalAs(UnmanagedType.LPStr)] public string pDocName;
-        [MarshalAs(UnmanagedType.LPStr)] public string pOutputFile;
-        [MarshalAs(UnmanagedType.LPStr)] public string pDataType;
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public class DOCINFOW {
+        [MarshalAs(UnmanagedType.LPWStr)] public string pDocName;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile;
+        [MarshalAs(UnmanagedType.LPWStr)] public string pDataType;
     }
 
-    [DllImport("winspool.Drv", EntryPoint="OpenPrinterA", SetLastError=true, CharSet=CharSet.Ansi, ExactSpelling=true, CallingConvention=CallingConvention.StdCall)]
-    public static extern bool OpenPrinter([MarshalAs(UnmanagedType.LPStr)] string szPrinter, out IntPtr hPrinter, IntPtr pd);
+    [DllImport("winspool.Drv", EntryPoint="OpenPrinterW", SetLastError=true, CharSet=CharSet.Unicode, ExactSpelling=true, CallingConvention=CallingConvention.StdCall)]
+    public static extern bool OpenPrinter([MarshalAs(UnmanagedType.LPWStr)] string szPrinter, out IntPtr hPrinter, IntPtr pd);
 
     [DllImport("winspool.Drv", EntryPoint="ClosePrinter", SetLastError=true, ExactSpelling=true, CallingConvention=CallingConvention.StdCall)]
     public static extern bool ClosePrinter(IntPtr hPrinter);
 
-    [DllImport("winspool.Drv", EntryPoint="StartDocPrinterA", SetLastError=true, CharSet=CharSet.Ansi, ExactSpelling=true, CallingConvention=CallingConvention.StdCall)]
-    public static extern bool StartDocPrinter(IntPtr hPrinter, Int32 level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOA di);
+    [DllImport("winspool.Drv", EntryPoint="StartDocPrinterW", SetLastError=true, CharSet=CharSet.Unicode, ExactSpelling=true, CallingConvention=CallingConvention.StdCall)]
+    public static extern bool StartDocPrinter(IntPtr hPrinter, Int32 level, [In, MarshalAs(UnmanagedType.LPStruct)] DOCINFOW di);
 
     [DllImport("winspool.Drv", EntryPoint="EndDocPrinter", SetLastError=true, ExactSpelling=true, CallingConvention=CallingConvention.StdCall)]
     public static extern bool EndDocPrinter(IntPtr hPrinter);
@@ -55,7 +55,7 @@ public class RawPrinter {
 
     public static bool SendBytesToPrinter(string szPrinterName, byte[] pBytes) {
         IntPtr hPrinter = IntPtr.Zero;
-        DOCINFOA di = new DOCINFOA();
+        DOCINFOW di = new DOCINFOW();
         di.pDocName = "Receipt";
         di.pDataType = "RAW";
 
@@ -67,7 +67,7 @@ public class RawPrinter {
                     IntPtr pUnmanagedBytes = Marshal.AllocCoTaskMem(pBytes.Length);
                     Marshal.Copy(pBytes, 0, pUnmanagedBytes, pBytes.Length);
                     int dwWritten;
-                    bSuccess = WritePrinter(hPrinter, pUnmanagedBytes, pBytes.Length, out dwWritten);
+                    bSuccess = WritePrinter(hPrinter, pUnmanagedBytes, pBytes.Length, out dwWritten) && dwWritten == pBytes.Length;
                     Marshal.FreeCoTaskMem(pUnmanagedBytes);
                     EndPagePrinter(hPrinter);
                 }
@@ -173,11 +173,15 @@ export async function printFile(
       throw new Error('Printer name required');
     }
 
-    // Verify requested printer is actually installed on this Windows host
+    // Fail-closed: verify requested printer is actually installed on this Windows host
     if (os.platform() === 'win32') {
       const installed = await getInstalledWindowsPrinters();
-      if (installed.length > 0 && !installed.some((p) => p.name === safePrinter)) {
-        throw new Error(`Printer "${safePrinter}" is not installed on this machine`);
+      if (installed.length === 0 || !installed.some((p) => p.name === safePrinter)) {
+        const err = new Error(`Printer "${safePrinter}" is not installed on this machine`) as Error & {
+          statusCode?: number;
+        };
+        err.statusCode = 400;
+        throw err;
       }
     }
 

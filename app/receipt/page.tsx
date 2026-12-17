@@ -46,6 +46,12 @@ function ReceiptContent() {
   const searchParams = useSearchParams();
   const [receipt, setReceipt] = useState<ReceiptMeta | null>(null);
   const [sales, setSales] = useState<SaleRow[]>([]);
+  const [storeInfo, setStoreInfo] = useState({
+    storeName: 'Gpower Frozen Foods',
+    storeAddress: '',
+    receiptFooter: 'Thank you for your business!',
+    receiptDisclaimer: '',
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -67,9 +73,24 @@ function ReceiptContent() {
       }
 
       try {
-        const res = await fetch(`/api/receipt/view?id=${encodeURIComponent(sharedid)}`);
+        const [res, settingsRes] = await Promise.all([
+          fetch(`/api/receipt/view?id=${encodeURIComponent(sharedid)}`),
+          fetch('/api/settings/get').catch(() => null),
+        ]);
         const data = await res.json().catch(() => ({}));
         if (!active) return;
+
+        if (settingsRes?.ok) {
+          const settingsData = await settingsRes.json().catch(() => ({}));
+          if (active && settingsData.success && settingsData.settings) {
+            setStoreInfo({
+              storeName: settingsData.settings.storeName || 'Gpower Frozen Foods',
+              storeAddress: settingsData.settings.storeAddress || '',
+              receiptFooter: settingsData.settings.receiptFooter || 'Thank you for your business!',
+              receiptDisclaimer: settingsData.settings.receiptDisclaimer || '',
+            });
+          }
+        }
 
         if (!res.ok) {
           setError(data.error || 'Receipt not found.');
@@ -124,7 +145,7 @@ function ReceiptContent() {
     );
   }
 
-  // Group split-payment rows by line item so quantities are not duplicated
+  // Group split-payment rows by line item; show pre-discount price * qty per line so Subtotal - Discount = Total
   const itemMap = new Map<string, GroupedItem>();
   const paymentBreakdown = new Map<string, number>();
 
@@ -138,23 +159,27 @@ function ReceiptContent() {
     const type = row.saletype || 'Cartons';
     const key = `${row.productname}|${type}|${price}|${qty}`;
 
-    const existing = itemMap.get(key);
-    if (existing) {
-      existing.producttotal += rowTotal;
-    } else {
+    if (!itemMap.has(key)) {
+      const lineTotal = Math.round((price * qty + Number.EPSILON) * 100) / 100;
       itemMap.set(key, {
         key,
         productname: row.productname,
         productprice: price,
         productquantity: qty,
-        producttotal: rowTotal,
+        producttotal: lineTotal,
         saletype: type,
       });
     }
   }
 
   const groupedItems = Array.from(itemMap.values());
-  const grandTotal = sales.reduce((sum, s) => sum + (parseFloat(String(s.producttotal)) || 0), 0);
+  const subtotal = Math.round(
+    (groupedItems.reduce((sum, item) => sum + item.producttotal, 0) + Number.EPSILON) * 100
+  ) / 100;
+  const grandTotal = Math.round(
+    (sales.reduce((sum, s) => sum + (parseFloat(String(s.producttotal)) || 0), 0) + Number.EPSILON) *
+      100
+  ) / 100;
 
   return (
     <div className="p-6 max-w-4xl mx-auto">
@@ -176,8 +201,11 @@ function ReceiptContent() {
 
       <div className="border p-6 bg-white">
         <div className="text-center mb-6">
-          <h1 className="text-2xl font-bold">Gpower Frozen Foods</h1>
-          <p className="text-sm">Receipt #{receipt.sale_no}</p>
+          <h1 className="text-2xl font-bold">{storeInfo.storeName}</h1>
+          {storeInfo.storeAddress && (
+            <p className="text-xs text-gray-600 mt-1 whitespace-pre-line">{storeInfo.storeAddress}</p>
+          )}
+          <p className="text-sm mt-1">Receipt #{receipt.sale_no}</p>
         </div>
 
         <div className="mb-4 text-sm space-y-1">
@@ -220,6 +248,10 @@ function ReceiptContent() {
           </tbody>
         </table>
 
+        <div className="text-right text-sm text-gray-700 mb-1">
+          Subtotal: ₦{subtotal.toFixed(2)}
+        </div>
+
         {receipt.discount > 0 && (
           <div className="text-right text-sm text-gray-700 mb-1">
             Discount: -₦{receipt.discount.toFixed(2)}
@@ -238,8 +270,11 @@ function ReceiptContent() {
           ))}
         </div>
 
-        <div className="text-center text-sm mt-6">
-          <p>Thank you for your business!</p>
+        <div className="text-center text-sm mt-6 space-y-1">
+          <p>{storeInfo.receiptFooter}</p>
+          {storeInfo.receiptDisclaimer && (
+            <p className="text-xs text-gray-500">{storeInfo.receiptDisclaimer}</p>
+          )}
         </div>
       </div>
     </div>

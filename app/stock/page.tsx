@@ -7,7 +7,7 @@ import { useSearchParams } from 'next/navigation';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
 import { useConfirmModal } from '@/components/ConfirmModal';
-import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 
 interface StockRow {
   _id: string;
@@ -27,20 +27,15 @@ function StockContent() {
     redirectTo: '/dashboard',
   });
 
-  const canManage =
-    role.trim().toLowerCase() === 'sadmin' || permissions?.canManageInventory === true;
+  const canManage = isSuperAdminRole(role) || permissions?.canManageInventory === true;
 
   const [stocks, setStocks] = useState<StockRow[]>([]);
   const [lowThreshold, setLowThreshold] = useState(10);
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [filter, setFilter] = useState<'all' | 'low'>('all');
-  const [searchTerm, setSearchTerm] = useState('');
-
   const filterParam = searchParams.get('filter');
-  useEffect(() => {
-    setFilter(filterParam === 'low' ? 'low' : 'all');
-  }, [filterParam]);
+  const [filter, setFilter] = useState<'all' | 'low'>(filterParam === 'low' ? 'low' : 'all');
+  const [searchTerm, setSearchTerm] = useState('');
 
   const fetchStocks = useCallback(async () => {
     setLoading(true);
