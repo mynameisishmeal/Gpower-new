@@ -37,11 +37,17 @@ export async function GET() {
       }
     }
 
-    // Strip admin-only alert targets for non-Super-Admin callers
+    // Strip admin-only alert targets and tunnel diagnostics for non-Super-Admin callers
     if (settings && !isSuperAdminRole(auth.user.role)) {
-      const { alertEmail: _ae, alertTelegram: _at, ...safeSettings } = settings;
+      const {
+        alertEmail: _ae,
+        alertTelegram: _at,
+        cloudflareTunnel: _cf,
+        ...safeSettings
+      } = settings;
       void _ae;
       void _at;
+      void _cf;
       return NextResponse.json({ success: true, settings: safeSettings });
     }
 

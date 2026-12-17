@@ -217,6 +217,40 @@ class PosController(
         }
     }
 
+    fun pushServersToCloud() {
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.pushServerEndpointsToCloud(_servers.value)) {
+                    is ApiResult.Success -> showToast("Server failover list synced to cloud for all devices!")
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast("Saved locally — will sync when server is reachable")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun syncServersFromCloud() {
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.fetchSettingsAndSyncServers()) {
+                    is ApiResult.Success -> {
+                        _servers.value = db.getServerEndpoints()
+                        api.selectBestServer()
+                        showToast("Synced latest servers & Cloudflare tunnel URL from cloud")
+                    }
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast("Unable to reach server right now")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
     // ---- Auth ----
 
     fun login(email: String, password: String, onDone: (Boolean, String) -> Unit) {
@@ -264,7 +298,13 @@ class PosController(
                     is ApiResult.Success -> {
                         _storeSettings.value = sRes.data
                         if (sRes.data.serverEndpoints.isNotEmpty()) {
-                            _servers.value = db.getServerEndpoints()
+                            val previousUrls = _servers.value.map { it.url }.toSet()
+                            val refreshed = db.getServerEndpoints()
+                            _servers.value = refreshed
+                            // If a fresh Cloudflare Tunnel URL rotated in MongoDB, re-select highest-priority server
+                            if (refreshed.any { it.type == "cloudflare" && it.url !in previousUrls }) {
+                                api.selectBestServer()
+                            }
                         }
                     }
                     else -> {}
@@ -534,7 +574,7 @@ class PosController(
         // Update local stock counts immediately so offline/rapid checkouts stay accurate
         for (ci in items) {
             if (ci.item.isCarton) {
-                db.decrementLocalCartonStock(ci.item.name, ci.quantity)
+                db.decrementLocalCartonStock(ci.item.id, ci.item.name, ci.quantity)
             }
         }
         _catalog.value = db.getCatalog()

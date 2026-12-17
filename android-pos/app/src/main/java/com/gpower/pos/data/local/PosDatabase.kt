@@ -129,19 +129,21 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
     }
 
     @Synchronized
-    fun decrementLocalCartonStock(stockName: String, qtySold: Double) {
+    fun decrementLocalCartonStock(stockId: String, stockName: String, qtySold: Double) {
         val db = writableDatabase
         db.beginTransaction()
         try {
+            val whereClause = if (stockId.isNotBlank()) "type = 'Cartons' AND id = ?" else "type = 'Cartons' AND name = ?"
+            val whereArg = if (stockId.isNotBlank()) stockId else stockName
             db.rawQuery(
-                "SELECT available_qty FROM cached_catalog WHERE type = 'Cartons' AND name = ? LIMIT 1",
-                arrayOf(stockName)
+                "SELECT available_qty FROM cached_catalog WHERE $whereClause LIMIT 1",
+                arrayOf(whereArg)
             ).use { cursor ->
                 if (cursor.moveToFirst() && !cursor.isNull(0)) {
                     val current = cursor.getDouble(0)
                     val next = max(0.0, roundCurrency(current - qtySold))
                     val cv = ContentValues().apply { put("available_qty", next) }
-                    db.update("cached_catalog", cv, "type = 'Cartons' AND name = ?", arrayOf(stockName))
+                    db.update("cached_catalog", cv, whereClause, arrayOf(whereArg))
                 }
             }
             db.setTransactionSuccessful()

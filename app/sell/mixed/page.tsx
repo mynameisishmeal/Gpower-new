@@ -27,6 +27,7 @@ interface Stock {
 
 interface CartItem {
   id: string;
+  itemId: string;
   name: string;
   price: number;
   quantity: number;
@@ -292,10 +293,10 @@ export default function SellMixedPage() {
     syncPaymentsForTotal(nextTot, nextCart.length);
   };
 
-  const getCartonQtyInCart = (stockName: string, list: CartItem[] = cart): number => {
+  const getCartonQtyInCart = (stockId: string, list: CartItem[] = cart): number => {
     return round2(
       list
-        .filter((c) => c.type === 'carton' && c.name === stockName)
+        .filter((c) => c.type === 'carton' && c.itemId === stockId)
         .reduce((sum, c) => sum + c.quantity, 0)
     );
   };
@@ -313,7 +314,7 @@ export default function SellMixedPage() {
       const item = stock.find((s) => s._id === selectedItem);
       if (!item) return;
 
-      const existingQty = getCartonQtyInCart(item.stockname);
+      const existingQty = getCartonQtyInCart(item._id);
       const nextTotalQty = round2(existingQty + qty);
       if (nextTotalQty > item.stockquantity) {
         showToast(
@@ -323,7 +324,7 @@ export default function SellMixedPage() {
         return;
       }
 
-      const existingIdx = cart.findIndex((c) => c.type === 'carton' && c.name === item.stockname);
+      const existingIdx = cart.findIndex((c) => c.type === 'carton' && c.itemId === item._id);
       let nextCart: CartItem[];
       if (existingIdx >= 0) {
         nextCart = cart.map((c, idx) =>
@@ -340,6 +341,7 @@ export default function SellMixedPage() {
           ...cart,
           {
             id: `carton-${item._id}-${Date.now()}`,
+            itemId: item._id,
             name: item.stockname,
             price: item.stockprice,
             quantity: round2(qty),
@@ -353,7 +355,7 @@ export default function SellMixedPage() {
       const item = products.find((p) => p._id === selectedItem);
       if (!item) return;
 
-      const existingIdx = cart.findIndex((c) => c.type === 'piece' && c.name === item.productname);
+      const existingIdx = cart.findIndex((c) => c.type === 'piece' && c.itemId === item._id);
       let nextCart: CartItem[];
       if (existingIdx >= 0) {
         const nextQty = round2(cart[existingIdx].quantity + qty);
@@ -367,6 +369,7 @@ export default function SellMixedPage() {
           ...cart,
           {
             id: `piece-${item._id}-${Date.now()}`,
+            itemId: item._id,
             name: item.productname,
             price: item.productprice,
             quantity: round2(qty),
@@ -398,8 +401,8 @@ export default function SellMixedPage() {
     }
 
     if (target.type === 'carton' && newQty > target.quantity) {
-      const stockItem = stock.find((s) => s.stockname === target.name);
-      const otherQty = round2(getCartonQtyInCart(target.name) - target.quantity);
+      const stockItem = stock.find((s) => s._id === target.itemId);
+      const otherQty = round2(getCartonQtyInCart(target.itemId) - target.quantity);
       if (stockItem && round2(otherQty + newQty) > stockItem.stockquantity) {
         showToast(
           `Insufficient stock! Only ${stockItem.stockquantity} cartons available`,
@@ -650,6 +653,7 @@ export default function SellMixedPage() {
     const cartSnapshot = [...cart];
 
     const salesData = cartSnapshot.map((item) => ({
+      itemId: item.itemId,
       Column0: item.name,
       Column1: item.price,
       Column2: item.quantity,

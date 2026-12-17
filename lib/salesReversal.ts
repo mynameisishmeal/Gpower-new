@@ -4,7 +4,7 @@ import Stock from '@/models/Stock';
 import Product from '@/models/Product';
 import Customer from '@/models/Customer';
 import Credit from '@/models/Credit';
-import { roundCurrency } from './dateUtils';
+import { escapeRegex, roundCurrency } from './dateUtils';
 
 export interface SaleReversalResult {
   deletedCount: number;
@@ -131,11 +131,17 @@ export async function reverseAndDeleteSales(
     }
   }
 
-  // Restore stock for deleted carton sales (rounded once after full aggregation)
+  // Restore stock for deleted carton sales (rounded once after full aggregation; tolerates legacy leading/trailing spaces)
   for (const [stockname, rawQty] of stockRestores) {
     const qty = roundCurrency(rawQty);
     if (qty > 0) {
-      await Stock.findOneAndUpdate({ stockname }, { $inc: { stockquantity: qty } });
+      const restored = await Stock.findOneAndUpdate({ stockname }, { $inc: { stockquantity: qty } });
+      if (!restored && stockname.trim()) {
+        await Stock.findOneAndUpdate(
+          { stockname: { $regex: new RegExp(`^\\s*${escapeRegex(stockname.trim())}\\s*$`) } },
+          { $inc: { stockquantity: qty } }
+        );
+      }
     }
   }
 
@@ -143,7 +149,16 @@ export async function reverseAndDeleteSales(
   for (const [productname, rawQty] of productRestores) {
     const qty = roundCurrency(rawQty);
     if (qty > 0) {
-      await Product.findOneAndUpdate({ productname }, { $inc: { productweight: qty } });
+      const restored = await Product.findOneAndUpdate(
+        { productname },
+        { $inc: { productweight: qty } }
+      );
+      if (!restored && productname.trim()) {
+        await Product.findOneAndUpdate(
+          { productname: { $regex: new RegExp(`^\\s*${escapeRegex(productname.trim())}\\s*$`) } },
+          { $inc: { productweight: qty } }
+        );
+      }
     }
   }
 

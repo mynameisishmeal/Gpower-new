@@ -443,11 +443,41 @@ class FailoverApiClient(
                 )
                 sessionStore.saveStoreSettings(settings)
                 if (endpoints.isNotEmpty()) {
-                    // Merge cloud-configured servers while preserving any local URL if not yet listed
-                    db.saveServerEndpoints(endpoints)
+                    // Merge cloud-configured servers (Cloudflare Tunnel, VPS, Vercel) while keeping
+                    // any auto-discovered Shop PC LAN entry at Priority 1 if still active on Wi-Fi
+                    val localLan = db.getServerEndpoints().firstOrNull { it.id == "lan-auto" }
+                    val merged = if (localLan != null && endpoints.none { it.url.equals(localLan.url, ignoreCase = true) }) {
+                        (listOf(localLan) + endpoints).mapIndexed { idx, ep -> ep.copy(priority = idx + 1) }
+                    } else {
+                        endpoints.sortedBy { it.priority }.mapIndexed { idx, ep -> ep.copy(priority = idx + 1) }
+                    }
+                    db.saveServerEndpoints(merged)
                 }
                 ApiResult.Success(settings, res.servedBy)
             }
+            is ApiResult.HttpError -> res
+            is ApiResult.NetworkError -> res
+        }
+    }
+
+    /** Super Admin only: pushes updated failover server chain from Z108 to MongoDB so all terminals sync. */
+    suspend fun pushServerEndpointsToCloud(endpoints: List<ServerEndpoint>): ApiResult<Boolean> {
+        val arr = JSONArray()
+        endpoints.sortedBy { it.priority }.forEachIndexed { idx, ep ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", ep.id)
+                    put("name", ep.name)
+                    put("url", ep.url.trim().trimEnd('/'))
+                    put("type", ep.type)
+                    put("priority", idx + 1)
+                    put("enabled", ep.enabled)
+                }
+            )
+        }
+        val payload = JSONObject().apply { put("serverEndpoints", arr) }.toString()
+        return when (val res = executeWithFailover("/api/settings/update", "POST", payload)) {
+            is ApiResult.Success -> ApiResult.Success(true, res.servedBy)
             is ApiResult.HttpError -> res
             is ApiResult.NetworkError -> res
         }
@@ -599,6 +629,7 @@ class FailoverApiClient(
         for (ci in items) {
             itemsArr.put(
                 JSONObject().apply {
+                    if (ci.item.id.isNotBlank()) put("itemId", ci.item.id)
                     put("Column0", ci.item.name)
                     put("Column1", ci.item.price)
                     put("Column2", ci.quantity)

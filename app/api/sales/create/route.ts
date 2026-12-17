@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import crypto from 'crypto';
+import mongoose from 'mongoose';
 import dbConnect from '@/lib/mongodb';
 import Sales from '@/models/Sales';
 import Stock from '@/models/Stock';
@@ -11,6 +12,7 @@ import { getNextSaleNo } from '@/models/Counter';
 import { ApiResponse, IPaymentMethod } from '@/types';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
 import {
+  escapeRegex,
   formatDateDMY,
   formatTime12h,
   parseFiniteNumber,
@@ -18,6 +20,7 @@ import {
 } from '@/lib/dateUtils';
 
 interface RawSaleItem {
+  itemId?: unknown; // Optional MongoDB Stock/Product _id (prevents whitespace & duplicate-name collisions)
   Column0?: unknown; // productname
   Column1?: unknown; // productprice
   Column2?: unknown; // productquantity
@@ -69,7 +72,7 @@ function allocatePaymentShares(itemTotals: number[], paymentAmount: number): num
 }
 
 export async function POST(request: NextRequest) {
-  const decrementedStocks: Array<{ stockname: string; quantity: number }> = [];
+  const decrementedStocks: Array<{ stockId: string; quantity: number }> = [];
   let createdSharedId: string | null = null;
   let salesInserted = false;
   let customerPurchaseIncrement: { customerId: string; amount: number } | null = null;
@@ -92,10 +95,7 @@ export async function POST(request: NextRequest) {
     while (decrementedStocks.length > 0) {
       const prev = decrementedStocks.pop()!;
       try {
-        await Stock.findOneAndUpdate(
-          { stockname: prev.stockname },
-          { $inc: { stockquantity: prev.quantity } }
-        );
+        await Stock.findByIdAndUpdate(prev.stockId, { $inc: { stockquantity: prev.quantity } });
       } catch {
         // best-effort rollback
       }
@@ -155,7 +155,10 @@ export async function POST(request: NextRequest) {
 
     // 1. Validate every item against DB records and compute authoritative server-side prices/totals
     const normalizedItems: NormalizedSaleItem[] = [];
-    const requiredCartonTotals = new Map<string, number>();
+    const requiredCartonTotals = new Map<
+      string,
+      { stockId: string; displayName: string; totalNeeded: number }
+    >();
 
     for (const rawItem of data) {
       if (!rawItem || typeof rawItem !== 'object') {
@@ -165,8 +168,11 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const name = typeof rawItem.Column0 === 'string' ? rawItem.Column0.trim() : '';
-      if (!name) {
+      const rawName = typeof rawItem.Column0 === 'string' ? rawItem.Column0 : '';
+      const trimmedName = rawName.trim();
+      const rawItemId = typeof rawItem.itemId === 'string' ? rawItem.itemId.trim() : '';
+
+      if (!trimmedName && !rawItemId) {
         return NextResponse.json<ApiResponse>(
           { success: false, message: 'Product name is required for every item' },
           { status: 400 }
@@ -177,7 +183,7 @@ export async function POST(request: NextRequest) {
       const qty = rawQty !== null ? roundCurrency(rawQty) : null;
       if (qty === null || qty <= 0) {
         return NextResponse.json<ApiResponse>(
-          { success: false, message: `Invalid quantity for "${name}"` },
+          { success: false, message: `Invalid quantity for "${trimmedName || rawItemId}"` },
           { status: 400 }
         );
       }
@@ -185,52 +191,83 @@ export async function POST(request: NextRequest) {
       const rawType = typeof rawItem.saletype === 'string' ? rawItem.saletype : 'Cartons';
       if (rawType !== 'Cartons' && rawType !== 'Kilos') {
         return NextResponse.json<ApiResponse>(
-          { success: false, message: `Invalid sale type "${rawType}" for "${name}"` },
+          { success: false, message: `Invalid sale type "${rawType}" for "${trimmedName}"` },
           { status: 400 }
         );
       }
 
       if (rawType === 'Cartons') {
-        const stock = await Stock.findOne({ stockname: name }).lean();
+        // 1) Exact _id lookup (handles duplicate names & leading/trailing spaces accurately)
+        // 2) Exact raw stockname match (preserves legacy leading/trailing spaces)
+        // 3) Whitespace-tolerant match (handles clients that trimmed leading/trailing spaces)
+        let stock =
+          rawItemId && mongoose.Types.ObjectId.isValid(rawItemId)
+            ? await Stock.findById(rawItemId).lean()
+            : null;
+        if (!stock && rawName) {
+          stock = await Stock.findOne({ stockname: rawName }).lean();
+        }
+        if (!stock && trimmedName) {
+          stock = await Stock.findOne({
+            stockname: { $regex: new RegExp(`^\\s*${escapeRegex(trimmedName)}\\s*$`) },
+          }).lean();
+        }
+
         if (!stock) {
           return NextResponse.json<ApiResponse>(
-            { success: false, message: `Product ${name} not found in stock` },
+            { success: false, message: `Product ${trimmedName || rawItemId} not found in stock` },
             { status: 400 }
           );
         }
 
-        const totalNeeded = roundCurrency((requiredCartonTotals.get(name) || 0) + qty);
+        const stockId = String(stock._id);
+        const displayName = stock.stockname.trim() || trimmedName;
+        const prevEntry = requiredCartonTotals.get(stockId);
+        const totalNeeded = roundCurrency((prevEntry?.totalNeeded || 0) + qty);
         if (totalNeeded > stock.stockquantity) {
           return NextResponse.json<ApiResponse>(
             {
               success: false,
-              message: `Insufficient stock for ${name}. Available: ${stock.stockquantity} cartons`,
+              message: `Insufficient stock for ${displayName}. Available: ${stock.stockquantity} cartons`,
             },
             { status: 400 }
           );
         }
-        requiredCartonTotals.set(name, totalNeeded);
+        requiredCartonTotals.set(stockId, { stockId, displayName, totalNeeded });
 
         const unitPrice = stock.stockprice;
         normalizedItems.push({
-          name,
+          name: displayName,
           price: unitPrice,
           quantity: qty,
           total: roundCurrency(unitPrice * qty),
           saletype: 'Cartons',
         });
       } else {
-        const product = await Product.findOne({ productname: name }).lean();
+        let product =
+          rawItemId && mongoose.Types.ObjectId.isValid(rawItemId)
+            ? await Product.findById(rawItemId).lean()
+            : null;
+        if (!product && rawName) {
+          product = await Product.findOne({ productname: rawName }).lean();
+        }
+        if (!product && trimmedName) {
+          product = await Product.findOne({
+            productname: { $regex: new RegExp(`^\\s*${escapeRegex(trimmedName)}\\s*$`) },
+          }).lean();
+        }
+
         if (!product) {
           return NextResponse.json<ApiResponse>(
-            { success: false, message: `Product ${name} not found in products` },
+            { success: false, message: `Product ${trimmedName || rawItemId} not found in products` },
             { status: 400 }
           );
         }
 
+        const displayName = product.productname.trim() || trimmedName;
         const unitPrice = product.productprice;
         normalizedItems.push({
-          name,
+          name: displayName,
           price: unitPrice,
           quantity: qty,
           total: roundCurrency(unitPrice * qty),
@@ -377,22 +414,22 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 5. Atomically deduct carton stocks with conditional $gte guard to prevent negative inventory races
-    for (const [stockname, totalQty] of requiredCartonTotals) {
+    // 5. Atomically deduct carton stocks by exact _id with conditional $gte guard
+    for (const { stockId, displayName, totalNeeded } of requiredCartonTotals.values()) {
       const updatedStock = await Stock.findOneAndUpdate(
-        { stockname, stockquantity: { $gte: totalQty } },
-        { $inc: { stockquantity: -totalQty } },
+        { _id: stockId, stockquantity: { $gte: totalNeeded } },
+        { $inc: { stockquantity: -totalNeeded } },
         { new: true }
       );
       if (!updatedStock) {
         await rollbackStocks();
         await releaseIdempotencyClaim();
         return NextResponse.json<ApiResponse>(
-          { success: false, message: `Insufficient stock for ${stockname} (concurrent update)` },
+          { success: false, message: `Insufficient stock for ${displayName} (concurrent update)` },
           { status: 409 }
         );
       }
-      decrementedStocks.push({ stockname, quantity: totalQty });
+      decrementedStocks.push({ stockId, quantity: totalNeeded });
     }
 
     // 6. Generate shared ID and atomic sale number

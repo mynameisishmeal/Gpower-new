@@ -34,6 +34,12 @@ export interface ISettings {
   lineSpacing?: number; // 0=tight, 1=normal, 2=loose
   // Multi-server automatic failover list synced to Android POS / mobile clients
   serverEndpoints?: IServerEndpoint[];
+  cloudflareTunnel?: {
+    enabled?: boolean;
+    mode?: 'quick' | 'named';
+    publicUrl?: string;
+    updatedAt?: Date;
+  };
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -75,13 +81,19 @@ const SettingsSchema = new Schema<ISettings>(
         url: { type: String, required: true, trim: true },
         type: {
           type: String,
-          enum: ['local-pc', 'vps', 'vercel', 'custom'],
+          enum: ['local-pc', 'cloudflare', 'vps', 'vercel', 'custom'],
           default: 'custom',
         },
         priority: { type: Number, required: true, min: 1, max: 99, default: 1 },
         enabled: { type: Boolean, default: true },
       },
     ],
+    cloudflareTunnel: {
+      enabled: { type: Boolean, default: false },
+      mode: { type: String, enum: ['quick', 'named'], default: 'quick' },
+      publicUrl: { type: String, trim: true },
+      updatedAt: { type: Date },
+    },
   },
   { timestamps: true }
 );

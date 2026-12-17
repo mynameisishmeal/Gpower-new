@@ -3,6 +3,12 @@ const path = require('path');
 const http = require('http');
 const fs = require('fs');
 const { initAutoUpdater, setupUpdaterIpc } = require('./updater');
+const {
+  initTunnelManager,
+  setupTunnelIpc,
+  autoStartTunnelIfEnabled,
+  stopTunnel,
+} = require('./tunnel');
 const { startNextServer, loadEnvironment, logToFile } = require('./server');
 
 // Enable Chromium Web Bluetooth flags for Electron
@@ -32,6 +38,7 @@ if (!gotTheLock) {
 let mainWindow = null;
 let splashWindow = null;
 let nextServerInstance = null;
+let activeServerPort = 3000;
 let bluetoothSelectCallback = null;
 
 const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production';
@@ -189,6 +196,7 @@ function createMainWindow(loadUrl) {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
       mainWindow.focus();
+      initTunnelManager(mainWindow, activeServerPort);
       if (!isDev) {
         initAutoUpdater(mainWindow);
       }
@@ -279,6 +287,7 @@ function setupWindowIpc() {
 app.whenReady().then(async () => {
   setupWindowIpc();
   setupUpdaterIpc();
+  setupTunnelIpc();
 
   let targetUrl = 'http://127.0.0.1:3000';
 
@@ -287,7 +296,9 @@ app.whenReady().then(async () => {
     createSplashWindow();
     try {
       await waitForServer('http://127.0.0.1:3000');
+      activeServerPort = 3000;
       createMainWindow('http://127.0.0.1:3000');
+      void autoStartTunnelIfEnabled(activeServerPort);
     } catch (err) {
       console.error('[Electron Dev] Failed to connect to dev server:', err);
       if (splashWindow && !splashWindow.isDestroyed()) splashWindow.close();
@@ -297,15 +308,17 @@ app.whenReady().then(async () => {
     createSplashWindow();
     try {
       console.log('[Electron Prod] Launching internal Next.js server...');
-      const { server, url } = await startNextServer({
+      const { server, url, port } = await startNextServer({
         appDir: APP_DIR,
         preferredPort: 3000,
       });
       nextServerInstance = server;
+      activeServerPort = port || 3000;
       targetUrl = url;
 
       await waitForServer(targetUrl);
       createMainWindow(targetUrl);
+      void autoStartTunnelIfEnabled(activeServerPort);
     } catch (err) {
       console.error('[Electron Prod] Failed to start internal Next.js server:', err);
       if (splashWindow && !splashWindow.isDestroyed()) splashWindow.close();
@@ -328,6 +341,11 @@ app.whenReady().then(async () => {
 });
 
 function cleanupServer() {
+  try {
+    stopTunnel();
+  } catch {
+    // ignore
+  }
   if (nextServerInstance) {
     console.log('[Electron] Shutting down internal Next.js server...');
     try {

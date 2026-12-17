@@ -156,7 +156,12 @@ fun SettingsScreen(controller: PosController) {
 
                     Text("Add Failover Server", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("local-pc" to "PC LAN", "vps" to "VPS", "vercel" to "Vercel").forEach { (k, label) ->
+                        listOf(
+                            "local-pc" to "PC LAN",
+                            "cloudflare" to "Cloudflare",
+                            "vps" to "VPS",
+                            "vercel" to "Vercel",
+                        ).forEach { (k, label) ->
                             FilterChip(
                                 selected = newServerType == k,
                                 onClick = { newServerType = k },
@@ -167,14 +172,14 @@ fun SettingsScreen(controller: PosController) {
                     OutlinedTextField(
                         value = newServerName,
                         onValueChange = { newServerName = it },
-                        label = { Text("Label (e.g. Shop PC LAN or Vercel Cloud)") },
+                        label = { Text("Label (e.g. Cloudflare Tunnel or Vercel Cloud)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = newServerUrl,
                         onValueChange = { newServerUrl = it },
-                        label = { Text("URL (e.g. http://192.168.18.X:3000 or https://...)") },
+                        label = { Text("URL (e.g. https://pos.yourdomain.com or https://...vercel.app)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -192,7 +197,7 @@ fun SettingsScreen(controller: PosController) {
                                 controller.saveServers(nextList)
                                 newServerName = ""
                                 newServerUrl = ""
-                                controller.showToast("Failover server added")
+                                controller.showToast("Failover server added — tap Sync to All Devices to publish")
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -200,6 +205,25 @@ fun SettingsScreen(controller: PosController) {
                         Icon(Icons.Default.Add, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text("Add Server to Failover Chain")
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { controller.syncServersFromCloud() },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Pull Latest URLs", fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = { controller.pushServersToCloud() },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = GpowerEmerald),
+                        ) {
+                            Text("Sync to All Devices", fontSize = 12.sp)
+                        }
                     }
                 }
             }

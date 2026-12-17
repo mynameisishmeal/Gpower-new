@@ -49,7 +49,7 @@ data class CatalogItem(
     val weight: Double = 0.0,
 ) {
     val isCarton: Boolean get() = type == "Cartons"
-    val uniqueKey: String get() = "$type::$name"
+    val uniqueKey: String get() = "$type::${id.ifBlank { name }}"
 }
 
 data class Customer(

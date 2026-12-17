@@ -63,9 +63,27 @@ export interface IServerEndpoint {
   id: string;
   name: string;
   url: string;
-  type: 'local-pc' | 'vps' | 'vercel' | 'custom';
+  type: 'local-pc' | 'cloudflare' | 'vps' | 'vercel' | 'custom';
   priority: number;
   enabled: boolean;
+}
+
+export interface CloudflareTunnelStatus {
+  status: 'stopped' | 'downloading' | 'starting' | 'connected' | 'error' | 'authenticating';
+  mode: 'quick' | 'named';
+  publicUrl: string;
+  autoStart: boolean;
+  hasToken: boolean;
+  hasCloudflareCert: boolean;
+  namedAuthMethod: 'token' | 'oauth';
+  customHostname: string;
+  tunnelId: string;
+  tunnelName: string;
+  binaryInstalled: boolean;
+  downloadPercent: number;
+  message: string;
+  lastError: string;
+  updatedAt: string;
 }
 
 // Payment Method Types
@@ -206,6 +224,23 @@ export interface ElectronAPI {
   minimizeWindow?: () => Promise<void>;
   maximizeWindow?: () => Promise<void>;
   closeWindow?: () => Promise<void>;
+  getTunnelStatus?: () => Promise<CloudflareTunnelStatus>;
+  startQuickTunnel?: (opts?: { autoStart?: boolean }) => Promise<CloudflareTunnelStatus>;
+  startNamedTunnelToken?: (opts: {
+    token?: string;
+    publicUrl?: string;
+    autoStart?: boolean;
+  }) => Promise<CloudflareTunnelStatus>;
+  signInWithCloudflare?: () => Promise<CloudflareTunnelStatus>;
+  provisionCloudflareDomain?: (opts: {
+    hostname: string;
+    autoStart?: boolean;
+  }) => Promise<CloudflareTunnelStatus>;
+  startSavedTunnel?: () => Promise<CloudflareTunnelStatus>;
+  stopTunnel?: () => Promise<CloudflareTunnelStatus>;
+  setTunnelAutoStart?: (enabled: boolean) => Promise<CloudflareTunnelStatus>;
+  openCloudflareDashboard?: () => Promise<{ success: boolean }>;
+  onTunnelStatus?: (callback: (data: CloudflareTunnelStatus) => void) => () => void;
 }
 
 declare global {

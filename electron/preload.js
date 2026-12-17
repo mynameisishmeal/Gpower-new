@@ -32,5 +32,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('bluetooth:devices-found', handler);
   },
   selectBluetoothDevice: (deviceId) => ipcRenderer.send('bluetooth:select-device', deviceId),
-  cancelBluetoothDevice: () => ipcRenderer.send('bluetooth:cancel')
+  cancelBluetoothDevice: () => ipcRenderer.send('bluetooth:cancel'),
+
+  // Cloudflare Tunnel (CGNAT bypass & wide-range remote POS access)
+  getTunnelStatus: () => ipcRenderer.invoke('tunnel:get-status'),
+  startQuickTunnel: (opts) => ipcRenderer.invoke('tunnel:start-quick', opts),
+  startNamedTunnelToken: (opts) => ipcRenderer.invoke('tunnel:start-named-token', opts),
+  signInWithCloudflare: () => ipcRenderer.invoke('tunnel:sign-in-cloudflare'),
+  provisionCloudflareDomain: (opts) => ipcRenderer.invoke('tunnel:provision-oauth-domain', opts),
+  startSavedTunnel: () => ipcRenderer.invoke('tunnel:start-saved'),
+  stopTunnel: () => ipcRenderer.invoke('tunnel:stop'),
+  setTunnelAutoStart: (enabled) => ipcRenderer.invoke('tunnel:set-autostart', enabled),
+  openCloudflareDashboard: () => ipcRenderer.invoke('tunnel:open-dashboard'),
+  onTunnelStatus: (callback) => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('tunnel:status', handler);
+    return () => ipcRenderer.removeListener('tunnel:status', handler);
+  },
 });

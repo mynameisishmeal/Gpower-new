@@ -131,13 +131,13 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      const VALID_TYPES = new Set(['local-pc', 'vps', 'vercel', 'custom']);
+      const VALID_TYPES = new Set(['local-pc', 'cloudflare', 'vps', 'vercel', 'custom']);
       const seenIds = new Set<string>();
       const cleanedServers: Array<{
         id: string;
         name: string;
         url: string;
-        type: 'local-pc' | 'vps' | 'vercel' | 'custom';
+        type: 'local-pc' | 'cloudflare' | 'vps' | 'vercel' | 'custom';
         priority: number;
         enabled: boolean;
       }> = [];
@@ -154,7 +154,7 @@ export async function POST(req: NextRequest) {
         const rawUrl = typeof entry.url === 'string' ? entry.url.trim().replace(/\/+$/, '') : '';
         const type =
           typeof entry.type === 'string' && VALID_TYPES.has(entry.type)
-            ? (entry.type as 'local-pc' | 'vps' | 'vercel' | 'custom')
+            ? (entry.type as 'local-pc' | 'cloudflare' | 'vps' | 'vercel' | 'custom')
             : 'custom';
         const priority = parseFiniteNumber(entry.priority ?? i + 1);
         const enabled = typeof entry.enabled === 'boolean' ? entry.enabled : true;
