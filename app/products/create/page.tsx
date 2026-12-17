@@ -7,6 +7,7 @@ import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { normalizeName, sanitizeNameWhileTyping } from '@/lib/dateUtils';
 
 export default function CreateProductPage() {
   const router = useRouter();
@@ -63,13 +64,24 @@ export default function CreateProductPage() {
       return;
     }
 
+    const cleanName = normalizeName(formData.productname);
+    const cleanBarcode = formData.barcode.replace(/\s+/g, '');
+    if (!cleanName) {
+      showToast('Product name is required and cannot be blank spaces', 'error');
+      return;
+    }
+
     setSubmitting(true);
     let redirected = false;
     try {
       const res = await fetch('/api/products/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        body: JSON.stringify({
+          ...formData,
+          productname: cleanName,
+          barcode: cleanBarcode,
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -137,8 +149,22 @@ export default function CreateProductPage() {
                   placeholder="e.g. Croaker Fish (Kilos)"
                   className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
                   value={formData.productname}
-                  onChange={(e) => setFormData({ ...formData, productname: e.target.value })}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      productname: sanitizeNameWhileTyping(e.target.value),
+                    })
+                  }
+                  onBlur={() =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      productname: normalizeName(prev.productname),
+                    }))
+                  }
                 />
+                <p className="text-xs text-gray-500 mt-1">
+                  Leading, trailing, and extra spaces are automatically blocked.
+                </p>
               </div>
 
               <div>
@@ -151,7 +177,9 @@ export default function CreateProductPage() {
                     placeholder="Scan barcode or leave blank"
                     className="flex-1 p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none font-mono"
                     value={formData.barcode}
-                    onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
+                    onChange={(e) =>
+                      setFormData({ ...formData, barcode: e.target.value.replace(/\s+/g, '') })
+                    }
                   />
                   <button
                     type="button"

@@ -1,5 +1,6 @@
 import mongoose, { Schema, Model } from 'mongoose';
 import { ICustomer } from '@/types';
+import { normalizeName } from '@/lib/dateUtils';
 
 function emptyToUndefined(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -9,7 +10,7 @@ function emptyToUndefined(value: unknown): string | undefined {
 
 const CustomerSchema = new Schema<ICustomer>({
   // Single collated unique index defined below (avoids duplicate/conflicting name_1 index)
-  name: { type: String, required: true, trim: true },
+  name: { type: String, required: true, trim: true, set: normalizeName },
   email: { type: String, index: true, sparse: true, lowercase: true, set: emptyToUndefined },
   phone: { type: String, unique: true, sparse: true, set: emptyToUndefined },
   address: { type: String, trim: true },

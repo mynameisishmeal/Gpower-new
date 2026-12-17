@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { useToast } from '@/components/Toast';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { normalizeName, sanitizeNameWhileTyping } from '@/lib/dateUtils';
 
 function UpdateCustomerForm() {
   const router = useRouter();
@@ -59,10 +60,10 @@ function UpdateCustomerForm() {
         }
 
         setFormData({
-          name: data.customer.name || '',
-          email: data.customer.email || '',
-          phone: data.customer.phone || '',
-          address: data.customer.address || '',
+          name: normalizeName(data.customer.name || ''),
+          email: (data.customer.email || '').trim(),
+          phone: (data.customer.phone || '').trim(),
+          address: (data.customer.address || '').trim(),
         });
       } catch {
         if (active) {
@@ -84,13 +85,26 @@ function UpdateCustomerForm() {
     e.preventDefault();
     if (!customerId || submitting) return;
 
+    const cleanName = normalizeName(formData.name);
+    if (!cleanName) {
+      showToast('Customer name cannot be blank spaces', 'error');
+      return;
+    }
+
     setSubmitting(true);
     let succeeded = false;
     try {
       const res = await fetch('/api/customers/update', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: customerId, ...formData }),
+        body: JSON.stringify({
+          id: customerId,
+          ...formData,
+          name: cleanName,
+          email: formData.email.trim(),
+          phone: formData.phone.trim(),
+          address: formData.address.trim(),
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -153,7 +167,12 @@ function UpdateCustomerForm() {
                     type="text"
                     required
                     value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                    onChange={(e) =>
+                      setFormData({ ...formData, name: sanitizeNameWhileTyping(e.target.value) })
+                    }
+                    onBlur={() =>
+                      setFormData((prev) => ({ ...prev, name: normalizeName(prev.name) }))
+                    }
                     className="w-full px-4 py-3 border border-gray-300 rounded-lg"
                   />
                 </div>

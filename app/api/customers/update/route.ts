@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import dbConnect from '@/lib/mongodb';
 import Customer from '@/models/Customer';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
+import { hasInvalidWhitespace, normalizeName } from '@/lib/dateUtils';
 
 export async function PUT(request: Request) {
   try {
@@ -25,9 +26,16 @@ export async function PUT(request: Request) {
     const unsetUpdates: Record<string, 1> = {};
 
     if (body.name !== undefined) {
-      const name = typeof body.name === 'string' ? body.name.trim() : '';
+      const rawName = typeof body.name === 'string' ? body.name : '';
+      const name = normalizeName(rawName);
       if (!name) {
         return NextResponse.json({ error: 'Customer name cannot be empty' }, { status: 400 });
+      }
+      if (hasInvalidWhitespace(rawName)) {
+        return NextResponse.json(
+          { error: 'Customer name cannot start/end with spaces or contain extra spaces' },
+          { status: 400 }
+        );
       }
       setUpdates.name = name;
     }

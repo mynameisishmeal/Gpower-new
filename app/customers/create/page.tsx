@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { useToast } from '@/components/Toast';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { normalizeName, sanitizeNameWhileTyping } from '@/lib/dateUtils';
 
 export default function CreateCustomerPage() {
   const router = useRouter();
@@ -34,13 +35,25 @@ export default function CreateCustomerPage() {
     e.preventDefault();
     if (submitting) return;
 
+    const cleanName = normalizeName(formData.name);
+    if (!cleanName) {
+      showToast('Customer name cannot be blank spaces', 'error');
+      return;
+    }
+
     setSubmitting(true);
     let succeeded = false;
     try {
       const res = await fetch('/api/customers/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        body: JSON.stringify({
+          ...formData,
+          name: cleanName,
+          email: formData.email.trim(),
+          phone: formData.phone.trim(),
+          address: formData.address.trim(),
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -86,7 +99,12 @@ export default function CreateCustomerPage() {
                   type="text"
                   required
                   value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  onChange={(e) =>
+                    setFormData({ ...formData, name: sanitizeNameWhileTyping(e.target.value) })
+                  }
+                  onBlur={() =>
+                    setFormData((prev) => ({ ...prev, name: normalizeName(prev.name) }))
+                  }
                   className="w-full px-4 py-3 border border-gray-300 rounded-lg"
                   placeholder="Enter customer name"
                 />

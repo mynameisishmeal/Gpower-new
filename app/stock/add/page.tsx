@@ -7,6 +7,7 @@ import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { normalizeName, sanitizeNameWhileTyping } from '@/lib/dateUtils';
 
 export default function AddStockPage() {
   const router = useRouter();
@@ -61,13 +62,24 @@ export default function AddStockPage() {
     e.preventDefault();
     if (!isAuthorized || submitting) return;
 
+    const cleanName = normalizeName(formData.stockname);
+    const cleanBarcode = formData.barcode.replace(/\s+/g, '');
+    if (!cleanName) {
+      showToast('Stock name is required and cannot be blank spaces', 'error');
+      return;
+    }
+
     setSubmitting(true);
     let succeeded = false;
     try {
       const res = await fetch('/api/stock/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        body: JSON.stringify({
+          ...formData,
+          stockname: cleanName,
+          barcode: cleanBarcode,
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -135,8 +147,16 @@ export default function AddStockPage() {
                   placeholder="e.g. Titus Sardine"
                   className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
                   value={formData.stockname}
-                  onChange={(e) => setFormData({ ...formData, stockname: e.target.value })}
+                  onChange={(e) =>
+                    setFormData({ ...formData, stockname: sanitizeNameWhileTyping(e.target.value) })
+                  }
+                  onBlur={() =>
+                    setFormData((prev) => ({ ...prev, stockname: normalizeName(prev.stockname) }))
+                  }
                 />
+                <p className="text-xs text-gray-500 mt-1">
+                  Leading, trailing, and extra spaces are automatically blocked.
+                </p>
               </div>
 
               <div>
@@ -149,7 +169,9 @@ export default function AddStockPage() {
                     placeholder="Scan barcode or leave blank"
                     className="flex-1 p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none font-mono"
                     value={formData.barcode}
-                    onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
+                    onChange={(e) =>
+                      setFormData({ ...formData, barcode: e.target.value.replace(/\s+/g, '') })
+                    }
                   />
                   <button
                     type="button"

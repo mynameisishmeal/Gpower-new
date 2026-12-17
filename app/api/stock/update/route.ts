@@ -4,7 +4,12 @@ import dbConnect from '@/lib/mongodb';
 import Stock from '@/models/Stock';
 import Product from '@/models/Product';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
-import { escapeRegex, parseFiniteNumber } from '@/lib/dateUtils';
+import {
+  buildWhitespaceTolerantExactRegex,
+  hasInvalidWhitespace,
+  normalizeName,
+  parseFiniteNumber,
+} from '@/lib/dateUtils';
 
 const BARCODE_RE = /^[a-zA-Z0-9._-]{3,64}$/;
 
@@ -26,9 +31,16 @@ export async function PUT(request: Request) {
     const unsets: Record<string, 1> = {};
 
     if (body.stockname !== undefined) {
-      const name = typeof body.stockname === 'string' ? body.stockname.trim() : '';
+      const rawName = typeof body.stockname === 'string' ? body.stockname : '';
+      const name = normalizeName(rawName);
       if (!name) {
         return NextResponse.json({ error: 'Stock name cannot be empty' }, { status: 400 });
+      }
+      if (hasInvalidWhitespace(rawName)) {
+        return NextResponse.json(
+          { error: 'Stock name cannot start/end with spaces or contain extra spaces' },
+          { status: 400 }
+        );
       }
       updates.stockname = name;
     }
@@ -81,7 +93,7 @@ export async function PUT(request: Request) {
     if (typeof updates.stockname === 'string') {
       const duplicate = await Stock.findOne({
         _id: { $ne: id },
-        stockname: { $regex: new RegExp(`^${escapeRegex(updates.stockname)}$`, 'i') },
+        stockname: { $regex: buildWhitespaceTolerantExactRegex(updates.stockname) },
       }).lean();
       if (duplicate) {
         return NextResponse.json(

@@ -1,5 +1,6 @@
 import mongoose, { Schema, Model } from 'mongoose';
 import { IStock } from '@/types';
+import { normalizeName } from '@/lib/dateUtils';
 
 const emptyToUndefined = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
@@ -8,7 +9,7 @@ const emptyToUndefined = (value: unknown): string | undefined => {
 };
 
 const StockSchema = new Schema<IStock>({
-  stockname: { type: String, required: true, trim: true, index: true },
+  stockname: { type: String, required: true, trim: true, set: normalizeName, index: true },
   barcode: {
     type: String,
     trim: true,

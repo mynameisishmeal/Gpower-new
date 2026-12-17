@@ -110,3 +110,38 @@ export function parseFiniteNumber(value: unknown): number | null {
   }
   return null;
 }
+
+/**
+ * Strips leading/trailing whitespace and collapses internal runs of whitespace to a single space.
+ */
+export function normalizeName(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/\s+/g, ' ');
+}
+
+/**
+ * Prevents leading spaces, tabs/newlines, and multiple consecutive spaces while typing in form inputs
+ * (still permits a single space between words before blur/submit).
+ */
+export function sanitizeNameWhileTyping(value: string): string {
+  return value
+    .replace(/[\t\r\n]+/g, ' ')
+    .replace(/^\s+/, '')
+    .replace(/\s{2,}/g, ' ');
+}
+
+/**
+ * Returns true if the input has leading/trailing whitespace, tabs/newlines, or repeated internal spaces.
+ */
+export function hasInvalidWhitespace(value: string): boolean {
+  return value !== value.trim() || /\s{2,}|[\t\r\n]/.test(value);
+}
+
+/**
+ * Case-insensitive regex matching an item name even if legacy DB records contain leading/trailing/extra spaces.
+ */
+export function buildWhitespaceTolerantExactRegex(cleanName: string): RegExp {
+  const normalized = normalizeName(cleanName);
+  const pattern = normalized.split(' ').map(escapeRegex).join('\\s+');
+  return new RegExp(`^\\s*${pattern}\\s*$`, 'i');
+}

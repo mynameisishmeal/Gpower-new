@@ -3,7 +3,12 @@ import dbConnect from '@/lib/mongodb';
 import Stock from '@/models/Stock';
 import Product from '@/models/Product';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
-import { escapeRegex, parseFiniteNumber } from '@/lib/dateUtils';
+import {
+  buildWhitespaceTolerantExactRegex,
+  hasInvalidWhitespace,
+  normalizeName,
+  parseFiniteNumber,
+} from '@/lib/dateUtils';
 
 const BARCODE_RE = /^[a-zA-Z0-9._-]{3,64}$/;
 
@@ -15,7 +20,8 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json().catch(() => null);
-    const stockname = typeof body?.stockname === 'string' ? body.stockname.trim() : '';
+    const rawStockname = typeof body?.stockname === 'string' ? body.stockname : '';
+    const stockname = normalizeName(rawStockname);
     const barcode = typeof body?.barcode === 'string' ? body.barcode.trim() : '';
     const stockprice = parseFiniteNumber(body?.stockprice);
     const stockquantity = parseFiniteNumber(body?.stockquantity);
@@ -23,6 +29,12 @@ export async function POST(request: Request) {
 
     if (!stockname) {
       return NextResponse.json({ error: 'Stock name is required' }, { status: 400 });
+    }
+    if (hasInvalidWhitespace(rawStockname)) {
+      return NextResponse.json(
+        { error: 'Stock name cannot start/end with spaces or contain extra spaces' },
+        { status: 400 }
+      );
     }
     if (barcode && !BARCODE_RE.test(barcode)) {
       return NextResponse.json(
@@ -43,7 +55,7 @@ export async function POST(request: Request) {
     await dbConnect();
 
     const duplicate = await Stock.findOne({
-      stockname: { $regex: new RegExp(`^${escapeRegex(stockname)}$`, 'i') },
+      stockname: { $regex: buildWhitespaceTolerantExactRegex(stockname) },
     }).lean();
     if (duplicate) {
       return NextResponse.json(

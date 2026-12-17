@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import Customer from '@/models/Customer';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
+import { hasInvalidWhitespace, normalizeName } from '@/lib/dateUtils';
 
 export async function POST(request: Request) {
   try {
@@ -18,7 +19,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const rawName = typeof body.name === 'string' ? body.name : '';
+    const name = normalizeName(rawName);
     const phone = typeof body.phone === 'string' && body.phone.trim() ? body.phone.trim() : undefined;
     const email = typeof body.email === 'string' && body.email.trim() ? body.email.trim().toLowerCase() : undefined;
     const address = typeof body.address === 'string' ? body.address.trim() : undefined;
@@ -26,6 +28,12 @@ export async function POST(request: Request) {
     if (!name) {
       return NextResponse.json(
         { success: false, error: 'Customer name is required' },
+        { status: 400 }
+      );
+    }
+    if (hasInvalidWhitespace(rawName)) {
+      return NextResponse.json(
+        { success: false, error: 'Customer name cannot start/end with spaces or contain extra spaces' },
         { status: 400 }
       );
     }

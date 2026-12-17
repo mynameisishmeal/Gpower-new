@@ -7,6 +7,7 @@ import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { normalizeName, sanitizeNameWhileTyping } from '@/lib/dateUtils';
 
 function UpdateStockForm() {
   const router = useRouter();
@@ -68,8 +69,8 @@ function UpdateStockForm() {
 
         if (stock) {
           setFormData({
-            stockname: String(stock.stockname ?? ''),
-            barcode: String(stock.barcode ?? ''),
+            stockname: normalizeName(String(stock.stockname ?? '')),
+            barcode: String(stock.barcode ?? '').replace(/\s+/g, ''),
             stockprice: String(stock.stockprice ?? ''),
             stockquantity: String(stock.stockquantity ?? ''),
             stockweight: String(stock.stockweight ?? ''),
@@ -121,13 +122,25 @@ function UpdateStockForm() {
     e.preventDefault();
     if (!isAuthorized || !id || submitting) return;
 
+    const cleanName = normalizeName(formData.stockname);
+    const cleanBarcode = formData.barcode.replace(/\s+/g, '');
+    if (!cleanName) {
+      showToast('Stock name cannot be empty or blank spaces', 'error');
+      return;
+    }
+
     setSubmitting(true);
     let succeeded = false;
     try {
       const res = await fetch('/api/stock/update', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, ...formData }),
+        body: JSON.stringify({
+          id,
+          ...formData,
+          stockname: cleanName,
+          barcode: cleanBarcode,
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -210,8 +223,19 @@ function UpdateStockForm() {
                     required
                     className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
                     value={formData.stockname}
-                    onChange={(e) => setFormData({ ...formData, stockname: e.target.value })}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        stockname: sanitizeNameWhileTyping(e.target.value),
+                      })
+                    }
+                    onBlur={() =>
+                      setFormData((prev) => ({ ...prev, stockname: normalizeName(prev.stockname) }))
+                    }
                   />
+                  <p className="text-xs text-gray-500 mt-1">
+                    Leading, trailing, and extra spaces are automatically blocked.
+                  </p>
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">
@@ -223,7 +247,9 @@ function UpdateStockForm() {
                       placeholder="Scan barcode or leave blank"
                       className="flex-1 p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none font-mono"
                       value={formData.barcode}
-                      onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
+                      onChange={(e) =>
+                        setFormData({ ...formData, barcode: e.target.value.replace(/\s+/g, '') })
+                      }
                     />
                     <button
                       type="button"

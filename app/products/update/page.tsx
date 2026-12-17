@@ -7,6 +7,7 @@ import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { normalizeName, sanitizeNameWhileTyping } from '@/lib/dateUtils';
 
 interface ProductItem {
   _id: string;
@@ -77,8 +78,8 @@ function UpdateProductForm() {
         if (product) {
           setLoadError(null);
           setFormData({
-            productname: String(product.productname ?? ''),
-            barcode: String(product.barcode ?? ''),
+            productname: normalizeName(String(product.productname ?? '')),
+            barcode: String(product.barcode ?? '').replace(/\s+/g, ''),
             productprice: String(product.productprice ?? ''),
             productweight: String(product.productweight ?? ''),
           });
@@ -132,13 +133,25 @@ function UpdateProductForm() {
       return;
     }
 
+    const cleanName = normalizeName(formData.productname);
+    const cleanBarcode = formData.barcode.replace(/\s+/g, '');
+    if (!cleanName) {
+      showToast('Product name cannot be empty or blank spaces', 'error');
+      return;
+    }
+
     setSubmitting(true);
     let redirected = false;
     try {
       const res = await fetch('/api/products/update', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, ...formData }),
+        body: JSON.stringify({
+          id,
+          ...formData,
+          productname: cleanName,
+          barcode: cleanBarcode,
+        }),
       });
 
       const data = await res.json().catch(() => ({}));
@@ -223,8 +236,22 @@ function UpdateProductForm() {
                     required
                     className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
                     value={formData.productname}
-                    onChange={(e) => setFormData({ ...formData, productname: e.target.value })}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        productname: sanitizeNameWhileTyping(e.target.value),
+                      })
+                    }
+                    onBlur={() =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        productname: normalizeName(prev.productname),
+                      }))
+                    }
                   />
+                  <p className="text-xs text-gray-500 mt-1">
+                    Leading, trailing, and extra spaces are automatically blocked.
+                  </p>
                 </div>
 
                 <div>
@@ -237,7 +264,9 @@ function UpdateProductForm() {
                       placeholder="Scan barcode or leave blank"
                       className="flex-1 p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none font-mono"
                       value={formData.barcode}
-                      onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
+                      onChange={(e) =>
+                        setFormData({ ...formData, barcode: e.target.value.replace(/\s+/g, '') })
+                      }
                     />
                     <button
                       type="button"

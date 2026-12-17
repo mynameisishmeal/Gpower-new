@@ -3,7 +3,12 @@ import dbConnect from '@/lib/mongodb';
 import Product from '@/models/Product';
 import Stock from '@/models/Stock';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
-import { escapeRegex, parseFiniteNumber } from '@/lib/dateUtils';
+import {
+  buildWhitespaceTolerantExactRegex,
+  hasInvalidWhitespace,
+  normalizeName,
+  parseFiniteNumber,
+} from '@/lib/dateUtils';
 
 const BARCODE_RE = /^[a-zA-Z0-9._-]{3,64}$/;
 
@@ -15,13 +20,20 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json().catch(() => null);
-    const productname = typeof body?.productname === 'string' ? body.productname.trim() : '';
+    const rawProductname = typeof body?.productname === 'string' ? body.productname : '';
+    const productname = normalizeName(rawProductname);
     const barcode = typeof body?.barcode === 'string' ? body.barcode.trim() : '';
     const productprice = parseFiniteNumber(body?.productprice);
     const productweight = parseFiniteNumber(body?.productweight);
 
     if (!productname) {
       return NextResponse.json({ error: 'Product name is required' }, { status: 400 });
+    }
+    if (hasInvalidWhitespace(rawProductname)) {
+      return NextResponse.json(
+        { error: 'Product name cannot start/end with spaces or contain extra spaces' },
+        { status: 400 }
+      );
     }
     if (barcode && !BARCODE_RE.test(barcode)) {
       return NextResponse.json(
@@ -39,7 +51,7 @@ export async function POST(request: Request) {
     await dbConnect();
 
     const duplicate = await Product.findOne({
-      productname: { $regex: new RegExp(`^${escapeRegex(productname)}$`, 'i') },
+      productname: { $regex: buildWhitespaceTolerantExactRegex(productname) },
     }).lean();
     if (duplicate) {
       return NextResponse.json(
