@@ -134,11 +134,15 @@ export default function UpdateChecker() {
             <h3 className="text-lg font-bold text-white">Installing Mandatory Update</h3>
             <p className="text-sm text-slate-300 mt-1">
               {updateInfo.version
-                ? `Applying Gpower CRM v${updateInfo.version} and restarting automatically...`
-                : 'Applying update and restarting Gpower CRM automatically...'}
+                ? `Closing app to install Gpower CRM v${updateInfo.version} in the background...`
+                : 'Closing app to install the update in the background...'}
             </p>
           </div>
-          <p className="text-xs text-slate-400">Please wait — do not close this window.</p>
+          <div className="rounded-xl bg-slate-800/80 border border-slate-700/80 px-3.5 py-2.5 text-xs text-slate-300 leading-relaxed">
+            An on-screen <span className="font-semibold text-emerald-400">Gpower CRM - Updating</span>{' '}
+            progress window is tracking installation live (usually 1–5 minutes). Please wait — Gpower CRM
+            will reopen automatically when ready.
+          </div>
         </div>
       </div>
     );
@@ -220,7 +224,7 @@ export default function UpdateChecker() {
             </h4>
             <p className="text-xs text-slate-300 mt-0.5">
               {isMandatoryDownloaded
-                ? 'Please round up your current task. The app will automatically restart and install the update.'
+                ? 'Please round up your current task. An on-screen progress window will track the background install until Gpower CRM reopens.'
                 : updateInfo.message || `Version ${updateInfo.version || ''}`}
             </p>
           </div>

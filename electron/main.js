@@ -1,8 +1,12 @@
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
-const { initAutoUpdater, setupUpdaterIpc } = require('./updater');
+const {
+  initAutoUpdater,
+  setupUpdaterIpc,
+  getActiveBackgroundUpdateState,
+} = require('./updater');
 const {
   initTunnelManager,
   setupTunnelIpc,
@@ -198,7 +202,7 @@ function createMainWindow(loadUrl) {
       mainWindow.focus();
       initTunnelManager(mainWindow, activeServerPort);
       if (!isDev) {
-        initAutoUpdater(mainWindow);
+        initAutoUpdater(mainWindow, { onBeforeQuitAndInstall: cleanupServer });
       }
     }
   });
@@ -285,6 +289,29 @@ function setupWindowIpc() {
 }
 
 app.whenReady().then(async () => {
+  // Mid-update launch guard: if a background update is actively installing on Windows and the
+  // user manually clicks the Gpower shortcut mid-install, alert them clearly and exit cleanly
+  // so we never interfere with or corrupt the running NSIS upgrade.
+  if (!isDev && !process.argv.includes('--updated')) {
+    const activeUpdate = getActiveBackgroundUpdateState();
+    if (activeUpdate) {
+      const verText = activeUpdate.targetVersion ? ` v${activeUpdate.targetVersion}` : '';
+      console.log(
+        `[Electron] Active background update${verText} detected (phase=${activeUpdate.phase}, monitorPid=${activeUpdate.monitorPid}). Alerting user and exiting cleanly.`
+      );
+      dialog.showMessageBoxSync({
+        type: 'info',
+        title: 'Gpower CRM Update In Progress',
+        message: `Gpower CRM${verText} is currently installing in the background.`,
+        detail:
+          'Please wait for the on-screen "Gpower CRM - Updating" progress window (also visible in your Windows taskbar) to finish. Gpower CRM will reopen automatically as soon as installation completes.',
+        buttons: ['OK'],
+      });
+      app.exit(0);
+      return;
+    }
+  }
+
   setupWindowIpc();
   setupUpdaterIpc();
   setupTunnelIpc();

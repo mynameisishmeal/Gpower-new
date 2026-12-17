@@ -48,12 +48,18 @@ function formatArg(a) {
 
 // Mirror all console outputs to log file
 const origLog = console.log;
+const origInfo = console.info;
 const origErr = console.error;
 const origWarn = console.warn;
 
 console.log = (...args) => {
   origLog(...args);
   logToFile('[LOG] ' + args.map(formatArg).join(' '));
+};
+
+console.info = (...args) => {
+  origInfo(...args);
+  logToFile('[INFO] ' + args.map(formatArg).join(' '));
 };
 
 console.error = (...args) => {

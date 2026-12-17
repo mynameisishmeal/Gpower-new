@@ -8,140 +8,9 @@ const path = require('path');
 
 const FORCE_UPDATE_GRACE_MS = 5 * 60 * 1000; // 5 minutes to wrap up before mandatory restart
 const CHECK_INTERVAL_MS = 15 * 60 * 1000; // Check every 15 minutes for prompt detection
-
-// Detached Windows WinForms progress window shown while silent NSIS upgrade runs
-// (runs from os.tmpdir() so it never locks files in the app install directory).
-const WINDOWS_UPDATE_PROGRESS_PS1 = `
-param(
-    [string]$Version = "",
-    [int]$OldPid = 0,
-    [string]$ProcessName = "Gpower CRM",
-    [string]$ScriptPath = ""
-)
-
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-[System.Windows.Forms.Application]::EnableVisualStyles()
-
-$form = New-Object System.Windows.Forms.Form
-$form.Text = "Gpower CRM - Updating"
-$form.Size = New-Object System.Drawing.Size(440, 190)
-$form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
-$form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
-$form.MaximizeBox = $false
-$form.MinimizeBox = $false
-$form.ControlBox = $false
-$form.TopMost = $true
-$form.BackColor = [System.Drawing.Color]::FromArgb(15, 23, 42)
-$form.ForeColor = [System.Drawing.Color]::White
-
-$title = New-Object System.Windows.Forms.Label
-$title.Text = if ($Version) { "Installing Gpower CRM v$Version..." } else { "Installing Gpower CRM Update..." }
-$title.Font = New-Object System.Drawing.Font("Segoe UI", 13, [System.Drawing.FontStyle]::Bold)
-$title.ForeColor = [System.Drawing.Color]::White
-$title.AutoSize = $false
-$title.Size = New-Object System.Drawing.Size(392, 30)
-$title.Location = New-Object System.Drawing.Point(24, 24)
-$form.Controls.Add($title)
-
-$subtitle = New-Object System.Windows.Forms.Label
-$subtitle.Text = "Please wait - Gpower CRM is updating and will reopen automatically."
-$subtitle.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)
-$subtitle.ForeColor = [System.Drawing.Color]::FromArgb(148, 163, 184)
-$subtitle.AutoSize = $false
-$subtitle.Size = New-Object System.Drawing.Size(392, 36)
-$subtitle.Location = New-Object System.Drawing.Point(24, 58)
-$form.Controls.Add($subtitle)
-
-$progress = New-Object System.Windows.Forms.ProgressBar
-$progress.Style = [System.Windows.Forms.ProgressBarStyle]::Marquee
-$progress.MarqueeAnimationSpeed = 28
-$progress.Size = New-Object System.Drawing.Size(392, 18)
-$progress.Location = New-Object System.Drawing.Point(24, 104)
-$form.Controls.Add($progress)
-
-$status = New-Object System.Windows.Forms.Label
-$status.Text = "Applying update files..."
-$status.Font = New-Object System.Drawing.Font("Segoe UI", 8.5)
-$status.ForeColor = [System.Drawing.Color]::FromArgb(56, 189, 248)
-$status.AutoSize = $false
-$status.Size = New-Object System.Drawing.Size(392, 22)
-$status.Location = New-Object System.Drawing.Point(24, 132)
-$form.Controls.Add($status)
-
-$startedAt = Get-Date
-$timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 750
-$timer.Add_Tick({
-    $elapsed = [int]((Get-Date) - $startedAt).TotalSeconds
-    $status.Text = "Applying update files... ($($elapsed)s elapsed)"
-
-    if ($elapsed -ge 4) {
-        $restarted = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
-            Where-Object { $_.Id -ne $OldPid -and $_.MainWindowHandle -ne 0 } |
-            Select-Object -First 1
-        if ($restarted) {
-            $timer.Stop()
-            $form.Close()
-            return
-        }
-    }
-
-    if ($elapsed -ge 150) {
-        $timer.Stop()
-        $form.Close()
-    }
-})
-$timer.Start()
-
-[void]$form.ShowDialog()
-$timer.Dispose()
-
-if ($ScriptPath -and (Test-Path -LiteralPath $ScriptPath)) {
-    Remove-Item -LiteralPath $ScriptPath -Force -ErrorAction SilentlyContinue
-}
-`;
-
-function spawnWindowsUpdateProgressDialog(version) {
-  if (process.platform !== 'win32') return;
-  try {
-    const safeVersion =
-      typeof version === 'string' && /^[0-9A-Za-z._-]{1,32}$/.test(version) ? version : '';
-    const exeName = path.basename(process.execPath, '.exe') || 'Gpower CRM';
-    const tempScript = path.join(os.tmpdir(), `gpower_updating_${crypto.randomUUID()}.ps1`);
-    fs.writeFileSync(tempScript, WINDOWS_UPDATE_PROGRESS_PS1, 'utf8');
-
-    const child = spawn(
-      'powershell.exe',
-      [
-        '-WindowStyle',
-        'Hidden',
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        tempScript,
-        '-Version',
-        safeVersion,
-        '-OldPid',
-        String(process.pid),
-        '-ProcessName',
-        exeName,
-        '-ScriptPath',
-        tempScript,
-      ],
-      {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      }
-    );
-    child.unref();
-  } catch (err) {
-    console.warn('[AutoUpdater] Could not open Windows progress dialog:', err?.message || err);
-  }
-}
+const STALE_TEMP_AGE_MS = 30 * 60 * 1000; // Clean up leftover temp monitor files older than 30 min
+const ACTIVE_LOCK_MAX_AGE_MS = 15 * 60 * 1000; // Max lifetime of an active install lock file
+const UPDATE_LOCK_PATH = path.join(os.tmpdir(), 'gpower-update-in-progress.json');
 
 let mainWindowRef = null;
 let updaterInitialized = false;
@@ -150,8 +19,193 @@ let checkIntervalId = null;
 let forceInstallTimer = null;
 let forceInstallAt = null;
 let downloadedVersion = null;
+let downloadedFilePath = '';
 let isInstalling = false;
+let monitorSpawned = false;
 let latestStatus = null;
+let beforeQuitAndInstallHook = null;
+
+function resolveDesktopLogPath() {
+  try {
+    if (app && typeof app.getPath === 'function') {
+      const userDataDir = app.getPath('userData');
+      if (userDataDir) {
+        return path.join(userDataDir, 'gpower-desktop.log');
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return path.join(os.tmpdir(), 'gpower-desktop.log');
+}
+
+function cleanupStaleMonitorFiles() {
+  try {
+    const tmpDir = os.tmpdir();
+    const entries = fs.readdirSync(tmpDir);
+    const now = Date.now();
+    for (const entry of entries) {
+      if (
+        /^gpower_updating_[0-9a-f-]+\.(ps1|vbs)$/i.test(entry) ||
+        /^gpower_update_cfg_[0-9a-f-]+\.json$/i.test(entry)
+      ) {
+        const fullPath = path.join(tmpDir, entry);
+        try {
+          const stat = fs.statSync(fullPath);
+          if (now - stat.mtimeMs > STALE_TEMP_AGE_MS) {
+            fs.unlinkSync(fullPath);
+          }
+        } catch {
+          // ignore individual cleanup errors
+        }
+      }
+    }
+  } catch {
+    // ignore temp scan errors
+  }
+}
+
+function isProcessAlive(pid) {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means the process exists even if signaling is denied
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
+/**
+ * Checks if a Gpower CRM background update monitor is actively tracking an NSIS upgrade.
+ * Automatically clears stale lock files if the monitor process is no longer alive.
+ */
+function getActiveBackgroundUpdateState() {
+  if (process.platform !== 'win32') return null;
+  try {
+    if (!fs.existsSync(UPDATE_LOCK_PATH)) return null;
+    const raw = fs.readFileSync(UPDATE_LOCK_PATH, 'utf8');
+    const data = JSON.parse(raw);
+    const activePhases = new Set(['closing', 'uninstalling', 'installing']);
+    const startedMs = data?.startedAt ? Date.parse(data.startedAt) : 0;
+    const isRecent = Number.isFinite(startedMs) && Date.now() - startedMs < ACTIVE_LOCK_MAX_AGE_MS;
+    const alive = isProcessAlive(data?.monitorPid);
+
+    if (activePhases.has(data?.phase) && isRecent && alive) {
+      return data;
+    }
+
+    // Stale or finished lock — remove cleanly so startup is never blocked
+    try {
+      fs.unlinkSync(UPDATE_LOCK_PATH);
+    } catch {
+      // ignore
+    }
+    return null;
+  } catch {
+    try {
+      if (fs.existsSync(UPDATE_LOCK_PATH)) fs.unlinkSync(UPDATE_LOCK_PATH);
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+}
+
+/**
+ * Launches a detached Windows GUI progress monitor via wscript.exe -> powershell.exe -STA.
+ *
+ * Why wscript.exe instead of spawning powershell.exe directly with { detached: true }?
+ * On Windows, Node's `detached: true` sets `DETACHED_PROCESS`, causing Windows PowerShell 5.1
+ * (a console-subsystem binary) to exit immediately with code 0 without executing `-File`.
+ * Spawning `wscript.exe` (a GUI-subsystem host) launches PowerShell cleanly with `SW_HIDE`,
+ * detaches it from Electron's process tree so it survives `app.quit()`, shows ZERO black console
+ * flash, and renders a topmost live WinForms status window from `os.tmpdir()` (so install-dir
+ * files are never locked during NSIS uninstall/reinstall).
+ */
+function spawnWindowsUpdateProgressDialog({
+  targetVersion = '',
+  currentVersion = '',
+  pendingInstallerPath = '',
+  autoRelaunch = true,
+  testMode = false,
+  testDurationSeconds = 0,
+} = {}) {
+  if (process.platform !== 'win32') return { spawned: false };
+
+  try {
+    const srcPs1 = path.join(__dirname, 'update-monitor.ps1');
+    const srcVbs = path.join(__dirname, 'launch-monitor.vbs');
+    if (!fs.existsSync(srcPs1) || !fs.existsSync(srcVbs)) {
+      console.warn('[AutoUpdater] Monitor scripts missing in electron directory; skipping overlay.');
+      return { spawned: false };
+    }
+
+    const runId = crypto.randomUUID();
+    const tmpDir = os.tmpdir();
+    const tempPs1 = path.join(tmpDir, `gpower_updating_${runId}.ps1`);
+    const tempVbs = path.join(tmpDir, `gpower_updating_${runId}.vbs`);
+    const tempCfg = path.join(tmpDir, `gpower_update_cfg_${runId}.json`);
+
+    fs.copyFileSync(srcPs1, tempPs1);
+    fs.copyFileSync(srcVbs, tempVbs);
+
+    const safeTargetVersion =
+      typeof targetVersion === 'string' && /^[0-9A-Za-z._-]{1,32}$/.test(targetVersion)
+        ? targetVersion
+        : '';
+    const safeCurrentVersion =
+      typeof currentVersion === 'string' && /^[0-9A-Za-z._-]{1,32}$/.test(currentVersion)
+        ? currentVersion
+        : '';
+
+    const exeName = path.basename(process.execPath, '.exe') || 'Gpower CRM';
+    const installDir = path.dirname(process.execPath);
+
+    const configPayload = {
+      targetVersion: safeTargetVersion,
+      currentVersion: safeCurrentVersion,
+      oldPid: process.pid,
+      processName: exeName,
+      installDir,
+      appExePath: process.execPath,
+      pendingInstallerPath: typeof pendingInstallerPath === 'string' ? pendingInstallerPath : '',
+      autoRelaunch: Boolean(autoRelaunch),
+      scriptPath: tempPs1,
+      vbsPath: tempVbs,
+      lockPath: UPDATE_LOCK_PATH,
+      logPath: resolveDesktopLogPath(),
+      testMode: Boolean(testMode),
+      testDurationSeconds: Number.isFinite(testDurationSeconds) ? testDurationSeconds : 0,
+    };
+
+    fs.writeFileSync(tempCfg, JSON.stringify(configPayload, null, 2), 'utf8');
+
+    const child = spawn('wscript.exe', ['//B', '//Nologo', tempVbs, tempPs1, tempCfg], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+
+    console.log(
+      `[AutoUpdater] Launched Windows on-screen update monitor (wscript PID=${child.pid}, target=${safeTargetVersion || 'unknown'}, autoRelaunch=${Boolean(autoRelaunch)})`
+    );
+
+    return {
+      spawned: true,
+      pid: child.pid,
+      tempPs1,
+      tempVbs,
+      tempCfg,
+    };
+  } catch (err) {
+    console.warn('[AutoUpdater] Could not open Windows progress dialog:', err?.message || err);
+    return { spawned: false, error: err?.message || String(err) };
+  }
+}
 
 function sanitizeStatusPayload(status, payload = {}) {
   const clean = {
@@ -195,6 +249,32 @@ function sendStatusToWindow(status, payload = {}) {
   }
 }
 
+function resolvePendingInstallerPath(targetVersion) {
+  if (downloadedFilePath && fs.existsSync(downloadedFilePath)) {
+    return downloadedFilePath;
+  }
+  try {
+    const helperFile = autoUpdater?.downloadedUpdateHelper?.file;
+    if (typeof helperFile === 'string' && helperFile && fs.existsSync(helperFile)) {
+      return helperFile;
+    }
+  } catch {
+    // ignore
+  }
+  if (process.platform === 'win32' && targetVersion && process.env.LOCALAPPDATA) {
+    const fallback = path.join(
+      process.env.LOCALAPPDATA,
+      'gpower-nextjs-updater',
+      'pending',
+      `Gpower-CRM-Setup-${targetVersion}.exe`
+    );
+    if (fs.existsSync(fallback)) {
+      return fallback;
+    }
+  }
+  return '';
+}
+
 function executeInstallUpdate(reason = 'manual') {
   if (isInstalling) {
     return;
@@ -211,7 +291,10 @@ function executeInstallUpdate(reason = 'manual') {
   }
 
   console.log(`[AutoUpdater] Quitting and installing update (reason: ${reason})...`);
-  const targetVersion = downloadedVersion || latestStatus?.version;
+  const targetVersion = downloadedVersion || latestStatus?.version || '';
+  const currentVersion = typeof app.getVersion === 'function' ? app.getVersion() : '';
+  const installerPath = resolvePendingInstallerPath(targetVersion);
+
   sendStatusToWindow('installing', {
     version: targetVersion,
     forceUpdate: true,
@@ -219,15 +302,35 @@ function executeInstallUpdate(reason = 'manual') {
     message: 'Applying mandatory update and restarting Gpower CRM...',
   });
 
-  // Launch detached Windows progress window so users clearly see the update installing
-  // instead of staring at a closed desktop while NSIS runs unattended.
-  spawnWindowsUpdateProgressDialog(targetVersion);
+  // Launch detached Windows live progress monitor BEFORE quitting so users clearly see
+  // real-time background install progress instead of staring at a closed desktop.
+  if (!monitorSpawned) {
+    monitorSpawned = true;
+    spawnWindowsUpdateProgressDialog({
+      targetVersion,
+      currentVersion,
+      pendingInstallerPath: installerPath,
+      autoRelaunch: true,
+    });
+  }
 
-  // Brief delay so both overlays appear cleanly before quitting
+  // First let the monitor & in-app overlay appear, then cleanly tear down tunnel + Next.js server
+  // BEFORE spawning the silent NSIS installer so zero file locks remain in the install directory.
   setTimeout(() => {
-    // isSilent = true (unattended NSIS upgrade), isForceRunAfter = true (relaunch automatically)
-    autoUpdater.quitAndInstall(true, true);
-  }, 900);
+    if (typeof beforeQuitAndInstallHook === 'function') {
+      try {
+        console.log('[AutoUpdater] Preparing clean server shutdown before NSIS launch...');
+        beforeQuitAndInstallHook();
+      } catch (err) {
+        console.warn('[AutoUpdater] Pre-update shutdown hook failed:', err?.message || err);
+      }
+    }
+
+    setTimeout(() => {
+      // isSilent = true (unattended NSIS upgrade), isForceRunAfter = true (relaunch automatically)
+      autoUpdater.quitAndInstall(true, true);
+    }, 350);
+  }, 750);
 }
 
 function scheduleForcedInstall(version) {
@@ -253,8 +356,11 @@ function scheduleForcedInstall(version) {
   return forceInstallAt;
 }
 
-function initAutoUpdater(mainWindow) {
+function initAutoUpdater(mainWindow, options = {}) {
   mainWindowRef = mainWindow;
+  if (typeof options.onBeforeQuitAndInstall === 'function') {
+    beforeQuitAndInstallHook = options.onBeforeQuitAndInstall;
+  }
 
   // Guard against registering duplicate listeners & intervals if mainWindow is recreated
   if (updaterInitialized) {
@@ -269,8 +375,38 @@ function initAutoUpdater(mainWindow) {
   }
   updaterInitialized = true;
 
+  cleanupStaleMonitorFiles();
+
+  // Route electron-updater internal logs into gpower-desktop.log for full diagnostics
+  autoUpdater.logger = {
+    info: (...args) => console.log('[electron-updater]', ...args),
+    warn: (...args) => console.warn('[electron-updater]', ...args),
+    error: (...args) => console.error('[electron-updater]', ...args),
+    debug: () => {},
+  };
+
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+
+  // If the user closes the app manually (X button) after an update already downloaded,
+  // electron-updater will silently run `autoInstallOnAppQuit`. Spawn our live on-screen
+  // monitor so the user STILL sees clear installation progress instead of an invisible install.
+  app.on('before-quit', () => {
+    if (downloadedVersion && !isInstalling && !monitorSpawned && autoUpdater.autoInstallOnAppQuit) {
+      monitorSpawned = true;
+      const currentVersion = typeof app.getVersion === 'function' ? app.getVersion() : '';
+      const installerPath = resolvePendingInstallerPath(downloadedVersion);
+      console.log(
+        `[AutoUpdater] App closing with downloaded v${downloadedVersion}; launching background install monitor.`
+      );
+      spawnWindowsUpdateProgressDialog({
+        targetVersion: downloadedVersion,
+        currentVersion,
+        pendingInstallerPath: installerPath,
+        autoRelaunch: false,
+      });
+    }
+  });
 
   autoUpdater.on('checking-for-update', () => {
     if (downloadedVersion && forceInstallAt) return;
@@ -332,6 +468,9 @@ function initAutoUpdater(mainWindow) {
   });
 
   autoUpdater.on('update-downloaded', (info) => {
+    if (typeof info?.downloadedFile === 'string' && info.downloadedFile) {
+      downloadedFilePath = info.downloadedFile;
+    }
     const deadline = scheduleForcedInstall(info.version);
     const graceMinutes = Math.round(FORCE_UPDATE_GRACE_MS / 60000);
     sendStatusToWindow('downloaded', {
@@ -442,4 +581,6 @@ module.exports = {
   initAutoUpdater,
   setupUpdaterIpc,
   checkForUpdatesSilently,
+  getActiveBackgroundUpdateState,
+  spawnWindowsUpdateProgressDialog,
 };

@@ -204,7 +204,8 @@ export default function UpdateNavTab() {
                       <div>
                         <h4 className="font-semibold text-sm">Mandatory Update Ready!</h4>
                         <p className="text-xs text-emerald-700 mt-0.5">
-                          Version {updateInfo?.version || 'new update'} has finished downloading.
+                          Version {updateInfo?.version || 'new update'} is ready. An on-screen progress
+                          window will track background installation until the app reopens.
                         </p>
                       </div>
                     </div>
