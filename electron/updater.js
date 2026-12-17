@@ -1,8 +1,147 @@
 const { autoUpdater } = require('electron-updater');
 const { app, ipcMain } = require('electron');
+const { spawn } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const FORCE_UPDATE_GRACE_MS = 5 * 60 * 1000; // 5 minutes to wrap up before mandatory restart
 const CHECK_INTERVAL_MS = 15 * 60 * 1000; // Check every 15 minutes for prompt detection
+
+// Detached Windows WinForms progress window shown while silent NSIS upgrade runs
+// (runs from os.tmpdir() so it never locks files in the app install directory).
+const WINDOWS_UPDATE_PROGRESS_PS1 = `
+param(
+    [string]$Version = "",
+    [int]$OldPid = 0,
+    [string]$ProcessName = "Gpower CRM",
+    [string]$ScriptPath = ""
+)
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = "Gpower CRM - Updating"
+$form.Size = New-Object System.Drawing.Size(440, 190)
+$form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+$form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+$form.MaximizeBox = $false
+$form.MinimizeBox = $false
+$form.ControlBox = $false
+$form.TopMost = $true
+$form.BackColor = [System.Drawing.Color]::FromArgb(15, 23, 42)
+$form.ForeColor = [System.Drawing.Color]::White
+
+$title = New-Object System.Windows.Forms.Label
+$title.Text = if ($Version) { "Installing Gpower CRM v$Version..." } else { "Installing Gpower CRM Update..." }
+$title.Font = New-Object System.Drawing.Font("Segoe UI", 13, [System.Drawing.FontStyle]::Bold)
+$title.ForeColor = [System.Drawing.Color]::White
+$title.AutoSize = $false
+$title.Size = New-Object System.Drawing.Size(392, 30)
+$title.Location = New-Object System.Drawing.Point(24, 24)
+$form.Controls.Add($title)
+
+$subtitle = New-Object System.Windows.Forms.Label
+$subtitle.Text = "Please wait - Gpower CRM is updating and will reopen automatically."
+$subtitle.Font = New-Object System.Drawing.Font("Segoe UI", 9.5)
+$subtitle.ForeColor = [System.Drawing.Color]::FromArgb(148, 163, 184)
+$subtitle.AutoSize = $false
+$subtitle.Size = New-Object System.Drawing.Size(392, 36)
+$subtitle.Location = New-Object System.Drawing.Point(24, 58)
+$form.Controls.Add($subtitle)
+
+$progress = New-Object System.Windows.Forms.ProgressBar
+$progress.Style = [System.Windows.Forms.ProgressBarStyle]::Marquee
+$progress.MarqueeAnimationSpeed = 28
+$progress.Size = New-Object System.Drawing.Size(392, 18)
+$progress.Location = New-Object System.Drawing.Point(24, 104)
+$form.Controls.Add($progress)
+
+$status = New-Object System.Windows.Forms.Label
+$status.Text = "Applying update files..."
+$status.Font = New-Object System.Drawing.Font("Segoe UI", 8.5)
+$status.ForeColor = [System.Drawing.Color]::FromArgb(56, 189, 248)
+$status.AutoSize = $false
+$status.Size = New-Object System.Drawing.Size(392, 22)
+$status.Location = New-Object System.Drawing.Point(24, 132)
+$form.Controls.Add($status)
+
+$startedAt = Get-Date
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 750
+$timer.Add_Tick({
+    $elapsed = [int]((Get-Date) - $startedAt).TotalSeconds
+    $status.Text = "Applying update files... ($($elapsed)s elapsed)"
+
+    if ($elapsed -ge 4) {
+        $restarted = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
+            Where-Object { $_.Id -ne $OldPid -and $_.MainWindowHandle -ne 0 } |
+            Select-Object -First 1
+        if ($restarted) {
+            $timer.Stop()
+            $form.Close()
+            return
+        }
+    }
+
+    if ($elapsed -ge 150) {
+        $timer.Stop()
+        $form.Close()
+    }
+})
+$timer.Start()
+
+[void]$form.ShowDialog()
+$timer.Dispose()
+
+if ($ScriptPath -and (Test-Path -LiteralPath $ScriptPath)) {
+    Remove-Item -LiteralPath $ScriptPath -Force -ErrorAction SilentlyContinue
+}
+`;
+
+function spawnWindowsUpdateProgressDialog(version) {
+  if (process.platform !== 'win32') return;
+  try {
+    const safeVersion =
+      typeof version === 'string' && /^[0-9A-Za-z._-]{1,32}$/.test(version) ? version : '';
+    const exeName = path.basename(process.execPath, '.exe') || 'Gpower CRM';
+    const tempScript = path.join(os.tmpdir(), `gpower_updating_${crypto.randomUUID()}.ps1`);
+    fs.writeFileSync(tempScript, WINDOWS_UPDATE_PROGRESS_PS1, 'utf8');
+
+    const child = spawn(
+      'powershell.exe',
+      [
+        '-WindowStyle',
+        'Hidden',
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        tempScript,
+        '-Version',
+        safeVersion,
+        '-OldPid',
+        String(process.pid),
+        '-ProcessName',
+        exeName,
+        '-ScriptPath',
+        tempScript,
+      ],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }
+    );
+    child.unref();
+  } catch (err) {
+    console.warn('[AutoUpdater] Could not open Windows progress dialog:', err?.message || err);
+  }
+}
 
 let mainWindowRef = null;
 let updaterInitialized = false;
@@ -72,18 +211,23 @@ function executeInstallUpdate(reason = 'manual') {
   }
 
   console.log(`[AutoUpdater] Quitting and installing update (reason: ${reason})...`);
+  const targetVersion = downloadedVersion || latestStatus?.version;
   sendStatusToWindow('installing', {
-    version: downloadedVersion || latestStatus?.version,
+    version: targetVersion,
     forceUpdate: true,
     forceInstallAt: Date.now(),
     message: 'Applying mandatory update and restarting Gpower CRM...',
   });
 
-  // Brief delay so the UI displays the installing overlay before quitting
+  // Launch detached Windows progress window so users clearly see the update installing
+  // instead of staring at a closed desktop while NSIS runs unattended.
+  spawnWindowsUpdateProgressDialog(targetVersion);
+
+  // Brief delay so both overlays appear cleanly before quitting
   setTimeout(() => {
     // isSilent = true (unattended NSIS upgrade), isForceRunAfter = true (relaunch automatically)
     autoUpdater.quitAndInstall(true, true);
-  }, 800);
+  }, 900);
 }
 
 function scheduleForcedInstall(version) {

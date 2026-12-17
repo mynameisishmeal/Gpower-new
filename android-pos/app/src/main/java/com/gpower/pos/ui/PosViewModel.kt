@@ -134,8 +134,15 @@ class PosController(
         if (_session.value != null) {
             scope.launch {
                 api.selectBestServer()
+                _servers.value = db.getServerEndpoints()
                 refreshAllData()
                 syncManager.syncPendingSales()
+            }
+        } else {
+            // Silently discover local shop PC or reach configured server in background before login
+            scope.launch {
+                api.selectBestServer()
+                _servers.value = db.getServerEndpoints()
             }
         }
     }
@@ -212,12 +219,14 @@ class PosController(
 
     // ---- Auth ----
 
-    fun login(serverUrl: String, email: String, password: String, onDone: (Boolean, String) -> Unit) {
+    fun login(email: String, password: String, onDone: (Boolean, String) -> Unit) {
         scope.launch {
             _busy.value = true
             try {
-                if (serverUrl.isNotBlank()) {
-                    addOrUpdateQuickServer(serverUrl)
+                // Ensure we have discovered a reachable LAN/cloud server silently if none active yet
+                if (!activeServer.value.isOnline) {
+                    api.selectBestServer()
+                    _servers.value = db.getServerEndpoints()
                 }
                 when (val res = api.login(email, password)) {
                     is ApiResult.Success -> {
@@ -226,7 +235,10 @@ class PosController(
                         onDone(true, "Welcome, ${res.data.displayName}")
                     }
                     is ApiResult.HttpError -> onDone(false, res.message)
-                    is ApiResult.NetworkError -> onDone(false, res.message)
+                    is ApiResult.NetworkError -> onDone(
+                        false,
+                        "Unable to reach Gpower server. Make sure the shop PC or Wi-Fi is on, or contact a Super Admin."
+                    )
                 }
             } finally {
                 _busy.value = false

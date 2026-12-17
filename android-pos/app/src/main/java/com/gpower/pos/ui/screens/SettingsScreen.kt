@@ -83,122 +83,124 @@ fun SettingsScreen(controller: PosController) {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // ---- Multi-Server Automatic Failover Registry ----
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = Color.White),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+        // ---- Multi-Server Automatic Failover Registry (SUPER ADMIN ONLY) ----
+        if (session?.isSuperAdmin == true) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Dns, contentDescription = null, tint = GpowerBlue)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Multi-Server Failover", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    }
-                    OutlinedButton(onClick = { controller.testAllServers() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Ping All", fontSize = 12.sp)
-                    }
-                }
-
-                Text(
-                    text = "Active: ${activeServer.endpoint?.name ?: "None"} (${if (activeServer.isOnline) "${activeServer.latencyMs}ms" else "Offline"})",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (activeServer.isOnline) GpowerEmerald else GpowerAmber,
-                )
-
-                servers.forEachIndexed { idx, ep ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "#${idx + 1} ${ep.name} [${ep.type}]",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                            )
-                            Text(
-                                text = ep.url,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
-                                color = Color(0xFF64748B),
-                            )
-                            if (ep.isOnline != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Dns, contentDescription = null, tint = GpowerBlue)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Server Management (Super Admin)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        }
+                        OutlinedButton(onClick = { controller.testAllServers() }) {
+                            Icon(Icons.Default.Refresh, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Ping All", fontSize = 12.sp)
+                        }
+                    }
+
+                    Text(
+                        text = "Active: ${activeServer.endpoint?.name ?: "Auto-Discovering"} (${if (activeServer.isOnline) "${activeServer.latencyMs}ms" else "Offline"})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (activeServer.isOnline) GpowerEmerald else GpowerAmber,
+                    )
+
+                    servers.forEachIndexed { idx, ep ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (ep.isOnline) "Online (${ep.lastLatencyMs ?: 0}ms)" else "Offline",
-                                    fontSize = 11.sp,
-                                    color = if (ep.isOnline) GpowerEmerald else GpowerRed,
-                                    fontWeight = FontWeight.Bold,
+                                    text = "#${idx + 1} ${ep.name} [${ep.type}]",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
                                 )
+                                Text(
+                                    text = ep.url,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF64748B),
+                                )
+                                if (ep.isOnline != null) {
+                                    Text(
+                                        text = if (ep.isOnline) "Online (${ep.lastLatencyMs ?: 0}ms)" else "Offline",
+                                        fontSize = 11.sp,
+                                        color = if (ep.isOnline) GpowerEmerald else GpowerRed,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            IconButton(onClick = {
+                                controller.saveServers(servers.filterNot { it.id == ep.id })
+                            }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Remove", tint = GpowerRed)
                             }
                         }
-                        IconButton(onClick = {
-                            controller.saveServers(servers.filterNot { it.id == ep.id })
-                        }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Remove", tint = GpowerRed)
-                        }
+                        HorizontalDivider()
                     }
-                    HorizontalDivider()
-                }
 
-                Text("Add Failover Server", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("local-pc" to "PC LAN", "vps" to "VPS", "vercel" to "Vercel").forEach { (k, label) ->
-                        FilterChip(
-                            selected = newServerType == k,
-                            onClick = { newServerType = k },
-                            label = { Text(label, fontSize = 11.sp) },
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = newServerName,
-                    onValueChange = { newServerName = it },
-                    label = { Text("Label (e.g. Shop PC LAN or Vercel Cloud)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = newServerUrl,
-                    onValueChange = { newServerUrl = it },
-                    label = { Text("URL (e.g. http://192.168.18.X:3000 or https://...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Button(
-                    onClick = {
-                        if (newServerUrl.isNotBlank()) {
-                            val nextList = servers + ServerEndpoint(
-                                id = "srv-${UUID.randomUUID().toString().take(6)}",
-                                name = newServerName.ifBlank { newServerType.uppercase() },
-                                url = newServerUrl.trim().trimEnd('/'),
-                                type = newServerType,
-                                priority = servers.size + 1,
-                                enabled = true,
+                    Text("Add Failover Server", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("local-pc" to "PC LAN", "vps" to "VPS", "vercel" to "Vercel").forEach { (k, label) ->
+                            FilterChip(
+                                selected = newServerType == k,
+                                onClick = { newServerType = k },
+                                label = { Text(label, fontSize = 11.sp) },
                             )
-                            controller.saveServers(nextList)
-                            newServerName = ""
-                            newServerUrl = ""
-                            controller.showToast("Failover server added")
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add Server to Failover Chain")
+                    }
+                    OutlinedTextField(
+                        value = newServerName,
+                        onValueChange = { newServerName = it },
+                        label = { Text("Label (e.g. Shop PC LAN or Vercel Cloud)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = newServerUrl,
+                        onValueChange = { newServerUrl = it },
+                        label = { Text("URL (e.g. http://192.168.18.X:3000 or https://...)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(
+                        onClick = {
+                            if (newServerUrl.isNotBlank()) {
+                                val nextList = servers + ServerEndpoint(
+                                    id = "srv-${UUID.randomUUID().toString().take(6)}",
+                                    name = newServerName.ifBlank { newServerType.uppercase() },
+                                    url = newServerUrl.trim().trimEnd('/'),
+                                    type = newServerType,
+                                    priority = servers.size + 1,
+                                    enabled = true,
+                                )
+                                controller.saveServers(nextList)
+                                newServerName = ""
+                                newServerUrl = ""
+                                controller.showToast("Failover server added")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Add Server to Failover Chain")
+                    }
                 }
             }
         }

@@ -1,7 +1,10 @@
 package com.gpower.pos.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,25 +12,32 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,37 +47,41 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.BuildConfig
 import com.gpower.pos.ui.PosController
+import com.gpower.pos.ui.theme.GpowerAmber
 import com.gpower.pos.ui.theme.GpowerBlue
 import com.gpower.pos.ui.theme.GpowerEmerald
 import com.gpower.pos.ui.theme.GpowerNavy
 import com.gpower.pos.ui.theme.GpowerRed
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LoginScreen(controller: PosController) {
+    val activeServer by controller.activeServer.collectAsState()
     val servers by controller.servers.collectAsState()
     val busy by controller.busy.collectAsState()
     val scope = rememberCoroutineScope()
 
-    var serverUrl by remember {
-        mutableStateOf(
-            servers.firstOrNull()?.url
-                ?: controller.sessionStore.activeServerUrl.ifBlank { "http://192.168.18.1:3000" }
-        )
-    }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
-    var probeStatus by remember { mutableStateOf<String?>(null) }
-    var probeOk by remember { mutableStateOf<Boolean?>(null) }
+
+    // Hidden Super Admin setup dialog (only opened by long-pressing the footer version number)
+    var showAdminSetup by remember { mutableStateOf(false) }
+    var adminServerUrl by remember(servers) {
+        mutableStateOf(servers.firstOrNull()?.url ?: "")
+    }
 
     Column(
         modifier = Modifier
@@ -78,87 +92,56 @@ fun LoginScreen(controller: PosController) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
+        Box(
+            modifier = Modifier
+                .size(68.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(GpowerBlue),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Storefront,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(36.dp),
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
         Text(
-            text = "GPOWER SMART POS",
+            text = "GPOWER POS",
             color = Color.White,
             fontSize = 26.sp,
             fontWeight = FontWeight.ExtraBold,
+            letterSpacing = 1.sp,
         )
         Text(
-            text = "Z108 Native Terminal • v${BuildConfig.VERSION_NAME}",
+            text = "Sign in to start selling",
             color = Color(0xFF94A3B8),
-            fontSize = 13.sp,
+            fontSize = 14.sp,
         )
-        Spacer(Modifier.height(24.dp))
+
+        Spacer(Modifier.height(26.dp))
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(containerColor = Color.White),
+            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Text(
-                    text = "Server Connection (LAN PC or Cloud)",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    color = GpowerNavy,
-                )
-
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("Server URL (e.g. http://192.168.18.X:3000 or https://...)") },
-                    leadingIcon = { Icon(Icons.Default.Dns, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                probeStatus = "Testing..."
-                                probeOk = null
-                                val (ok, ms) = controller.api.probeServer(serverUrl)
-                                probeOk = ok
-                                probeStatus = if (ok) "Online (${ms}ms)" else "Unreachable (${ms}ms)"
-                            }
-                        },
-                        enabled = !busy && serverUrl.isNotBlank(),
-                    ) {
-                        Icon(Icons.Default.CloudDone, contentDescription = null)
-                        Spacer(Modifier.padding(4.dp))
-                        Text("Ping Server")
-                    }
-
-                    if (probeStatus != null) {
-                        Text(
-                            text = probeStatus!!,
-                            color = when (probeOk) {
-                                true -> GpowerEmerald
-                                false -> GpowerRed
-                                null -> Color.Gray
-                            },
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
-                        )
-                    }
-                }
-
                 OutlinedTextField(
                     value = email,
                     onValueChange = { email = it },
-                    label = { Text("Cashier / Admin Email") },
+                    label = { Text("Email Address") },
                     leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
 
@@ -167,8 +150,17 @@ fun LoginScreen(controller: PosController) {
                     onValueChange = { password = it },
                     label = { Text("Password") },
                     leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                            )
+                        }
+                    },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
 
@@ -184,11 +176,11 @@ fun LoginScreen(controller: PosController) {
                 Button(
                     onClick = {
                         errorMsg = null
-                        if (serverUrl.isBlank() || email.isBlank() || password.isBlank()) {
-                            errorMsg = "Enter server URL, email, and password"
+                        if (email.isBlank() || password.isBlank()) {
+                            errorMsg = "Please enter your email and password"
                             return@Button
                         }
-                        controller.login(serverUrl, email, password) { ok, msg ->
+                        controller.login(email, password) { ok, msg ->
                             if (!ok) errorMsg = msg else controller.showToast(msg)
                         }
                     },
@@ -200,18 +192,98 @@ fun LoginScreen(controller: PosController) {
                     colors = ButtonDefaults.buttonColors(containerColor = GpowerBlue),
                 ) {
                     if (busy) {
-                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp)
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(22.dp),
+                        )
                     } else {
-                        Text("Sign In to POS", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("Sign In", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                 }
+            }
+        }
 
+        Spacer(Modifier.height(22.dp))
+
+        // Quiet connection indicator — no URLs, IPs, or technical server controls exposed to staff
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Color(0xFF1E293B),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (activeServer.isOnline) GpowerEmerald else GpowerAmber)
+                )
+                Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Tip: Sign in once via your Electron PC LAN URL or Vercel URL — your full failover server list syncs automatically from Settings → Servers.",
+                    text = if (activeServer.isOnline) "Terminal Ready" else "Connecting to Store...",
+                    color = Color(0xFFCBD5E1),
                     fontSize = 12.sp,
-                    color = Color(0xFF64748B),
+                    fontWeight = FontWeight.Medium,
                 )
             }
         }
+
+        Spacer(Modifier.height(14.dp))
+
+        Text(
+            text = "v${BuildConfig.VERSION_NAME}",
+            color = Color(0xFF475569),
+            fontSize = 11.sp,
+            modifier = Modifier
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = { showAdminSetup = true },
+                )
+                .padding(8.dp),
+        )
+    }
+
+    if (showAdminSetup) {
+        AlertDialog(
+            onDismissRequest = { showAdminSetup = false },
+            title = { Text("Super Admin Server Override", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Normally the terminal auto-detects your shop PC on Wi-Fi. Only use this if bootstrapping a remote/cloud terminal.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF64748B),
+                    )
+                    OutlinedTextField(
+                        value = adminServerUrl,
+                        onValueChange = { adminServerUrl = it },
+                        label = { Text("Server URL (optional)") },
+                        placeholder = { Text("https://your-store.vercel.app") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (adminServerUrl.isNotBlank()) {
+                            controller.addOrUpdateQuickServer(adminServerUrl)
+                        }
+                        scope.launch { controller.api.selectBestServer() }
+                        showAdminSetup = false
+                        controller.showToast("Server configuration updated")
+                    }
+                ) {
+                    Text("Save & Reconnect")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAdminSetup = false }) { Text("Cancel") }
+            },
+        )
     }
 }

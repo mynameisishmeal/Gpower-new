@@ -197,15 +197,19 @@ private fun GpowerPosApp(
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        // Active Failover Server Badge
+                        // Clean status badge: Super Admins see server label + latency; regular staff see Online / Offline
                         Surface(
                             shape = RoundedCornerShape(999.dp),
                             color = if (activeServer.isOnline) Color(0xFF064E3B) else Color(0xFF78350F),
                         ) {
                             val label = if (activeServer.isOnline) {
-                                "${activeServer.endpoint?.name ?: "Online"} (${activeServer.latencyMs}ms)"
+                                if (session?.isSuperAdmin == true) {
+                                    "${activeServer.endpoint?.name ?: "Online"} (${activeServer.latencyMs}ms)"
+                                } else {
+                                    "Online"
+                                }
                             } else {
-                                "OFFLINE MODE"
+                                "Offline"
                             }
                             Text(
                                 text = label,

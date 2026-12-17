@@ -12,6 +12,9 @@ import com.gpower.pos.data.model.ServerEndpoint
 import com.gpower.pos.data.model.StoreSettings
 import com.gpower.pos.data.model.UserSession
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,8 +26,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 sealed class ApiResult<out T> {
     data class Success<T>(val data: T, val servedBy: ServerEndpoint? = null) : ApiResult<T>()
@@ -121,7 +127,96 @@ class FailoverApiClient(
         }
     }
 
-    /** Probes all enabled servers in priority order and locks onto the highest-priority online server. */
+    private val fastDiscoveryClient = OkHttpClient.Builder()
+        .connectTimeout(350, TimeUnit.MILLISECONDS)
+        .readTimeout(800, TimeUnit.MILLISECONDS)
+        .writeTimeout(500, TimeUnit.MILLISECONDS)
+        .build()
+
+    /**
+     * Automatically scans the local Wi-Fi /24 subnet on port 3000 to locate a running
+     * Gpower Electron PC LAN microserver without requiring staff to type any IP address.
+     */
+    suspend fun discoverLanServer(port: Int = 3000): Pair<ServerEndpoint, Long>? = withContext(Dispatchers.IO) {
+        val localIp = getDeviceLanIpv4() ?: return@withContext null
+        val parts = localIp.split(".")
+        if (parts.size != 4) return@withContext null
+        val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
+        val selfHost = parts[3].toIntOrNull() ?: -1
+
+        val found = AtomicReference<Pair<ServerEndpoint, Long>?>(null)
+
+        // Probe common router/PC low IPs first, then remaining subnet in fast parallel chunks
+        val hostOrder = (1..254).filter { it != selfHost }
+        for (chunk in hostOrder.chunked(32)) {
+            if (found.get() != null) break
+            coroutineScope {
+                chunk.map { host ->
+                    async(Dispatchers.IO) {
+                        if (found.get() != null) return@async
+                        val url = "http://$prefix.$host:$port"
+                        val start = System.currentTimeMillis()
+                        try {
+                            val req = Request.Builder().url("$url/api/health/db").get().build()
+                            fastDiscoveryClient.newCall(req).execute().use { resp ->
+                                val elapsed = System.currentTimeMillis() - start
+                                if (resp.isSuccessful) {
+                                    val body = resp.body?.string().orEmpty()
+                                    val json = runCatching { JSONObject(body) }.getOrNull()
+                                    if (json?.optBoolean("connected", false) == true) {
+                                        val ep = ServerEndpoint(
+                                            id = "lan-auto",
+                                            name = "Shop PC (LAN)",
+                                            url = url,
+                                            type = "local-pc",
+                                            priority = 1,
+                                            enabled = true,
+                                            isOnline = true,
+                                            lastLatencyMs = elapsed,
+                                        )
+                                        found.compareAndSet(null, ep to elapsed)
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                            // host not running Gpower server
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+
+        val discovered = found.get() ?: return@withContext null
+        // Persist discovered LAN server as Priority 1 while keeping any cloud fallback servers
+        val existing = db.getServerEndpoints().filterNot { it.id == "lan-auto" || it.url.equals(discovered.first.url, ignoreCase = true) }
+        val merged = (listOf(discovered.first) + existing).mapIndexed { idx, ep -> ep.copy(priority = idx + 1) }
+        db.saveServerEndpoints(merged)
+        sessionStore.activeServerUrl = discovered.first.url
+        discovered
+    }
+
+    private fun getDeviceLanIpv4(): String? {
+        return runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.")) {
+                            return ip
+                        }
+                    }
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    /** Probes all enabled servers in priority order; auto-discovers shop PC on local Wi-Fi if needed. */
     suspend fun selectBestServer(): ActiveServerStatus = withContext(Dispatchers.IO) {
         val servers = getOrderedEnabledServers()
         for (ep in servers) {
@@ -138,6 +233,21 @@ class FailoverApiClient(
                 return@withContext status
             }
         }
+
+        // Silent zero-config fallback: scan local shop Wi-Fi for running Electron PC server
+        val discovered = discoverLanServer()
+        if (discovered != null) {
+            val (ep, latency) = discovered
+            val status = ActiveServerStatus(
+                endpoint = ep,
+                isOnline = true,
+                latencyMs = latency,
+                lastCheckedAt = System.currentTimeMillis(),
+            )
+            _activeServer.value = status
+            return@withContext status
+        }
+
         val offlineStatus = ActiveServerStatus(
             endpoint = servers.firstOrNull()?.copy(isOnline = false),
             isOnline = false,
