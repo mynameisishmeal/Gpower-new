@@ -110,7 +110,36 @@ jobs:
       - name: Build Next.js
         run: npm run build
 
-      - name: Package & Publish to GitHub Releases
-        run: npx electron-builder --publish always
+      - name: Package Windows Installer & Auto-Update Metadata
+        run: npx electron-builder --publish never
+
+      - name: Publish Single Atomic GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          EXE="dist-electron/Gpower-CRM-Setup-${VERSION}.exe"
+          BLOCKMAP="dist-electron/Gpower-CRM-Setup-${VERSION}.exe.blockmap"
+          YML="dist-electron/latest.yml"
+
+          for f in "$EXE" "$BLOCKMAP" "$YML"; do
+            if [ ! -f "$f" ]; then
+              echo "ERROR: Expected release artifact missing: $f" >&2
+              ls -la dist-electron/ >&2
+              exit 1
+            fi
+          done
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Updating existing release ${TAG}..."
+            gh release upload "$TAG" "$EXE" "$BLOCKMAP" "$YML" --clobber
+            gh release edit "$TAG" --draft=false --latest
+          else
+            echo "Creating published release ${TAG} with all 3 update artifacts..."
+            gh release create "$TAG" "$EXE" "$BLOCKMAP" "$YML" \
+              --title "Gpower CRM ${TAG}" \
+              --generate-notes \
+              --latest
+          fi

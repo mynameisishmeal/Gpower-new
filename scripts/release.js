@@ -325,19 +325,33 @@ async function main() {
   console.log('==> Building Windows desktop installer locally...');
   runNode(path.join(ROOT, 'scripts', 'killApp.js'));
   runNpm(['run', 'build']);
+  runNpx(['electron-builder', '--publish', 'never']);
+
+  const distDir = path.join(ROOT, 'dist-electron');
+  const artifactNames = [
+    `Gpower-CRM-Setup-${nextVersion}.exe`,
+    `Gpower-CRM-Setup-${nextVersion}.exe.blockmap`,
+    'latest.yml',
+  ];
+  for (const name of artifactNames) {
+    if (!fs.existsSync(path.join(distDir, name))) {
+      throw new Error(`Expected build artifact missing in dist-electron/: ${name}`);
+    }
+  }
 
   const ghToken = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
   if (ghToken) {
-    console.log('==> Publishing installer directly to GitHub Releases...');
-    runNpx(['electron-builder', '--publish', 'always'], {
-      env: { ...process.env, GH_TOKEN: ghToken },
+    console.log('==> Publishing single atomic release to GitHub Releases...');
+    await publishLocalReleaseAtomically({
+      token: ghToken,
+      tagName,
+      distDir,
+      artifactNames,
     });
     console.log('');
     console.log(`SUCCESS! ${tagName} built and published directly to GitHub Releases.`);
     console.log(`View release: ${REPO_URL}/releases/tag/${tagName}`);
   } else {
-    console.log('==> GH_TOKEN not found; packaging installer to dist-electron/...');
-    runNpx(['electron-builder']);
     console.log('');
     console.log('======================================================');
     console.log(`Local installer built in dist-electron/ for ${tagName}.`);
@@ -348,6 +362,69 @@ async function main() {
     console.log('');
     console.log('Or upload the 3 files from dist-electron/ to:');
     console.log(`  ${REPO_URL}/releases/new?tag=${tagName}`);
+  }
+}
+
+async function publishLocalReleaseAtomically({ token, tagName, distDir, artifactNames }) {
+  const apiBase = 'https://api.github.com/repos/mynameisishmeal/Gpower-new';
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'gpower-release-script',
+  };
+
+  let release;
+  const existingRes = await fetch(`${apiBase}/releases/tags/${encodeURIComponent(tagName)}`, {
+    headers,
+  });
+  if (existingRes.ok) {
+    release = await existingRes.json();
+  } else {
+    const createRes = await fetch(`${apiBase}/releases`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tag_name: tagName,
+        name: `Gpower CRM ${tagName}`,
+        draft: false,
+        prerelease: false,
+        generate_release_notes: true,
+        make_latest: 'true',
+      }),
+    });
+    if (!createRes.ok) {
+      throw new Error(`Failed to create GitHub Release (${createRes.status}): ${await createRes.text()}`);
+    }
+    release = await createRes.json();
+  }
+
+  const uploadUrlBase = release.upload_url.replace(/\{\?name,label\}$/, '');
+  for (const name of artifactNames) {
+    // Delete existing asset with same name if re-uploading
+    const existingAsset = (release.assets || []).find((a) => a.name === name);
+    if (existingAsset) {
+      await fetch(`${apiBase}/releases/assets/${existingAsset.id}`, {
+        method: 'DELETE',
+        headers,
+      });
+    }
+
+    const filePath = path.join(distDir, name);
+    const buffer = fs.readFileSync(filePath);
+    const contentType = name.endsWith('.yml') ? 'text/yaml' : 'application/octet-stream';
+    console.log(`  Uploading ${name} (${buffer.length} bytes)...`);
+    const uploadRes = await fetch(`${uploadUrlBase}?name=${encodeURIComponent(name)}`, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        'Content-Type': contentType,
+        'Content-Length': String(buffer.length),
+      },
+      body: buffer,
+    });
+    if (!uploadRes.ok) {
+      throw new Error(`Failed to upload ${name} (${uploadRes.status}): ${await uploadRes.text()}`);
+    }
   }
 }
 
