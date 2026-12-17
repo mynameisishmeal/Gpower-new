@@ -232,7 +232,7 @@ async function ensureCloudflaredBinary() {
   emitStatus({
     status: 'downloading',
     downloadPercent: 0,
-    message: 'Downloading official Cloudflare Tunnel engine (cloudflared)...',
+    message: 'Downloading remote connection helper...',
     lastError: '',
   });
 
@@ -244,7 +244,7 @@ async function ensureCloudflaredBinary() {
         emitStatus({
           status: 'downloading',
           downloadPercent: pct,
-          message: `Downloading cloudflared (${pct}%)...`,
+          message: `Downloading remote connection helper (${pct}%)...`,
         });
       }
     });
@@ -298,7 +298,7 @@ async function syncTunnelUrlToMongo(publicUrl, mode) {
 
     const cfEntry = {
       id: 'cf-tunnel',
-      name: mode === 'named' ? 'Shop PC (Cloudflare Domain)' : 'Shop PC (Cloudflare Tunnel)',
+      name: mode === 'named' ? 'Shop Computer (Permanent Link)' : 'Shop Computer (Remote Link)',
       url: publicUrl.replace(/\/+$/, ''),
       type: 'cloudflare',
       priority: localPcs.length + 1,
@@ -359,7 +359,7 @@ function stopTunnel() {
   }
   return emitStatus({
     status: 'stopped',
-    message: 'Cloudflare Tunnel stopped',
+    message: 'Remote link turned off',
     lastError: '',
   });
 }
@@ -375,8 +375,8 @@ async function startQuickTunnel(port = activeLocalPort) {
     return emitStatus({
       status: 'error',
       mode: 'quick',
-      lastError: err?.message || 'Failed to prepare cloudflared',
-      message: 'Could not download cloudflared binary',
+      lastError: err?.message || 'Could not download remote connection helper',
+      message: 'Could not download remote connection helper',
     });
   }
 
@@ -385,7 +385,7 @@ async function startQuickTunnel(port = activeLocalPort) {
     status: 'starting',
     mode: 'quick',
     publicUrl: '',
-    message: 'Starting free Cloudflare Quick Tunnel...',
+    message: 'Starting free Quick Link...',
     lastError: '',
   });
 
@@ -416,7 +416,7 @@ async function startQuickTunnel(port = activeLocalPort) {
           status: 'connected',
           mode: 'quick',
           publicUrl: liveUrl,
-          message: 'Quick Tunnel active & synced for remote Z108 terminals',
+          message: 'Quick Link is live and shared with your Z108 handhelds',
           lastError: '',
         });
         void syncTunnelUrlToMongo(liveUrl, 'quick');
@@ -432,8 +432,8 @@ async function startQuickTunnel(port = activeLocalPort) {
       const payload = emitStatus({
         status: 'error',
         mode: 'quick',
-        lastError: err?.message || 'Failed to launch cloudflared',
-        message: 'Quick Tunnel failed to start',
+        lastError: err?.message || 'Could not start remote link',
+        message: 'Quick Link failed to start',
       });
       if (!settled) {
         settled = true;
@@ -448,7 +448,7 @@ async function startQuickTunnel(port = activeLocalPort) {
           emitStatus({
             status: 'stopped',
             mode: 'quick',
-            message: code === 0 ? 'Quick Tunnel stopped' : `Tunnel exited (code ${code})`,
+            message: code === 0 ? 'Quick Link turned off' : `Quick Link stopped unexpectedly (code ${code})`,
           });
         }
       }
@@ -458,8 +458,8 @@ async function startQuickTunnel(port = activeLocalPort) {
           emitStatus({
             status: 'error',
             mode: 'quick',
-            lastError: `cloudflared exited early (code ${code})`,
-            message: 'Quick Tunnel could not connect',
+            lastError: `Could not connect Quick Link (code ${code})`,
+            message: 'Quick Link could not connect',
           })
         );
       }
@@ -472,7 +472,7 @@ async function startQuickTunnel(port = activeLocalPort) {
           emitStatus({
             status: 'starting',
             mode: 'quick',
-            message: 'Still connecting to Cloudflare edge...',
+            message: 'Still connecting... please wait a moment.',
           })
         );
       }
@@ -495,8 +495,8 @@ async function startNamedTunnelWithToken({ token, publicUrl, autoStart }, port =
     return emitStatus({
       status: 'error',
       mode: 'named',
-      lastError: 'Paste your Cloudflare Tunnel Token first',
-      message: 'Missing Cloudflare Tunnel Token',
+      lastError: 'Paste your Cloudflare setup key first',
+      message: 'Missing setup key',
     });
   }
 
@@ -510,8 +510,8 @@ async function startNamedTunnelWithToken({ token, publicUrl, autoStart }, port =
       return emitStatus({
         status: 'error',
         mode: 'named',
-        lastError: 'Public URL must start with https:// (e.g. https://pos.yourdomain.com)',
-        message: 'Invalid Public URL',
+        lastError: 'Web address must start with https:// (e.g. https://pos.yourshop.com)',
+        message: 'Invalid web address',
       });
     }
   }
@@ -523,8 +523,8 @@ async function startNamedTunnelWithToken({ token, publicUrl, autoStart }, port =
     return emitStatus({
       status: 'error',
       mode: 'named',
-      lastError: err?.message || 'Failed to prepare cloudflared',
-      message: 'Could not download cloudflared binary',
+      lastError: err?.message || 'Could not download remote connection helper',
+      message: 'Could not download remote connection helper',
     });
   }
 
@@ -540,7 +540,7 @@ async function startNamedTunnelWithToken({ token, publicUrl, autoStart }, port =
     status: 'starting',
     mode: 'named',
     publicUrl: cleanUrl,
-    message: 'Connecting Named Cloudflare Tunnel...',
+    message: 'Connecting your permanent web address...',
     lastError: '',
   });
 
@@ -563,8 +563,8 @@ async function startNamedTunnelWithToken({ token, publicUrl, autoStart }, port =
           mode: 'named',
           publicUrl: cleanUrl,
           message: cleanUrl
-            ? `Custom Domain Tunnel active (${cleanUrl})`
-            : 'Named Cloudflare Tunnel connected',
+            ? `Permanent address live (${cleanUrl})`
+            : 'Permanent remote link connected',
           lastError: '',
         });
         if (cleanUrl) void syncTunnelUrlToMongo(cleanUrl, 'named');
@@ -576,8 +576,8 @@ async function startNamedTunnelWithToken({ token, publicUrl, autoStart }, port =
           emitStatus({
             status: 'error',
             mode: 'named',
-            lastError: 'Invalid Cloudflare Tunnel Token — please verify it in Zero Trust',
-            message: 'Cloudflare rejected the tunnel token',
+            lastError: 'Invalid setup key — please copy it again from your Cloudflare dashboard',
+            message: 'Cloudflare rejected the setup key',
           })
         );
       }
@@ -593,7 +593,7 @@ async function startNamedTunnelWithToken({ token, publicUrl, autoStart }, port =
           emitStatus({
             status: 'stopped',
             mode: 'named',
-            message: code === 0 ? 'Named Tunnel stopped' : `Named Tunnel exited (code ${code})`,
+            message: code === 0 ? 'Remote link turned off' : `Remote link stopped unexpectedly (code ${code})`,
           });
         }
       }
@@ -603,8 +603,8 @@ async function startNamedTunnelWithToken({ token, publicUrl, autoStart }, port =
           emitStatus({
             status: 'error',
             mode: 'named',
-            lastError: `Named tunnel exited (code ${code})`,
-            message: 'Named Tunnel failed to connect',
+            lastError: `Could not connect permanent address (code ${code})`,
+            message: 'Permanent address failed to connect',
           })
         );
       }
@@ -617,7 +617,7 @@ async function startNamedTunnelWithToken({ token, publicUrl, autoStart }, port =
           status: 'connected',
           mode: 'named',
           publicUrl: cleanUrl,
-          message: 'Named Tunnel running',
+          message: 'Permanent remote link is running',
         });
         if (cleanUrl) void syncTunnelUrlToMongo(cleanUrl, 'named');
         resolve(payload);
@@ -653,7 +653,7 @@ async function signInWithCloudflareBrowser() {
 
   emitStatus({
     status: 'authenticating',
-    message: 'Opening Cloudflare sign-in in your browser — choose your domain and click Authorize...',
+    message: 'Opening Cloudflare sign-in in your browser — pick your domain and click Approve...',
     lastError: '',
   });
 
@@ -687,7 +687,7 @@ async function signInWithCloudflareBrowser() {
           emitStatus({
             status: tunnelProc ? 'connected' : 'stopped',
             hasCloudflareCert: true,
-            message: 'Signed in with Cloudflare! Enter your custom hostname below to connect.',
+            message: 'Signed in! Now enter your permanent web address below.',
             lastError: '',
           })
         );
@@ -696,7 +696,7 @@ async function signInWithCloudflareBrowser() {
           emitStatus({
             status: 'error',
             lastError: 'Cloudflare sign-in was cancelled or timed out',
-            message: 'Cloudflare sign-in did not complete',
+            message: 'Sign-in did not finish',
           })
         );
       }
@@ -708,7 +708,7 @@ async function signInWithCloudflareBrowser() {
         resolve(
           emitStatus({
             status: 'authenticating',
-            message: 'Waiting for you to authorize in your browser...',
+            message: 'Waiting for you to click Approve in your browser...',
           })
         );
       }
@@ -746,8 +746,8 @@ async function provisionAndStartOAuthNamedTunnel({ hostname, autoStart }, port =
     return emitStatus({
       status: 'error',
       mode: 'named',
-      lastError: 'Enter a valid domain hostname (e.g. pos.yourdomain.com)',
-      message: 'Invalid hostname',
+      lastError: 'Enter a valid web address like pos.yourshop.com',
+      message: 'Invalid web address',
     });
   }
 
@@ -756,7 +756,7 @@ async function provisionAndStartOAuthNamedTunnel({ hostname, autoStart }, port =
       status: 'error',
       mode: 'named',
       lastError: 'Please click "Sign in with Cloudflare" first',
-      message: 'Not signed in with Cloudflare yet',
+      message: 'Not signed in yet',
     });
   }
 
@@ -767,14 +767,14 @@ async function provisionAndStartOAuthNamedTunnel({ hostname, autoStart }, port =
     return emitStatus({
       status: 'error',
       mode: 'named',
-      lastError: err?.message || 'Failed to prepare cloudflared',
+      lastError: err?.message || 'Could not download remote connection helper',
     });
   }
 
   emitStatus({
     status: 'starting',
     mode: 'named',
-    message: `Provisioning tunnel & DNS route for ${cleanHost}...`,
+    message: `Setting up ${cleanHost}...`,
     lastError: '',
   });
 
@@ -843,8 +843,8 @@ async function provisionAndStartOAuthNamedTunnel({ hostname, autoStart }, port =
     return emitStatus({
       status: 'error',
       mode: 'named',
-      lastError: err?.message || 'Failed to provision Cloudflare domain tunnel',
-      message: 'Custom domain provisioning failed',
+      lastError: err?.message || 'Could not set up your permanent web address',
+      message: 'Could not connect web address',
     });
   }
 }
@@ -857,7 +857,7 @@ async function startSavedOAuthNamedTunnel(port = activeLocalPort) {
     return emitStatus({
       status: 'error',
       mode: 'named',
-      lastError: 'Named tunnel is not provisioned yet',
+      lastError: 'Permanent web address is not set up yet',
     });
   }
   const binPath = await ensureCloudflaredBinary();
@@ -882,7 +882,7 @@ async function startSavedOAuthNamedTunnel(port = activeLocalPort) {
     status: 'starting',
     mode: 'named',
     publicUrl,
-    message: `Starting Custom Domain Tunnel (${publicUrl})...`,
+    message: `Connecting ${publicUrl}...`,
     lastError: '',
   });
 

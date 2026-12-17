@@ -12,23 +12,41 @@ export interface SessionData {
 }
 
 const SESSION_COOKIE_NAME = 'session';
-const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24; // 24 hours
+const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 days
 
 declare global {
   var __gpowerEphemeralSessionSecret: Uint8Array | undefined;
 }
 
 function getSessionSecret(): Uint8Array {
-  const configured = [process.env.SESSION_SECRET, process.env.NEXTAUTH_SECRET].find(
-    (s): s is string => typeof s === 'string' && s.trim().length >= 16
+  const rawConfigured = [process.env.SESSION_SECRET, process.env.NEXTAUTH_SECRET].find(
+    (s): s is string => typeof s === 'string' && s.trim().length > 0
   );
-  if (configured) {
-    return new TextEncoder().encode(configured.trim());
+  if (rawConfigured) {
+    const trimmed = rawConfigured.trim();
+    // Preserve exact byte encoding for >=16-char secrets so existing valid sessions stay valid
+    if (trimmed.length >= 16) {
+      return new TextEncoder().encode(trimmed);
+    }
+    // Stretch shorter configured secrets deterministically across all serverless instances
+    return new Uint8Array(
+      crypto.createHash('sha256').update(`gpower-session-key-v1:${trimmed}`).digest()
+    );
+  }
+
+  // On serverless platforms (e.g. Vercel), different API routes run in separate instances.
+  // Derive a deterministic 256-bit key from MONGODB_URI so all instances share the exact same
+  // signing secret even if SESSION_SECRET / NEXTAUTH_SECRET was not explicitly configured.
+  const mongoUri = typeof process.env.MONGODB_URI === 'string' ? process.env.MONGODB_URI.trim() : '';
+  if (mongoUri.length > 0) {
+    return new Uint8Array(
+      crypto.createHash('sha256').update(`gpower-session-fallback-v1:${mongoUri}`).digest()
+    );
   }
 
   if (!global.__gpowerEphemeralSessionSecret) {
     console.warn(
-      '[Auth] SESSION_SECRET / NEXTAUTH_SECRET is not configured (or < 16 chars). ' +
+      '[Auth] SESSION_SECRET / NEXTAUTH_SECRET / MONGODB_URI not configured. ' +
         'Using an ephemeral per-process secret; sessions will reset on restart.'
     );
     global.__gpowerEphemeralSessionSecret = new Uint8Array(crypto.randomBytes(32));

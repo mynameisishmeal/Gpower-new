@@ -50,11 +50,20 @@ interface SyncedCloudflareMeta {
 }
 
 const TYPE_LABELS: Record<IServerEndpoint['type'], { label: string; badge: string }> = {
-  'local-pc': { label: 'Local Electron PC (LAN)', badge: 'bg-blue-100 text-blue-700' },
-  cloudflare: { label: 'Cloudflare Tunnel (Wide-Range)', badge: 'bg-orange-100 text-orange-700' },
-  vps: { label: 'Paid Cloud Server (VPS)', badge: 'bg-purple-100 text-purple-700' },
-  vercel: { label: 'Vercel Free Fallback', badge: 'bg-emerald-100 text-emerald-700' },
-  custom: { label: 'Custom Server', badge: 'bg-gray-100 text-gray-700' },
+  'local-pc': { label: 'Shop Computer (Same Wi-Fi)', badge: 'bg-blue-100 text-blue-700' },
+  cloudflare: { label: 'Remote Link (Anywhere)', badge: 'bg-orange-100 text-orange-700' },
+  vps: { label: 'Paid Backup Server', badge: 'bg-purple-100 text-purple-700' },
+  vercel: { label: 'Free Online Backup', badge: 'bg-emerald-100 text-emerald-700' },
+  custom: { label: 'Other Server', badge: 'bg-gray-100 text-gray-700' },
+};
+
+const TUNNEL_STATUS_LABELS: Record<CloudflareTunnelStatus['status'], string> = {
+  connected: 'CONNECTED',
+  starting: 'CONNECTING...',
+  downloading: 'DOWNLOADING...',
+  authenticating: 'SIGNING IN...',
+  stopped: 'OFF',
+  error: 'NEEDS ATTENTION',
 };
 
 export default function ServerSettingsPage() {
@@ -181,7 +190,7 @@ export default function ServerSettingsPage() {
       const res = await api.startQuickTunnel({ autoStart: tunnelStatus?.autoStart ?? true });
       setTunnelStatus(res);
       if (res.status === 'connected') {
-        showToast('Cloudflare Quick Tunnel is live & synced to MongoDB!', 'success');
+        showToast('Quick Link is live and shared with your Z108 handhelds!', 'success');
         void loadData();
       } else if (res.lastError) {
         showToast(res.lastError, 'error');
@@ -199,11 +208,11 @@ export default function ServerSettingsPage() {
       const res = await api.signInWithCloudflare();
       setTunnelStatus(res);
       if (res.hasCloudflareCert) {
-        showToast('Signed in with Cloudflare! Now enter your custom hostname below.', 'success');
+        showToast('Signed in! Now enter your permanent web address below.', 'success');
       } else if (res.lastError) {
         showToast(res.lastError, 'error');
       } else {
-        showToast('Complete authorization in your browser window.', 'warning');
+        showToast('Finish approving the sign-in in your browser window.', 'warning');
       }
     } finally {
       setTunnelBusy(false);
@@ -215,7 +224,7 @@ export default function ServerSettingsPage() {
     const api = window.electronAPI;
     if (!api?.provisionCloudflareDomain || tunnelBusy) return;
     if (!cfHostname.trim()) {
-      showToast('Enter a hostname like pos.yourdomain.com', 'error');
+      showToast('Enter a web address like pos.yourshop.com', 'error');
       return;
     }
     setTunnelBusy(true);
@@ -226,7 +235,7 @@ export default function ServerSettingsPage() {
       });
       setTunnelStatus(res);
       if (res.status === 'connected') {
-        showToast(`Custom domain ${res.publicUrl} is live & synced!`, 'success');
+        showToast(`Your permanent address ${res.publicUrl} is now live!`, 'success');
         void loadData();
       } else if (res.lastError) {
         showToast(res.lastError, 'error');
@@ -241,7 +250,7 @@ export default function ServerSettingsPage() {
     const api = window.electronAPI;
     if (!api?.startNamedTunnelToken || tunnelBusy) return;
     if (!cfToken.trim() && !tunnelStatus?.hasToken) {
-      showToast('Paste your Cloudflare Tunnel Token from Zero Trust', 'error');
+      showToast('Paste your Cloudflare setup key first', 'error');
       return;
     }
     setTunnelBusy(true);
@@ -254,7 +263,7 @@ export default function ServerSettingsPage() {
       setTunnelStatus(res);
       if (res.status === 'connected') {
         setCfToken('');
-        showToast('Named Cloudflare Tunnel connected & synced to all terminals!', 'success');
+        showToast('Permanent web address is live and shared with all handhelds!', 'success');
         void loadData();
       } else if (res.lastError) {
         showToast(res.lastError, 'error');
@@ -269,7 +278,7 @@ export default function ServerSettingsPage() {
     if (!api?.stopTunnel) return;
     const res = await api.stopTunnel();
     setTunnelStatus(res);
-    showToast('Cloudflare Tunnel stopped', 'warning');
+    showToast('Remote link turned off', 'warning');
   };
 
   const handleToggleAutoStart = async (enabled: boolean) => {
@@ -279,8 +288,8 @@ export default function ServerSettingsPage() {
     setTunnelStatus(res);
     showToast(
       enabled
-        ? 'Cloudflare Tunnel will auto-start whenever Gpower Desktop opens'
-        : 'Tunnel auto-start disabled',
+        ? 'Remote link will turn on automatically whenever Gpower Desktop opens'
+        : 'Auto-start turned off',
       'success'
     );
   };
@@ -325,24 +334,24 @@ export default function ServerSettingsPage() {
     setServers((prev) => reindexPriorities([...prev, entry]));
     setNewName('');
     setNewUrl('');
-    showToast('Server added — click Save Failover List to sync to all devices', 'success');
+    showToast('Added to list — click Save Connection List to update all handhelds', 'success');
   };
 
   const handleQuickAddLocalPc = (lanUrl: string) => {
     if (servers.some((s) => s.url === lanUrl)) {
-      showToast('This PC URL is already in your server list', 'warning');
+      showToast('This computer is already in your connection list', 'warning');
       return;
     }
     const entry: IServerEndpoint = {
       id: `lan-${Date.now().toString(36)}`,
-      name: `Shop PC (${lanInfo?.hostname || 'LAN'})`,
+      name: `Shop Computer (${lanInfo?.hostname || 'Wi-Fi'})`,
       url: lanUrl,
       type: 'local-pc',
       priority: 1,
       enabled: true,
     };
     setServers((prev) => reindexPriorities([entry, ...prev]));
-    showToast('Added this PC as Priority 1 — click Save Failover List to sync', 'success');
+    showToast('Added this computer as #1 — click Save Connection List to apply', 'success');
   };
 
   const moveServer = (index: number, direction: -1 | 1) => {
@@ -401,9 +410,9 @@ export default function ServerSettingsPage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         setServers(payload);
-        showToast('Failover server list saved & synced to MongoDB!', 'success');
+        showToast('Connection list saved and synced to all handhelds!', 'success');
       } else {
-        showToast(data.message || 'Failed to save server list', 'error');
+        showToast(data.message || 'Failed to save connection list', 'error');
       }
     } catch {
       showToast('Network error saving server list', 'error');
@@ -438,11 +447,12 @@ export default function ServerSettingsPage() {
             <div>
               <h1 className="text-3xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent flex items-center gap-3">
                 <Server className="h-8 w-8 text-blue-600" />
-                Failover Server &amp; Cloudflare Tunnel
+                POS Connection &amp; Backup Servers
               </h1>
               <p className="text-gray-600 text-sm mt-1">
-                Super Admin network control: Local PC LAN → Cloudflare Wide-Range Tunnel → Optional
-                VPS → Free Vercel Fallback. Every Z108 terminal syncs this list automatically.
+                Control how your Z108 handhelds connect to this shop computer and which online
+                backup to use if this computer is turned off. Changes update all handhelds
+                automatically.
               </p>
             </div>
             <button
@@ -452,21 +462,22 @@ export default function ServerSettingsPage() {
               className="flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold shadow-md transition disabled:opacity-50 cursor-pointer"
             >
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-              <span>{saving ? 'Saving...' : 'Save Failover List'}</span>
+              <span>{saving ? 'Saving...' : 'Save Connection List'}</span>
             </button>
           </div>
 
-          {/* Cloudflare Tunnel Control Center (CGNAT & Cross-Network Bypass) */}
+          {/* Remote Link Card */}
           <div className="bg-white rounded-2xl shadow-lg border border-orange-200 overflow-hidden">
             <div className="bg-gradient-to-r from-orange-500 to-amber-500 px-6 py-4 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <Globe className="h-6 w-6" />
                 <div>
                   <h2 className="font-bold text-lg">
-                    Cloudflare Tunnel — Reach This PC From Any Network (4G / Behind CGNAT)
+                    Connect Handhelds From Anywhere (Free Remote Link)
                   </h2>
                   <p className="text-xs text-orange-50">
-                    Works even when your ISP IP changes or Z108 is on mobile data — $0/month.
+                    Lets your Z108 reach this computer over mobile data or another Wi-Fi — $0/month
+                    (powered by Cloudflare).
                   </p>
                 </div>
               </div>
@@ -481,7 +492,7 @@ export default function ServerSettingsPage() {
                         : 'bg-black/20 text-white'
                   }`}
                 >
-                  {tunnelStatus.status.toUpperCase()}
+                  {TUNNEL_STATUS_LABELS[tunnelStatus.status] || tunnelStatus.status.toUpperCase()}
                 </span>
               )}
             </div>
@@ -490,23 +501,23 @@ export default function ServerSettingsPage() {
               {!isElectron ? (
                 <div className="bg-orange-50 border border-orange-200 rounded-xl p-4 text-sm text-orange-900 space-y-2">
                   <p className="font-semibold">
-                    Open this page inside the Gpower Desktop App on your Shop PC to start or connect
-                    Cloudflare Tunnel.
+                    Open this page inside the Gpower Desktop App on your shop computer to turn on
+                    or manage your Remote Link.
                   </p>
                   {syncedCfMeta?.publicUrl ? (
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span>Last synced Shop PC Tunnel:</span>
+                      <span>Last saved Remote Link:</span>
                       <code className="px-2 py-1 bg-white rounded border border-orange-200 font-mono">
                         {syncedCfMeta.publicUrl}
                       </code>
-                      <span className="uppercase font-bold text-orange-700">
-                        ({syncedCfMeta.mode || 'quick'})
+                      <span className="font-bold text-orange-700">
+                        ({syncedCfMeta.mode === 'named' ? 'Permanent Address' : 'Quick Link'})
                       </span>
                     </div>
                   ) : (
                     <p className="text-xs text-orange-800">
-                      Once started on your Shop PC Desktop App, the live Cloudflare URL syncs
-                      automatically into MongoDB and appears in the Failover Priority Order below.
+                      Once turned on in the Desktop App, your shop computer&apos;s Remote Link is
+                      shared with all Z108 handhelds automatically.
                     </p>
                   )}
                 </div>
@@ -520,8 +531,8 @@ export default function ServerSettingsPage() {
                           <CheckCircle2 className="h-4 w-4" />
                           <span>
                             {isTunnelConnected
-                              ? 'Live Wide-Range Tunnel URL (Auto-Synced to All Z108 Terminals)'
-                              : 'Last Configured Tunnel URL'}
+                              ? 'Live Remote Link (Shared Automatically With Your Z108 Handhelds)'
+                              : 'Last Saved Remote Link'}
                           </span>
                         </div>
                         <code className="block text-sm font-mono font-bold text-emerald-950 mt-1 break-all">
@@ -544,7 +555,7 @@ export default function ServerSettingsPage() {
                             className="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
                           >
                             <Power className="h-3.5 w-3.5" />
-                            Stop
+                            Turn Off
                           </button>
                         )}
                       </div>
@@ -573,9 +584,9 @@ export default function ServerSettingsPage() {
                     </div>
                   )}
 
-                  {/* Mode Switcher: Quick vs Custom Domain */}
+                  {/* Mode Switcher: Quick Link vs Permanent Web Address */}
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 pb-3">
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
                         onClick={() => setTunnelModeTab('quick')}
@@ -585,7 +596,7 @@ export default function ServerSettingsPage() {
                             : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                         }`}
                       >
-                        1. Free Quick Tunnel (No Domain — $0)
+                        1. Quick Link (Free, Instant)
                       </button>
                       <button
                         type="button"
@@ -596,7 +607,7 @@ export default function ServerSettingsPage() {
                             : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                         }`}
                       >
-                        2. Custom Domain (Sign in with Cloudflare)
+                        2. Permanent Web Address (Your Domain)
                       </button>
                     </div>
 
@@ -607,18 +618,22 @@ export default function ServerSettingsPage() {
                         onChange={(e) => void handleToggleAutoStart(e.target.checked)}
                         className="h-4 w-4 rounded border-gray-300 text-orange-600 focus:ring-orange-500"
                       />
-                      Auto-start tunnel when Desktop App opens
+                      Turn on automatically when Desktop App opens
                     </label>
                   </div>
 
                   {tunnelModeTab === 'quick' ? (
                     <div className="space-y-3">
-                      <p className="text-xs text-gray-600 leading-relaxed">
-                        Zero signup, zero domain required. Starts an encrypted{' '}
-                        <code>https://...trycloudflare.com</code> tunnel to this PC and
-                        automatically publishes the live URL to MongoDB so every Z108 terminal finds
-                        this PC even on 4G/other Wi-Fi.
-                      </p>
+                      <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs text-gray-700 space-y-1.5 leading-relaxed">
+                        <p>
+                          <strong>Best for starting right away ($0, no account needed):</strong>{' '}
+                          Creates a temporary web link straight to this computer in one click.
+                        </p>
+                        <p className="text-gray-600">
+                          Note: The link changes whenever this computer restarts, and Gpower
+                          automatically sends the new link to your Z108 handhelds behind the scenes.
+                        </p>
+                      </div>
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
@@ -633,14 +648,21 @@ export default function ServerSettingsPage() {
                           )}
                           <span>
                             {isTunnelConnected && tunnelStatus?.mode === 'quick'
-                              ? 'Restart Quick Tunnel'
-                              : 'Start Free Quick Tunnel'}
+                              ? 'Get New Quick Link'
+                              : 'Start Quick Link'}
                           </span>
                         </button>
                       </div>
                     </div>
                   ) : (
                     <div className="space-y-4">
+                      <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs text-gray-700 leading-relaxed">
+                        <strong>Best for daily shop use ($0/month on Cloudflare):</strong> Gives
+                        this computer one permanent address like <code>pos.yourshop.com</code> that
+                        never changes, even after restarts or Wi-Fi switches. Requires a free
+                        Cloudflare account and a domain name you own.
+                      </div>
+
                       <div className="flex gap-2">
                         <button
                           type="button"
@@ -651,7 +673,7 @@ export default function ServerSettingsPage() {
                               : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                           }`}
                         >
-                          Sign in with Cloudflare (Browser)
+                          Easy Setup: Sign in with Cloudflare
                         </button>
                         <button
                           type="button"
@@ -662,7 +684,7 @@ export default function ServerSettingsPage() {
                               : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                           }`}
                         >
-                          Use Zero Trust Tunnel Token
+                          Advanced: Paste Setup Key
                         </button>
                       </div>
 
@@ -671,12 +693,12 @@ export default function ServerSettingsPage() {
                           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                             <div>
                               <p className="text-sm font-bold text-gray-900">
-                                Step 1: Authorize Your Cloudflare Domain
+                                Step 1: Sign in to Cloudflare
                               </p>
                               <p className="text-xs text-gray-600">
                                 {tunnelStatus?.hasCloudflareCert
-                                  ? 'Signed in with Cloudflare! You can provision or change your custom domain anytime.'
-                                  : 'Opens Cloudflare in your browser so you can pick your domain and click Authorize.'}
+                                  ? 'You are signed in! Enter your web address below to connect it.'
+                                  : 'Opens your browser so you can pick your domain name and click Approve.'}
                               </p>
                             </div>
                             <button
@@ -692,7 +714,7 @@ export default function ServerSettingsPage() {
                               )}
                               <span>
                                 {tunnelStatus?.hasCloudflareCert
-                                  ? 'Re-Sign In with Cloudflare'
+                                  ? 'Switch Cloudflare Account'
                                   : 'Sign in with Cloudflare'}
                               </span>
                             </button>
@@ -700,7 +722,7 @@ export default function ServerSettingsPage() {
 
                           <form onSubmit={handleProvisionOAuthDomain} className="space-y-3 pt-2 border-t border-slate-200">
                             <p className="text-sm font-bold text-gray-900">
-                              Step 2: Set Your Permanent POS Hostname
+                              Step 2: Choose Your Permanent Address
                             </p>
                             <div className="flex flex-col sm:flex-row gap-2">
                               <input
@@ -708,7 +730,7 @@ export default function ServerSettingsPage() {
                                 required
                                 value={cfHostname}
                                 onChange={(e) => setCfHostname(e.target.value)}
-                                placeholder="pos.yourdomain.com"
+                                placeholder="pos.yourshop.com"
                                 className="flex-1 px-3.5 py-2.5 bg-white border border-gray-300 rounded-xl text-sm font-mono"
                               />
                               <button
@@ -716,7 +738,7 @@ export default function ServerSettingsPage() {
                                 disabled={isTunnelWorking || !tunnelStatus?.hasCloudflareCert}
                                 className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition disabled:opacity-40 cursor-pointer"
                               >
-                                Create &amp; Connect Domain
+                                Save &amp; Connect
                               </button>
                             </div>
                           </form>
@@ -728,9 +750,9 @@ export default function ServerSettingsPage() {
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <p className="text-xs text-gray-600">
-                              Create a tunnel in Cloudflare Zero Trust, point a Public Hostname to{' '}
-                              <code>http://localhost:{lanInfo?.port || 3000}</code>, then paste the
-                              token here (encrypted locally on this PC).
+                              If you already created a connection in Cloudflare pointing to{' '}
+                              <code>http://localhost:{lanInfo?.port || 3000}</code>, paste your
+                              web address and setup key below.
                             </p>
                             <button
                               type="button"
@@ -738,27 +760,27 @@ export default function ServerSettingsPage() {
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-orange-300 text-orange-700 hover:bg-orange-50 text-xs font-semibold cursor-pointer"
                             >
                               <ExternalLink className="h-3.5 w-3.5" />
-                              Open Cloudflare Zero Trust
+                              Open Cloudflare Dashboard
                             </button>
                           </div>
 
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                             <div>
                               <label className="block text-xs font-semibold text-gray-600 mb-1">
-                                Public Domain URL
+                                Permanent Web Address
                               </label>
                               <input
                                 type="url"
                                 required
                                 value={cfPublicUrl}
                                 onChange={(e) => setCfPublicUrl(e.target.value)}
-                                placeholder="https://pos.yourdomain.com"
+                                placeholder="https://pos.yourshop.com"
                                 className="w-full px-3.5 py-2.5 bg-white border border-gray-300 rounded-xl text-sm font-mono"
                               />
                             </div>
                             <div>
                               <label className="block text-xs font-semibold text-gray-600 mb-1">
-                                Cloudflare Tunnel Token{' '}
+                                Cloudflare Setup Key{' '}
                                 {tunnelStatus?.hasToken && (
                                   <span className="text-emerald-700">(Saved — leave blank to keep)</span>
                                 )}
@@ -767,7 +789,7 @@ export default function ServerSettingsPage() {
                                 type="password"
                                 value={cfToken}
                                 onChange={(e) => setCfToken(e.target.value)}
-                                placeholder="eyJhIjoi..."
+                                placeholder="Paste setup key here..."
                                 className="w-full px-3.5 py-2.5 bg-white border border-gray-300 rounded-xl text-sm font-mono"
                               />
                             </div>
@@ -779,7 +801,7 @@ export default function ServerSettingsPage() {
                             className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition disabled:opacity-50 cursor-pointer"
                           >
                             <KeyRound className="h-4 w-4" />
-                            <span>Save Encrypted Token &amp; Connect</span>
+                            <span>Save Key &amp; Connect</span>
                           </button>
                         </form>
                       )}
@@ -790,16 +812,16 @@ export default function ServerSettingsPage() {
             </div>
           </div>
 
-          {/* Local Electron PC LAN Microserver Card */}
+          {/* Local Shop Wi-Fi Card */}
           {lanInfo && !lanInfo.isCloud && lanInfo.lanUrls.length > 0 && (
             <div className="bg-blue-50 border border-blue-200 rounded-2xl p-5 space-y-3">
               <div className="flex items-center gap-2 text-blue-900 font-semibold">
                 <Wifi className="h-5 w-5 text-blue-600" />
-                <span>This PC&apos;s Local Wi-Fi Microserver Is Active (Port {lanInfo.port})</span>
+                <span>This Shop Computer Is Ready on Local Wi-Fi</span>
               </div>
               <p className="text-xs text-blue-800">
-                Z108 terminals on the same shop Wi-Fi auto-discover this PC automatically (~15ms
-                latency, $0 cloud cost):
+                Z108 handhelds on the same shop Wi-Fi connect to this computer automatically
+                (fastest speed, completely free):
               </p>
               <div className="flex flex-wrap gap-2">
                 {lanInfo.lanUrls.map((url) => (
@@ -814,7 +836,7 @@ export default function ServerSettingsPage() {
                       onClick={() => handleQuickAddLocalPc(url)}
                       className="text-xs px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
                     >
-                      + Add as Priority 1
+                      + Use as #1
                     </button>
                   </div>
                 ))}
@@ -822,12 +844,14 @@ export default function ServerSettingsPage() {
             </div>
           )}
 
-          {/* Configured Failover Priority List */}
+          {/* Configured Connection Order List */}
           <div className="bg-white rounded-2xl shadow-lg p-6 border border-slate-200/70">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-bold text-gray-900">Active Failover Priority Order</h2>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-4">
+              <h2 className="text-lg font-bold text-gray-900">
+                Connection Order (Top to Bottom)
+              </h2>
               <span className="text-xs text-gray-500">
-                #1 tried first; Z108 falls through automatically if a server is off
+                #1 is tried first — if it&apos;s off, your Z108 moves to the next one automatically
               </span>
             </div>
 
@@ -837,8 +861,7 @@ export default function ServerSettingsPage() {
               </div>
             ) : servers.length === 0 ? (
               <div className="py-10 text-center text-gray-500 text-sm bg-slate-50 rounded-xl border border-dashed border-slate-300">
-                No failover servers configured yet. Start Cloudflare Tunnel above or add your Local
-                PC, VPS, and Vercel fallback URL below.
+                No connections added yet. Start a Quick Link above or add a backup server below.
               </div>
             ) : (
               <div className="space-y-3">
@@ -960,18 +983,18 @@ export default function ServerSettingsPage() {
           >
             <div className="flex items-center gap-2 font-bold text-gray-900">
               <Cloud className="h-5 w-5 text-indigo-600" />
-              <h2>Add Backup or Cloud Fallback Server (e.g. Free Vercel or VPS)</h2>
+              <h2>Add a Backup Server (Optional)</h2>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
                 <label className="block text-xs font-semibold text-gray-600 mb-1">
-                  Server Name
+                  Name
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Vercel Free Fallback"
+                  placeholder="e.g. Free Online Backup"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   className="w-full px-3.5 py-2.5 border border-gray-300 rounded-lg text-sm"
@@ -980,23 +1003,25 @@ export default function ServerSettingsPage() {
 
               <div>
                 <label className="block text-xs font-semibold text-gray-600 mb-1">
-                  Server Type
+                  Type
                 </label>
                 <select
                   value={newType}
                   onChange={(e) => setNewType(e.target.value as IServerEndpoint['type'])}
                   className="w-full px-3.5 py-2.5 border border-gray-300 rounded-lg text-sm bg-white"
                 >
-                  <option value="local-pc">Local Electron PC (LAN)</option>
-                  <option value="cloudflare">Cloudflare Tunnel (Wide-Range)</option>
-                  <option value="vps">Paid Cloud Server (VPS / Railway)</option>
-                  <option value="vercel">Vercel Free Fallback</option>
-                  <option value="custom">Custom Server</option>
+                  <option value="local-pc">Shop Computer (Same Wi-Fi)</option>
+                  <option value="cloudflare">Remote Link (Anywhere)</option>
+                  <option value="vps">Paid Backup Server</option>
+                  <option value="vercel">Free Online Backup (Vercel)</option>
+                  <option value="custom">Other Server</option>
                 </select>
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Base URL</label>
+                <label className="block text-xs font-semibold text-gray-600 mb-1">
+                  Web Address (URL)
+                </label>
                 <input
                   type="url"
                   required
@@ -1017,20 +1042,23 @@ export default function ServerSettingsPage() {
             </button>
           </form>
 
-          {/* Sync Note */}
+          {/* Simple Guide */}
           <div className="bg-slate-900 text-slate-200 rounded-2xl p-5 flex items-start gap-3 text-xs leading-relaxed">
             <ShieldCheck className="h-5 w-5 text-emerald-400 flex-shrink-0 mt-0.5" />
-            <div>
-              <p className="font-semibold text-white mb-1">
-                Recommended 4-Tier Zero-Downtime Order ($0/month)
+            <div className="space-y-1.5">
+              <p className="font-semibold text-white">
+                How Your Z108 Stays Connected Automatically ($0/month)
               </p>
               <p>
-                <strong>#1 Local PC (LAN)</strong> (instant on shop Wi-Fi) →{' '}
-                <strong>#2 Cloudflare Tunnel</strong> (reaches your PC over 4G / different networks
-                behind CGNAT) → <strong>#3 Vercel Free Fallback</strong> (takes over automatically
-                when the Shop PC is turned off) → <strong>#4 Z108 Offline SQLite Queue</strong>.
-                Keep your Vercel URL in this list so Z108 can also discover fresh Quick Tunnel URLs
-                after PC reboots!
+                <strong>#1 Shop Computer (Same Wi-Fi)</strong> — Fastest when inside the shop.{' '}
+                <strong>#2 Remote Link</strong> — Reaches this computer from mobile data or another
+                Wi-Fi. <strong>#3 Free Online Backup</strong> — Takes over automatically if this
+                computer is turned off. <strong>#4 Offline Mode</strong> — If internet drops
+                completely, sales save on the Z108 and sync once internet returns.
+              </p>
+              <p className="text-slate-400">
+                Tip: Keep your online backup link in the list above so your Z108 can always receive
+                a fresh Quick Link after this computer restarts.
               </p>
             </div>
           </div>

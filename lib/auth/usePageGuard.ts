@@ -103,11 +103,52 @@ export function usePageGuard(options: PageGuardOptions = {}) {
     const controller = new AbortController();
 
     const init = async () => {
-      // Never authorize optimistically from localStorage; always verify session with server first
-      try {
-        const res = await fetch('/api/auth/me', { signal: controller.signal });
-        if (!active) return;
+      // Never authorize optimistically from localStorage; always verify session with server first.
+      // Retry transient 5xx / cold-start network errors (never 401/403) so Vercel cold starts
+      // don't unexpectedly kick signed-in users back to /login.
+      const maxAttempts = 3;
+      let res: Response | null = null;
 
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          res = await fetch('/api/auth/me', {
+            credentials: 'include',
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          if (!active) return;
+
+          if (res.status === 401 || res.status === 403 || res.ok) {
+            break;
+          }
+
+          // Transient 5xx (e.g. serverless cold start / DB reconnect) — back off and retry
+          if (res.status >= 500 && attempt < maxAttempts - 1) {
+            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+            if (!active) return;
+            continue;
+          }
+          break;
+        } catch (err) {
+          if (!active || (err instanceof DOMException && err.name === 'AbortError')) return;
+          if (attempt < maxAttempts - 1) {
+            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+            if (!active) return;
+            continue;
+          }
+          setCurrentUser(null);
+          setRole('');
+          setPermissions({});
+          setIsAuthorized(false);
+          setLoading(false);
+          router.replace('/login');
+          return;
+        }
+      }
+
+      if (!active || !res) return;
+
+      try {
         if (res.status === 401 || res.status === 403 || !res.ok) {
           if (res.status === 401 || res.status === 403) {
             clearClientAuth();

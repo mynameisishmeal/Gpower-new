@@ -55,7 +55,11 @@ export default function Navigation() {
       }
 
       try {
-        const res = await fetch('/api/auth/me', { signal: controller.signal });
+        const res = await fetch('/api/auth/me', {
+          credentials: 'include',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
         if (!active) return;
 
         if (res.status === 401) {
@@ -299,7 +303,7 @@ export default function Navigation() {
                       className="flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-gray-100 transition-all text-gray-700 font-medium"
                     >
                       <Server className="h-4 w-4" />
-                      <span>Failover Servers</span>
+                      <span>Servers &amp; Remote Link</span>
                     </Link>
                   </>
                 )}
