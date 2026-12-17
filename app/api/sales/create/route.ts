@@ -1,110 +1,322 @@
 import { NextRequest, NextResponse } from 'next/server';
+import crypto from 'crypto';
 import dbConnect from '@/lib/mongodb';
 import Sales from '@/models/Sales';
 import Stock from '@/models/Stock';
 import Product from '@/models/Product';
 import Customer from '@/models/Customer';
 import Credit from '@/models/Credit';
+import { getNextSaleNo } from '@/models/Counter';
 import { ApiResponse, IPaymentMethod } from '@/types';
+import { checkServerPermission } from '@/lib/auth/serverAuth';
+import {
+  formatDateDMY,
+  formatTime12h,
+  parseFiniteNumber,
+  roundCurrency,
+} from '@/lib/dateUtils';
 
-interface SaleItem {
-  Column0: string; // productname
-  Column1: string; // productprice
-  Column2: string; // productquantity
-  Column3: string; // producttotal
-  saletype?: string;
+interface RawSaleItem {
+  Column0?: unknown; // productname
+  Column1?: unknown; // productprice
+  Column2?: unknown; // productquantity
+  Column3?: unknown; // producttotal
+  saletype?: unknown;
+}
+
+interface NormalizedSaleItem {
+  name: string;
+  price: number;
+  quantity: number;
+  total: number;
+  saletype: 'Cartons' | 'Kilos';
+}
+
+const VALID_PAYMENT_METHODS = new Set(['cash', 'transfer', 'card', 'credit']);
+
+/**
+ * Allocates `paymentAmount` proportionally across `itemTotals` in integer minor units (kobo)
+ * using largest-remainder rounding so shares are always non-negative and sum exactly to `paymentAmount`.
+ */
+function allocatePaymentShares(itemTotals: number[], paymentAmount: number): number[] {
+  const count = itemTotals.length;
+  if (count === 0) return [];
+  const totalKobo = Math.round(paymentAmount * 100);
+  if (totalKobo <= 0) return itemTotals.map(() => 0);
+
+  const sumWeights = itemTotals.reduce((acc, v) => acc + Math.max(0, v), 0);
+  if (sumWeights <= 0) {
+    // Equal split fallback if subtotal was 0
+    const base = Math.floor(totalKobo / count);
+    const rem = totalKobo - base * count;
+    return itemTotals.map((_, i) => (base + (i < rem ? 1 : 0)) / 100);
+  }
+
+  const exact = itemTotals.map((w) => (Math.max(0, w) / sumWeights) * totalKobo);
+  const floors = exact.map((e) => Math.floor(e));
+  const remaining = totalKobo - floors.reduce((a, b) => a + b, 0);
+
+  const remainders = exact
+    .map((e, idx) => ({ idx, rem: e - floors[idx] }))
+    .sort((a, b) => b.rem - a.rem);
+
+  for (let i = 0; i < remaining && i < remainders.length; i++) {
+    floors[remainders[i].idx] += 1;
+  }
+
+  return floors.map((kobo) => kobo / 100);
 }
 
 export async function POST(request: NextRequest) {
+  const decrementedStocks: Array<{ stockname: string; quantity: number }> = [];
+
   try {
+    const auth = await checkServerPermission(request, 'canSell');
+    if (!auth.authorized || !auth.user) {
+      return auth.response!;
+    }
+
     await dbConnect();
-    
-    const body = await request.json();
-    const { data, paymentDetails, seller, discount = 0, customerName } = body;
 
-    if (!data || !Array.isArray(data) || data.length === 0) {
-      return NextResponse.json<ApiResponse>({
-        success: false,
-        message: 'No sale data provided'
-      }, { status: 400 });
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json<ApiResponse>(
+        { success: false, message: 'Invalid JSON request body' },
+        { status: 400 }
+      );
     }
 
-    if (!seller) {
-      return NextResponse.json<ApiResponse>({
-        success: false,
-        message: 'Seller information required'
-      }, { status: 400 });
+    const { data, paymentDetails, discount = 0, customerName } = body as {
+      data?: RawSaleItem[];
+      paymentDetails?: unknown;
+      discount?: unknown;
+      customerName?: unknown;
+    };
+
+    if (!Array.isArray(data) || data.length === 0) {
+      return NextResponse.json<ApiResponse>(
+        { success: false, message: 'No sale data provided' },
+        { status: 400 }
+      );
     }
 
-    // Calculate totals
-    const subtotal = data.reduce((sum: number, item: SaleItem) => 
-      sum + parseFloat(item.Column3), 0
-    );
-    const discountAmount = parseFloat(discount.toString()) || 0;
-    const finalTotal = subtotal - discountAmount;
+    const seller = auth.user.email;
+    const trimmedCustomerName =
+      typeof customerName === 'string' ? customerName.trim() : '';
 
-    // Validate stock/products based on sale type
-    for (const item of data) {
-      const saleType = item.saletype || 'Cartons';
-      
-      if (saleType === 'Cartons') {
-        // Validate against Stock collection
-        const stock = await Stock.findOne({ stockname: item.Column0 });
-        if (!stock) {
-          return NextResponse.json<ApiResponse>({
-            success: false,
-            message: `Product ${item.Column0} not found in stock`
-          }, { status: 400 });
-        }
-        if (parseFloat(item.Column2) > stock.stockquantity) {
-          return NextResponse.json<ApiResponse>({
-            success: false,
-            message: `Insufficient stock for ${item.Column0}. Available: ${stock.stockquantity} cartons`
-          }, { status: 400 });
-        }
-      } else if (saleType === 'Kilos') {
-        // Validate against Product collection (no quantity check needed)
-        const product = await Product.findOne({ productname: item.Column0 });
-        if (!product) {
-          return NextResponse.json<ApiResponse>({
-            success: false,
-            message: `Product ${item.Column0} not found in products`
-          }, { status: 400 });
-        }
+    // 1. Validate every item against DB records and compute authoritative server-side prices/totals
+    const normalizedItems: NormalizedSaleItem[] = [];
+    const requiredCartonTotals = new Map<string, number>();
+
+    for (const rawItem of data) {
+      if (!rawItem || typeof rawItem !== 'object') {
+        return NextResponse.json<ApiResponse>(
+          { success: false, message: 'Invalid sale item' },
+          { status: 400 }
+        );
       }
-    }
 
-    // Generate shared ID and sale number
-    const sharedId = generateSharedId();
-    const maxSaleDoc = await Sales.findOne().sort({ sale_no: -1 }).select('sale_no').lean();
-    const nextSaleNo = maxSaleDoc?.sale_no ? maxSaleDoc.sale_no + 1 : 1;
+      const name = typeof rawItem.Column0 === 'string' ? rawItem.Column0.trim() : '';
+      if (!name) {
+        return NextResponse.json<ApiResponse>(
+          { success: false, message: 'Product name is required for every item' },
+          { status: 400 }
+        );
+      }
 
-    // Handle customer
-    let customerId: string | undefined;
-    if (customerName && customerName.trim()) {
-      let customer = await Customer.findOne({ name: customerName.trim() });
-      if (!customer) {
-        customer = await Customer.create({
-          name: customerName.trim(),
-          totalPurchases: finalTotal,
-          lastPurchaseDate: new Date()
+      const qty = parseFiniteNumber(rawItem.Column2);
+      if (qty === null || qty <= 0) {
+        return NextResponse.json<ApiResponse>(
+          { success: false, message: `Invalid quantity for "${name}"` },
+          { status: 400 }
+        );
+      }
+
+      const rawType = typeof rawItem.saletype === 'string' ? rawItem.saletype : 'Cartons';
+      if (rawType !== 'Cartons' && rawType !== 'Kilos') {
+        return NextResponse.json<ApiResponse>(
+          { success: false, message: `Invalid sale type "${rawType}" for "${name}"` },
+          { status: 400 }
+        );
+      }
+
+      if (rawType === 'Cartons') {
+        const stock = await Stock.findOne({ stockname: name }).lean();
+        if (!stock) {
+          return NextResponse.json<ApiResponse>(
+            { success: false, message: `Product ${name} not found in stock` },
+            { status: 400 }
+          );
+        }
+
+        const totalNeeded = roundCurrency((requiredCartonTotals.get(name) || 0) + qty);
+        if (totalNeeded > stock.stockquantity) {
+          return NextResponse.json<ApiResponse>(
+            {
+              success: false,
+              message: `Insufficient stock for ${name}. Available: ${stock.stockquantity} cartons`,
+            },
+            { status: 400 }
+          );
+        }
+        requiredCartonTotals.set(name, totalNeeded);
+
+        const unitPrice = stock.stockprice;
+        normalizedItems.push({
+          name,
+          price: unitPrice,
+          quantity: qty,
+          total: roundCurrency(unitPrice * qty),
+          saletype: 'Cartons',
         });
       } else {
-        customer.totalPurchases = (customer.totalPurchases || 0) + finalTotal;
-        customer.lastPurchaseDate = new Date();
-        await customer.save();
+        const product = await Product.findOne({ productname: name }).lean();
+        if (!product) {
+          return NextResponse.json<ApiResponse>(
+            { success: false, message: `Product ${name} not found in products` },
+            { status: 400 }
+          );
+        }
+
+        const unitPrice = product.productprice;
+        normalizedItems.push({
+          name,
+          price: unitPrice,
+          quantity: qty,
+          total: roundCurrency(unitPrice * qty),
+          saletype: 'Kilos',
+        });
       }
-      customerId = customer._id?.toString();
     }
 
-    // Create date strings
+    // 2. Validate discount and totals
+    const subtotal = roundCurrency(normalizedItems.reduce((sum, item) => sum + item.total, 0));
+    const parsedDiscount =
+      discount === null || discount === undefined || discount === ''
+        ? 0
+        : parseFiniteNumber(discount);
+
+    if (parsedDiscount === null || parsedDiscount < 0) {
+      return NextResponse.json<ApiResponse>(
+        { success: false, message: 'Discount must be a valid non-negative number' },
+        { status: 400 }
+      );
+    }
+
+    if (parsedDiscount > subtotal) {
+      return NextResponse.json<ApiResponse>(
+        { success: false, message: 'Discount cannot exceed subtotal' },
+        { status: 400 }
+      );
+    }
+
+    const discountAmount = roundCurrency(parsedDiscount);
+    const finalTotal = roundCurrency(subtotal - discountAmount);
+
+    // 3. Validate payment details BEFORE any DB write
+    let payments: IPaymentMethod[];
+    if (paymentDetails === undefined || paymentDetails === null) {
+      payments = [{ method: 'cash', amount: finalTotal }];
+    } else if (!Array.isArray(paymentDetails)) {
+      return NextResponse.json<ApiResponse>(
+        { success: false, message: 'paymentDetails must be an array' },
+        { status: 400 }
+      );
+    } else if (paymentDetails.length === 0) {
+      if (finalTotal === 0) {
+        // 100% discounted sale still creates a 0-amount record so ledger stays consistent
+        payments = [{ method: 'cash', amount: 0 }];
+      } else {
+        return NextResponse.json<ApiResponse>(
+          { success: false, message: 'At least one payment method is required' },
+          { status: 400 }
+        );
+      }
+    } else {
+      payments = [];
+      for (const p of paymentDetails) {
+        if (!p || typeof p !== 'object') {
+          return NextResponse.json<ApiResponse>(
+            { success: false, message: 'Invalid payment entry' },
+            { status: 400 }
+          );
+        }
+        const method = typeof (p as { method?: unknown }).method === 'string'
+          ? (p as { method: string }).method.trim().toLowerCase()
+          : '';
+        const amount = parseFiniteNumber((p as { amount?: unknown }).amount);
+
+        if (!VALID_PAYMENT_METHODS.has(method)) {
+          return NextResponse.json<ApiResponse>(
+            { success: false, message: `Invalid payment method "${method}"` },
+            { status: 400 }
+          );
+        }
+        if (amount === null || amount < 0 || (finalTotal > 0 && amount === 0)) {
+          return NextResponse.json<ApiResponse>(
+            { success: false, message: `Invalid payment amount for ${method}` },
+            { status: 400 }
+          );
+        }
+
+        payments.push({
+          method: method as IPaymentMethod['method'],
+          amount: roundCurrency(amount),
+        });
+      }
+    }
+
+    const paymentSum = roundCurrency(payments.reduce((sum, p) => sum + p.amount, 0));
+    if (Math.abs(paymentSum - finalTotal) > 0.01) {
+      return NextResponse.json<ApiResponse>(
+        {
+          success: false,
+          message: `Payment total (₦${paymentSum.toLocaleString()}) must equal sale total (₦${finalTotal.toLocaleString()})`,
+        },
+        { status: 400 }
+      );
+    }
+
+    // 4. Validate credit requirement upfront (BEFORE inserting any Sales or mutating stock!)
+    const totalCreditAmount = roundCurrency(
+      payments.filter((p) => p.method === 'credit').reduce((sum, p) => sum + p.amount, 0)
+    );
+    if (totalCreditAmount > 0 && !trimmedCustomerName) {
+      return NextResponse.json<ApiResponse>(
+        { success: false, message: 'Customer name is required for credit sales' },
+        { status: 400 }
+      );
+    }
+
+    // 5. Atomically deduct carton stocks with conditional $gte guard to prevent negative inventory races
+    for (const [stockname, totalQty] of requiredCartonTotals) {
+      const updatedStock = await Stock.findOneAndUpdate(
+        { stockname, stockquantity: { $gte: totalQty } },
+        { $inc: { stockquantity: -totalQty } },
+        { new: true }
+      );
+      if (!updatedStock) {
+        // Roll back any prior stock decrements from this request
+        for (const prev of decrementedStocks) {
+          await Stock.findOneAndUpdate(
+            { stockname: prev.stockname },
+            { $inc: { stockquantity: prev.quantity } }
+          );
+        }
+        return NextResponse.json<ApiResponse>(
+          { success: false, message: `Insufficient stock for ${stockname} (concurrent update)` },
+          { status: 409 }
+        );
+      }
+      decrementedStocks.push({ stockname, quantity: totalQty });
+    }
+
+    // 6. Generate shared ID and atomic sale number
+    const sharedId = generateSharedId();
+    const nextSaleNo = await getNextSaleNo();
     const now = new Date();
-    const saledate = `${now.getDate()}-${now.getMonth() + 1}-${now.getFullYear()}`;
-    const hours = now.getHours();
-    const minutes = now.getMinutes().toString().padStart(2, '0');
-    const ampm = hours >= 12 ? 'PM' : 'AM';
-    const displayHours = hours % 12 || 12;
-    const saletime = `${displayHours}:${minutes} ${ampm}`;
+    const saledate = formatDateDMY(now);
+    const saletime = formatTime12h(now);
     const datentime = now.toLocaleString('en-US', {
       weekday: 'long',
       year: 'numeric',
@@ -112,82 +324,75 @@ export async function POST(request: NextRequest) {
       day: 'numeric',
       hour: 'numeric',
       minute: 'numeric',
-      second: 'numeric'
+      second: 'numeric',
     });
 
-    // Split sales by payment method
-    const salesRecords = [];
-    const payments: IPaymentMethod[] = paymentDetails || [{ method: 'cash', amount: finalTotal }];
-    
-    for (const payment of payments) {
-      let runningTotal = 0;
-      for (let i = 0; i < data.length; i++) {
-        const item = data[i];
-        const productTotal = parseFloat(item.Column3);
-        let splitAmount = Math.round((productTotal / subtotal) * parseFloat(payment.amount.toString()));
-        
-        if (i === data.length - 1) {
-          splitAmount = parseFloat(payment.amount.toString()) - runningTotal;
+    // 7. Upsert customer atomically with case-insensitive collation
+    let customerId: string | undefined;
+    if (trimmedCustomerName) {
+      const customer = await Customer.findOneAndUpdate(
+        { name: trimmedCustomerName },
+        {
+          $inc: { totalPurchases: finalTotal },
+          $set: { lastPurchaseDate: now },
+          $setOnInsert: { name: trimmedCustomerName },
+        },
+        {
+          upsert: true,
+          new: true,
+          collation: { locale: 'en', strength: 2 },
         }
-        runningTotal += splitAmount;
+      );
+      customerId = customer._id?.toString();
+    }
 
+    // 8. Build sales records with exact non-negative proportional split allocation
+    const itemTotals = normalizedItems.map((i) => i.total);
+    const salesRecords = [];
+
+    for (let pIdx = 0; pIdx < payments.length; pIdx++) {
+      const payment = payments[pIdx];
+      const shares = allocatePaymentShares(itemTotals, payment.amount);
+
+      for (let i = 0; i < normalizedItems.length; i++) {
+        const item = normalizedItems[i];
         salesRecords.push({
-          productname: item.Column0,
-          productprice: item.Column1,
-          productquantity: item.Column2,
-          producttotal: splitAmount,
+          productname: item.name,
+          productprice: item.price,
+          productquantity: item.quantity,
+          producttotal: shares[i],
           paymentmethod: payment.method,
           seller,
           sharedid: sharedId,
           saledate,
           saletime,
-          saletype: item.saletype || 'Cartons',
+          saletype: item.saletype,
           datentime,
           regtime: now,
           sale_no: nextSaleNo,
-          discount: discountAmount,
-          subtotal,
-          customerName: customerName?.trim(),
-          customerId
+          discount: pIdx === 0 && i === 0 ? discountAmount : 0,
+          subtotal: pIdx === 0 && i === 0 ? subtotal : item.total,
+          customerName: trimmedCustomerName || undefined,
+          customerId,
         });
       }
     }
 
-    // Save sales
+    // 9. Persist sales and optional credit record
     await Sales.insertMany(salesRecords);
 
-    // Create credit record if payment includes credit
-    const creditPayment = payments.find(p => p.method === 'credit');
-    if (creditPayment && creditPayment.amount > 0) {
-      if (!customerName || !customerName.trim()) {
-        return NextResponse.json<ApiResponse>({
-          success: false,
-          message: 'Customer name is required for credit sales'
-        }, { status: 400 });
-      }
-
+    if (totalCreditAmount > 0) {
       await Credit.create({
         customerId: customerId || '',
-        customerName: customerName.trim(),
+        customerName: trimmedCustomerName,
         saleId: sharedId,
-        amount: creditPayment.amount,
+        amount: totalCreditAmount,
         amountPaid: 0,
-        amountRemaining: creditPayment.amount,
+        amountRemaining: totalCreditAmount,
         status: 'pending',
         saleDate: saledate,
-        payments: []
+        payments: [],
       });
-    }
-
-    // Update stock only for Carton sales
-    for (const item of data) {
-      const saleType = item.saletype || 'Cartons';
-      if (saleType === 'Cartons') {
-        await Stock.findOneAndUpdate(
-          { stockname: item.Column0 },
-          { $inc: { stockquantity: -parseFloat(item.Column2) } }
-        );
-      }
     }
 
     return NextResponse.json<ApiResponse>({
@@ -199,26 +404,31 @@ export async function POST(request: NextRequest) {
         subtotal,
         discount: discountAmount,
         total: finalTotal,
-        customerName,
-        datentime
-      }
+        customerName: trimmedCustomerName || undefined,
+        datentime,
+      },
     });
+  } catch (error: unknown) {
+    // Compensating rollback of stock decrements if insertMany/Credit failed
+    for (const prev of decrementedStocks) {
+      try {
+        await Stock.findOneAndUpdate(
+          { stockname: prev.stockname },
+          { $inc: { stockquantity: prev.quantity } }
+        );
+      } catch {
+        // best-effort rollback
+      }
+    }
 
-  } catch (error: any) {
     console.error('Sales creation error:', error);
-    return NextResponse.json<ApiResponse>({
-      success: false,
-      message: 'Internal server error',
-      error: error.message
-    }, { status: 500 });
+    return NextResponse.json<ApiResponse>(
+      { success: false, message: 'Internal server error' },
+      { status: 500 }
+    );
   }
 }
 
 function generateSharedId(): string {
-  const characters = 'abcdefghijklmnopqrstuvwxyz0123456789';
-  let result = '';
-  for (let i = 0; i < 13; i++) {
-    result += characters.charAt(Math.floor(Math.random() * characters.length));
-  }
-  return result;
+  return crypto.randomBytes(7).toString('hex').slice(0, 13);
 }

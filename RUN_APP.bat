@@ -13,10 +13,10 @@ if %errorlevel% equ 0 (
     exit
 )
 
-if not exist "node_modules\" npm install --silent
-if not exist ".next\" npm run build
+if not exist "node_modules\" call npm install --silent
+if not exist ".next\" call npm run build
 
 echo Server starting at http://localhost:3000
 start /b cmd /c "timeout /t 3 >nul && start chrome http://localhost:3000"
 
-npm run start
+call npm run start

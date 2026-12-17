@@ -1,174 +1,295 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import Navigation from '@/components/Navigation';
 import { SearchableSelect } from '@/components/SearchableSelect';
-import { Calendar, Search, Loader2, Download, X, ArrowUpDown, ArrowUp, ArrowDown, ChevronLeft, ChevronRight } from 'lucide-react';
+import { usePageGuard } from '@/lib/auth/usePageGuard';
+import {
+  Calendar,
+  Search,
+  Loader2,
+  Download,
+  X,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react';
 import { useToast } from '@/components/Toast';
 
+interface SaleRecord {
+  _id?: string;
+  sale_no?: number;
+  productname?: string;
+  productprice?: string | number;
+  productquantity?: string | number;
+  producttotal?: string | number;
+  paymentmethod?: string;
+  saletype?: string;
+  seller?: string;
+  saledate?: string;
+  regtime?: string;
+}
+
+interface FilterState {
+  date: string;
+  seller: string;
+  saletype: string;
+  paymentmethod: string;
+}
+
+const DEFAULT_FILTERS: FilterState = {
+  date: '',
+  seller: '',
+  saletype: 'all',
+  paymentmethod: '',
+};
+
+function parseDMYTimestamp(saledate?: string, regtime?: string): number {
+  if (regtime) {
+    const t = new Date(regtime).getTime();
+    if (Number.isFinite(t)) return t;
+  }
+  if (!saledate) return 0;
+  const parts = saledate.split('-').map((p) => parseInt(p, 10));
+  if (parts.length === 3 && parts.every(Number.isFinite)) {
+    return new Date(parts[2], parts[1] - 1, parts[0]).getTime();
+  }
+  return 0;
+}
+
 export default function SalesHistoryPage() {
+  const { isAuthorized, loading: authLoading } = usePageGuard({
+    requiredPermission: 'canViewSales',
+    redirectTo: '/dashboard',
+  });
   const { showToast, ToastContainer } = useToast();
-  const [sales, setSales] = useState<any[]>([]);
+
+  const [sales, setSales] = useState<SaleRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [sellers, setSellers] = useState<string[]>([]);
-  const [sortConfig, setSortConfig] = useState<{key: string, direction: 'asc' | 'desc'}>({ key: 'sale_no', direction: 'desc' });
+  const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' }>({
+    key: 'sale_no',
+    direction: 'desc',
+  });
   const [currentPage, setCurrentPage] = useState(1);
+  const [pageInput, setPageInput] = useState('1');
   const [itemsPerPage, setItemsPerPage] = useState(100);
   const [totalSales, setTotalSales] = useState(0);
-  const [totalPages, setTotalPages] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
   const [totalAmount, setTotalAmount] = useState(0);
-  const [filters, setFilters] = useState({
-    date: '',
-    seller: '',
-    saletype: 'all',
-    paymentmethod: ''
-  });
+  const [draftFilters, setDraftFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const [appliedFilters, setAppliedFilters] = useState<FilterState>(DEFAULT_FILTERS);
 
   useEffect(() => {
-    fetchSellers();
-  }, []);
+    if (!isAuthorized) return;
+    let active = true;
+
+    const fetchSellers = async () => {
+      try {
+        const res = await fetch('/api/users/list');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (active && Array.isArray(data.users)) {
+          setSellers(
+            data.users
+              .map((u: { email?: string }) => u.email)
+              .filter((e: unknown): e is string => typeof e === 'string' && e.length > 0)
+          );
+        }
+      } catch {
+        if (active) showToast('Failed to load sellers', 'error');
+      }
+    };
+
+    void fetchSellers();
+    return () => {
+      active = false;
+    };
+  }, [isAuthorized, showToast]);
 
   useEffect(() => {
-    fetchSales();
-  }, [currentPage, itemsPerPage]);
+    if (!isAuthorized) return;
+    let active = true;
+    const controller = new AbortController();
 
-  const fetchSellers = async () => {
-    try {
-      const res = await fetch('/api/users/list');
-      const data = await res.json();
-      setSellers(data.users?.map((u: any) => u.email) || []);
-    } catch (error) {
-      showToast('Failed to load sellers', 'error');
-    }
-  };
+    const fetchSales = async () => {
+      setLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (appliedFilters.date) params.append('date', appliedFilters.date);
+        if (appliedFilters.seller) params.append('seller', appliedFilters.seller);
+        if (appliedFilters.saletype && appliedFilters.saletype !== 'all') {
+          params.append('saletype', appliedFilters.saletype);
+        }
+        if (appliedFilters.paymentmethod) {
+          params.append('paymentmethod', appliedFilters.paymentmethod);
+        }
+        params.append('page', currentPage.toString());
+        params.append('limit', itemsPerPage.toString());
 
-  const fetchSales = async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (filters.date) params.append('date', filters.date);
-      if (filters.seller) params.append('seller', filters.seller);
-      if (filters.saletype && filters.saletype !== 'all') params.append('saletype', filters.saletype);
-      if (filters.paymentmethod) params.append('paymentmethod', filters.paymentmethod);
-      
-      // Add pagination params
-      params.append('page', currentPage.toString());
-      params.append('limit', itemsPerPage.toString());
+        const res = await fetch(`/api/sales/list?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!active) return;
 
-      const res = await fetch(`/api/sales/list?${params.toString()}`);
-      const data = await res.json();
-      
-      setSales(data.sales || []);
-      setTotalSales(data.pagination?.total || 0);
-      setTotalPages(data.pagination?.totalPages || 0);
-      setTotalAmount(data.pagination?.totalAmount || 0);
-    } catch (error) {
-      showToast('Failed to load sales', 'error');
-    } finally {
-      setLoading(false);
-    }
-  };
+        if (!res.ok) {
+          showToast(data.error || 'Failed to load sales', 'error');
+          return;
+        }
 
-  const sortSales = (salesData: any[], key: string, direction: 'asc' | 'desc') => {
-    return [...salesData].sort((a, b) => {
-      let aVal = a[key];
-      let bVal = b[key];
+        setSales(Array.isArray(data.sales) ? data.sales : []);
+        setTotalSales(Number(data.pagination?.total) || 0);
+        setTotalPages(Math.max(1, Number(data.pagination?.totalPages) || 1));
+        setTotalAmount(Number(data.pagination?.totalAmount) || 0);
+      } catch (err) {
+        if (!active || (err instanceof DOMException && err.name === 'AbortError')) return;
+        showToast('Failed to load sales', 'error');
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
 
-      // Handle numeric fields
-      if (key === 'sale_no' || key === 'productprice' || key === 'productquantity' || key === 'producttotal') {
-        aVal = parseFloat(aVal) || 0;
-        bVal = parseFloat(bVal) || 0;
+    void fetchSales();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [isAuthorized, currentPage, itemsPerPage, appliedFilters, showToast]);
+
+  const sortedSales = useMemo(() => {
+    const { key, direction } = sortConfig;
+    const mult = direction === 'asc' ? 1 : -1;
+
+    return [...sales].sort((a, b) => {
+      if (key === 'saledate') {
+        const aTime = parseDMYTimestamp(a.saledate, a.regtime);
+        const bTime = parseDMYTimestamp(b.saledate, b.regtime);
+        return (aTime - bTime) * mult;
       }
 
-      if (aVal < bVal) return direction === 'asc' ? -1 : 1;
-      if (aVal > bVal) return direction === 'asc' ? 1 : -1;
-      return 0;
+      if (
+        key === 'sale_no' ||
+        key === 'productprice' ||
+        key === 'productquantity' ||
+        key === 'producttotal'
+      ) {
+        const aNum = parseFloat(String(a[key] ?? 0)) || 0;
+        const bNum = parseFloat(String(b[key] ?? 0)) || 0;
+        return (aNum - bNum) * mult;
+      }
+
+      const aStr = String((a as Record<string, unknown>)[key] ?? '').toLowerCase();
+      const bStr = String((b as Record<string, unknown>)[key] ?? '').toLowerCase();
+      return aStr.localeCompare(bStr) * mult;
     });
-  };
+  }, [sales, sortConfig]);
 
   const handleSort = (key: string) => {
-    let direction: 'asc' | 'desc' = 'asc';
-    
-    if (sortConfig.key === key && sortConfig.direction === 'asc') {
-      direction = 'desc';
-    }
-    
-    setSortConfig({ key, direction });
-    const sortedSales = sortSales(sales, key, direction);
-    setSales(sortedSales);
+    setSortConfig((prev) => ({
+      key,
+      direction: prev.key === key && prev.direction === 'asc' ? 'desc' : 'asc',
+    }));
   };
 
   const getSortIcon = (key: string) => {
     if (sortConfig.key !== key) {
       return <ArrowUpDown className="h-4 w-4 opacity-50" />;
     }
-    return sortConfig.direction === 'asc' ? 
-      <ArrowUp className="h-4 w-4" /> : 
-      <ArrowDown className="h-4 w-4" />;
+    return sortConfig.direction === 'asc' ? (
+      <ArrowUp className="h-4 w-4" />
+    ) : (
+      <ArrowDown className="h-4 w-4" />
+    );
   };
 
-  // Pagination logic - now using server-side data
   const startIndex = (currentPage - 1) * itemsPerPage;
-  const endIndex = startIndex + sales.length;
-  const currentSales = sales; // Already paginated from server
+  const endIndex = startIndex + sortedSales.length;
 
   const goToPage = (page: number) => {
-    setCurrentPage(Math.max(1, Math.min(page, totalPages)));
+    const clamped = Math.max(1, Math.min(page, totalPages));
+    setCurrentPage(clamped);
+    setPageInput(String(clamped));
+  };
+
+  const commitPageInput = () => {
+    const parsed = parseInt(pageInput, 10);
+    if (Number.isFinite(parsed)) {
+      goToPage(parsed);
+    } else {
+      setPageInput(String(currentPage));
+    }
   };
 
   const getPageNumbers = () => {
-    const pages = [];
+    const pages: Array<number | string> = [];
     const maxVisible = 5;
-    
+
     if (totalPages <= maxVisible) {
-      for (let i = 1; i <= totalPages; i++) {
-        pages.push(i);
-      }
+      for (let i = 1; i <= totalPages; i++) pages.push(i);
+    } else if (currentPage <= 3) {
+      for (let i = 1; i <= 4; i++) pages.push(i);
+      pages.push('...');
+      pages.push(totalPages);
+    } else if (currentPage >= totalPages - 2) {
+      pages.push(1);
+      pages.push('...');
+      for (let i = totalPages - 3; i <= totalPages; i++) pages.push(i);
     } else {
-      if (currentPage <= 3) {
-        for (let i = 1; i <= 4; i++) pages.push(i);
-        pages.push('...');
-        pages.push(totalPages);
-      } else if (currentPage >= totalPages - 2) {
-        pages.push(1);
-        pages.push('...');
-        for (let i = totalPages - 3; i <= totalPages; i++) pages.push(i);
-      } else {
-        pages.push(1);
-        pages.push('...');
-        for (let i = currentPage - 1; i <= currentPage + 1; i++) pages.push(i);
-        pages.push('...');
-        pages.push(totalPages);
-      }
+      pages.push(1);
+      pages.push('...');
+      for (let i = currentPage - 1; i <= currentPage + 1; i++) pages.push(i);
+      pages.push('...');
+      pages.push(totalPages);
     }
     return pages;
   };
 
-  const handleFilterChange = (key: string, value: string) => {
-    setFilters(prev => ({ ...prev, [key]: value }));
+  const handleFilterChange = (key: keyof FilterState, value: string) => {
+    setDraftFilters((prev) => ({ ...prev, [key]: value }));
   };
 
   const applyFilters = () => {
     setCurrentPage(1);
-    fetchSales();
+    setPageInput('1');
+    setAppliedFilters({ ...draftFilters });
   };
 
   const clearFilters = () => {
-    setFilters({
-      date: '',
-      seller: '',
-      saletype: 'all',
-      paymentmethod: ''
-    });
+    setDraftFilters(DEFAULT_FILTERS);
+    setAppliedFilters(DEFAULT_FILTERS);
     setCurrentPage(1);
+    setPageInput('1');
     showToast('Filters cleared', 'success');
   };
 
-  const hasActiveFilters = () => {
-    return filters.date || filters.seller || filters.saletype !== 'all' || filters.paymentmethod;
-  };
+  const hasActiveFilters = Boolean(
+    appliedFilters.date ||
+      appliedFilters.seller ||
+      appliedFilters.saletype !== 'all' ||
+      appliedFilters.paymentmethod
+  );
 
-  const sellerOptions = sellers.map(s => ({ value: s, label: s }));
+  const hasDraftOrAppliedFilters =
+    hasActiveFilters ||
+    Boolean(
+      draftFilters.date ||
+        draftFilters.seller ||
+        draftFilters.saletype !== 'all' ||
+        draftFilters.paymentmethod
+    );
+
+  if (authLoading || !isAuthorized) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-blue-600" />
+      </div>
+    );
+  }
+
+  const sellerOptions = sellers.map((s) => ({ value: s, label: s }));
 
   return (
     <>
@@ -176,13 +297,16 @@ export default function SalesHistoryPage() {
       <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-50">
         <Navigation />
         <div className="container mx-auto px-4 py-8">
-          <h1 className="text-4xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent mb-8">Sales History</h1>
+          <h1 className="text-4xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent mb-8">
+            Sales History
+          </h1>
 
           <div className="bg-white rounded-2xl shadow-lg p-6 mb-6">
             <div className="flex justify-between items-center mb-4">
               <h2 className="text-xl font-semibold text-gray-800">Filters</h2>
-              {hasActiveFilters() && (
+              {hasDraftOrAppliedFilters && (
                 <button
+                  type="button"
                   onClick={clearFilters}
                   className="text-sm text-red-600 hover:text-red-800 font-semibold flex items-center gap-1"
                 >
@@ -195,10 +319,10 @@ export default function SalesHistoryPage() {
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-2">Date</label>
                 <div className="relative">
-                  <input 
+                  <input
                     type="date"
                     className="w-full px-4 py-3 border border-gray-300 rounded-lg"
-                    value={filters.date}
+                    value={draftFilters.date}
                     onChange={(e) => handleFilterChange('date', e.target.value)}
                   />
                   <Calendar className="absolute right-3 top-3 h-5 w-5 text-gray-400 pointer-events-none" />
@@ -209,7 +333,7 @@ export default function SalesHistoryPage() {
                 <label className="block text-sm font-semibold text-gray-700 mb-2">Seller</label>
                 <SearchableSelect
                   options={[{ value: '', label: 'All Sellers' }, ...sellerOptions]}
-                  value={filters.seller}
+                  value={draftFilters.seller}
                   onChange={(value) => handleFilterChange('seller', value)}
                   placeholder="Select Seller"
                 />
@@ -217,9 +341,9 @@ export default function SalesHistoryPage() {
 
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-2">Sale Type</label>
-                <select 
+                <select
                   className="w-full px-4 py-3 border border-gray-300 rounded-lg"
-                  value={filters.saletype}
+                  value={draftFilters.saletype}
                   onChange={(e) => handleFilterChange('saletype', e.target.value)}
                 >
                   <option value="all">All</option>
@@ -229,10 +353,12 @@ export default function SalesHistoryPage() {
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Payment Method</label>
-                <select 
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Payment Method
+                </label>
+                <select
                   className="w-full px-4 py-3 border border-gray-300 rounded-lg"
-                  value={filters.paymentmethod}
+                  value={draftFilters.paymentmethod}
                   onChange={(e) => handleFilterChange('paymentmethod', e.target.value)}
                 >
                   <option value="">All</option>
@@ -245,14 +371,16 @@ export default function SalesHistoryPage() {
             </div>
 
             <div className="flex flex-col sm:flex-row gap-3">
-              <button 
+              <button
+                type="button"
                 onClick={applyFilters}
                 className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 transition-all font-semibold"
               >
                 <Search className="h-5 w-5" />
                 Apply Filters
               </button>
-              <button 
+              <button
+                type="button"
                 onClick={() => showToast('Export feature coming soon!', 'warning')}
                 className="flex-1 sm:flex-none flex items-center justify-center gap-2 bg-green-600 text-white px-6 py-3 rounded-lg hover:bg-green-700 transition-all font-semibold"
               >
@@ -273,10 +401,14 @@ export default function SalesHistoryPage() {
                 <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4">
                   <div>
                     <span className="text-xl font-semibold text-gray-800">
-                      {hasActiveFilters() ? 'Filtered Sales Total:' : 'Total Sales:'}
+                      {hasActiveFilters ? 'Filtered Sales Total:' : 'Total Sales:'}
                     </span>
                     <p className="text-sm text-gray-600 mt-1">
-                      Showing {startIndex + 1}-{endIndex} of {totalSales.toLocaleString()} transaction{totalSales !== 1 ? 's' : ''}
+                      {totalSales === 0
+                        ? 'Showing 0 transactions'
+                        : `Showing ${startIndex + 1}-${endIndex} of ${totalSales.toLocaleString()} transaction${
+                            totalSales !== 1 ? 's' : ''
+                          }`}
                     </p>
                   </div>
                   <div className="flex items-center gap-4">
@@ -287,6 +419,7 @@ export default function SalesHistoryPage() {
                         onChange={(e) => {
                           setItemsPerPage(Number(e.target.value));
                           setCurrentPage(1);
+                          setPageInput('1');
                         }}
                         className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
                       >
@@ -296,28 +429,29 @@ export default function SalesHistoryPage() {
                         <option value={500}>500</option>
                       </select>
                     </div>
-                    <span className="text-3xl font-bold text-blue-600">₦{totalAmount.toLocaleString()}</span>
+                    <span className="text-3xl font-bold text-blue-600">
+                      ₦{totalAmount.toLocaleString()}
+                    </span>
                   </div>
                 </div>
               </div>
 
               <div className="bg-white rounded-2xl shadow-lg overflow-hidden">
-                {/* Mobile Card View */}
                 <div className="md:hidden">
-                  {currentSales.length === 0 ? (
-                    <div className="p-8 text-center text-gray-500">
-                      No sales found
-                    </div>
+                  {sortedSales.length === 0 ? (
+                    <div className="p-8 text-center text-gray-500">No sales found</div>
                   ) : (
                     <div className="divide-y">
-                      {currentSales.map((sale: any, i) => (
-                        <div key={i} className="p-4 hover:bg-gray-50">
+                      {sortedSales.map((sale, i) => (
+                        <div key={sale._id || `${sale.sale_no}-${i}`} className="p-4 hover:bg-gray-50">
                           <div className="flex justify-between items-start mb-2">
                             <div>
                               <p className="font-semibold text-gray-900">{sale.productname}</p>
                               <p className="text-xs text-gray-500">Sale #{sale.sale_no}</p>
                             </div>
-                            <span className="text-lg font-bold text-blue-600">₦{parseFloat(sale.producttotal).toLocaleString()}</span>
+                            <span className="text-lg font-bold text-blue-600">
+                              ₦{(parseFloat(String(sale.producttotal)) || 0).toLocaleString()}
+                            </span>
                           </div>
                           <div className="grid grid-cols-2 gap-2 text-sm">
                             <div>
@@ -326,11 +460,19 @@ export default function SalesHistoryPage() {
                             </div>
                             <div>
                               <span className="text-gray-600">Price:</span>
-                              <span className="ml-1 font-medium">₦{parseFloat(sale.productprice).toLocaleString()}</span>
+                              <span className="ml-1 font-medium">
+                                ₦{(parseFloat(String(sale.productprice)) || 0).toLocaleString()}
+                              </span>
                             </div>
                             <div>
                               <span className="text-gray-600">Type:</span>
-                              <span className={`ml-1 px-2 py-0.5 rounded-full text-xs ${sale.saletype === 'Cartons' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
+                              <span
+                                className={`ml-1 px-2 py-0.5 rounded-full text-xs ${
+                                  sale.saletype === 'Cartons'
+                                    ? 'bg-blue-100 text-blue-700'
+                                    : 'bg-purple-100 text-purple-700'
+                                }`}
+                              >
                                 {sale.saletype}
                               </span>
                             </div>
@@ -351,116 +493,69 @@ export default function SalesHistoryPage() {
                   )}
                 </div>
 
-                {/* Desktop Table View */}
                 <div className="hidden md:block overflow-x-auto">
                   <table className="w-full">
                     <thead className="bg-gradient-to-r from-blue-600 to-indigo-600 text-white">
                       <tr>
-                        <th 
-                          onClick={() => handleSort('sale_no')} 
-                          className="px-4 py-4 text-left text-sm font-semibold cursor-pointer hover:bg-blue-700 transition-colors"
-                        >
-                          <div className="flex items-center gap-2">
-                            Sale #
-                            {getSortIcon('sale_no')}
-                          </div>
-                        </th>
-                        <th 
-                          onClick={() => handleSort('productname')} 
-                          className="px-4 py-4 text-left text-sm font-semibold cursor-pointer hover:bg-blue-700 transition-colors"
-                        >
-                          <div className="flex items-center gap-2">
-                            Product
-                            {getSortIcon('productname')}
-                          </div>
-                        </th>
-                        <th 
-                          onClick={() => handleSort('productprice')} 
-                          className="px-4 py-4 text-left text-sm font-semibold cursor-pointer hover:bg-blue-700 transition-colors"
-                        >
-                          <div className="flex items-center gap-2">
-                            Price
-                            {getSortIcon('productprice')}
-                          </div>
-                        </th>
-                        <th 
-                          onClick={() => handleSort('productquantity')} 
-                          className="px-4 py-4 text-left text-sm font-semibold cursor-pointer hover:bg-blue-700 transition-colors"
-                        >
-                          <div className="flex items-center gap-2">
-                            Quantity
-                            {getSortIcon('productquantity')}
-                          </div>
-                        </th>
-                        <th 
-                          onClick={() => handleSort('producttotal')} 
-                          className="px-4 py-4 text-left text-sm font-semibold cursor-pointer hover:bg-blue-700 transition-colors"
-                        >
-                          <div className="flex items-center gap-2">
-                            Total
-                            {getSortIcon('producttotal')}
-                          </div>
-                        </th>
-                        <th 
-                          onClick={() => handleSort('paymentmethod')} 
-                          className="px-4 py-4 text-left text-sm font-semibold cursor-pointer hover:bg-blue-700 transition-colors"
-                        >
-                          <div className="flex items-center gap-2">
-                            Payment
-                            {getSortIcon('paymentmethod')}
-                          </div>
-                        </th>
-                        <th 
-                          onClick={() => handleSort('saletype')} 
-                          className="px-4 py-4 text-left text-sm font-semibold cursor-pointer hover:bg-blue-700 transition-colors"
-                        >
-                          <div className="flex items-center gap-2">
-                            Type
-                            {getSortIcon('saletype')}
-                          </div>
-                        </th>
-                        <th 
-                          onClick={() => handleSort('seller')} 
-                          className="px-4 py-4 text-left text-sm font-semibold cursor-pointer hover:bg-blue-700 transition-colors"
-                        >
-                          <div className="flex items-center gap-2">
-                            Seller
-                            {getSortIcon('seller')}
-                          </div>
-                        </th>
-                        <th 
-                          onClick={() => handleSort('saledate')} 
-                          className="px-4 py-4 text-left text-sm font-semibold cursor-pointer hover:bg-blue-700 transition-colors"
-                        >
-                          <div className="flex items-center gap-2">
-                            Date
-                            {getSortIcon('saledate')}
-                          </div>
-                        </th>
+                        {[
+                          ['sale_no', 'Sale #'],
+                          ['productname', 'Product'],
+                          ['productprice', 'Price'],
+                          ['productquantity', 'Quantity'],
+                          ['producttotal', 'Total'],
+                          ['paymentmethod', 'Payment'],
+                          ['saletype', 'Type'],
+                          ['seller', 'Seller'],
+                          ['saledate', 'Date'],
+                        ].map(([colKey, label]) => (
+                          <th
+                            key={colKey}
+                            onClick={() => handleSort(colKey)}
+                            className="px-4 py-4 text-left text-sm font-semibold cursor-pointer hover:bg-blue-700 transition-colors"
+                          >
+                            <div className="flex items-center gap-2">
+                              {label}
+                              {getSortIcon(colKey)}
+                            </div>
+                          </th>
+                        ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {sales.length === 0 ? (
+                      {sortedSales.length === 0 ? (
                         <tr>
                           <td colSpan={9} className="px-4 py-8 text-center text-gray-500">
                             No sales found
                           </td>
                         </tr>
                       ) : (
-                        currentSales.map((sale: any, i) => (
-                          <tr key={i} className="border-b hover:bg-gray-50 transition-colors">
+                        sortedSales.map((sale, i) => (
+                          <tr
+                            key={sale._id || `${sale.sale_no}-${i}`}
+                            className="border-b hover:bg-gray-50 transition-colors"
+                          >
                             <td className="px-4 py-3">{sale.sale_no}</td>
                             <td className="px-4 py-3 font-medium">{sale.productname}</td>
-                            <td className="px-4 py-3">₦{parseFloat(sale.productprice).toLocaleString()}</td>
+                            <td className="px-4 py-3">
+                              ₦{(parseFloat(String(sale.productprice)) || 0).toLocaleString()}
+                            </td>
                             <td className="px-4 py-3">{sale.productquantity}</td>
-                            <td className="px-4 py-3 font-semibold">₦{parseFloat(sale.producttotal).toLocaleString()}</td>
+                            <td className="px-4 py-3 font-semibold">
+                              ₦{(parseFloat(String(sale.producttotal)) || 0).toLocaleString()}
+                            </td>
                             <td className="px-4 py-3">
                               <span className="px-2 py-1 bg-green-100 text-green-700 rounded-full text-xs capitalize">
                                 {sale.paymentmethod}
                               </span>
                             </td>
                             <td className="px-4 py-3">
-                              <span className={`px-2 py-1 rounded-full text-xs ${sale.saletype === 'Cartons' ? 'bg-blue-100 text-blue-700' : 'bg-purple-100 text-purple-700'}`}>
+                              <span
+                                className={`px-2 py-1 rounded-full text-xs ${
+                                  sale.saletype === 'Cartons'
+                                    ? 'bg-blue-100 text-blue-700'
+                                    : 'bg-purple-100 text-purple-700'
+                                }`}
+                              >
                                 {sale.saletype}
                               </span>
                             </td>
@@ -473,30 +568,33 @@ export default function SalesHistoryPage() {
                   </table>
                 </div>
 
-                {/* Pagination */}
                 {totalPages > 1 && (
                   <div className="border-t border-gray-200 px-4 py-4 bg-gray-50">
                     <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
                       <div className="text-sm text-gray-600">
                         Page {currentPage} of {totalPages}
                       </div>
-                      
+
                       <div className="flex items-center gap-2">
                         <button
+                          type="button"
                           onClick={() => goToPage(currentPage - 1)}
                           disabled={currentPage === 1}
                           className="px-3 py-2 border border-gray-300 rounded-lg hover:bg-gray-100 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
                         >
                           <ChevronLeft className="h-5 w-5" />
                         </button>
-                        
+
                         <div className="flex gap-1">
-                          {getPageNumbers().map((page, idx) => (
+                          {getPageNumbers().map((page, idx) =>
                             page === '...' ? (
-                              <span key={`ellipsis-${idx}`} className="px-3 py-2 text-gray-500">...</span>
+                              <span key={`ellipsis-${idx}`} className="px-3 py-2 text-gray-500">
+                                ...
+                              </span>
                             ) : (
                               <button
                                 key={page}
+                                type="button"
                                 onClick={() => goToPage(page as number)}
                                 className={`px-3 py-2 rounded-lg transition-all ${
                                   currentPage === page
@@ -507,10 +605,11 @@ export default function SalesHistoryPage() {
                                 {page}
                               </button>
                             )
-                          ))}
+                          )}
                         </div>
-                        
+
                         <button
+                          type="button"
                           onClick={() => goToPage(currentPage + 1)}
                           disabled={currentPage === totalPages}
                           className="px-3 py-2 border border-gray-300 rounded-lg hover:bg-gray-100 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
@@ -518,15 +617,19 @@ export default function SalesHistoryPage() {
                           <ChevronRight className="h-5 w-5" />
                         </button>
                       </div>
-                      
+
                       <div className="flex items-center gap-2">
                         <label className="text-sm text-gray-600">Go to:</label>
                         <input
                           type="number"
                           min={1}
                           max={totalPages}
-                          value={currentPage}
-                          onChange={(e) => goToPage(Number(e.target.value))}
+                          value={pageInput}
+                          onChange={(e) => setPageInput(e.target.value)}
+                          onBlur={commitPageInput}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitPageInput();
+                          }}
                           className="w-20 px-3 py-2 border border-gray-300 rounded-lg text-center"
                         />
                       </div>

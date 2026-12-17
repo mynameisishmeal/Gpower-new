@@ -1,76 +1,117 @@
 'use client';
 
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Save, ArrowLeft, Loader2 } from 'lucide-react';
+import { Save, ArrowLeft, Loader2, AlertCircle } from 'lucide-react';
 import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
+
+interface ProductItem {
+  _id: string;
+  productname: string;
+  productprice: number;
+  productweight: number;
+}
 
 function UpdateProductForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const id = searchParams.get('id');
   const { showToast, ToastContainer } = useToast();
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const { isAuthorized, loading: authLoading, currentUser } = usePageGuard({
+  const { isAuthorized, loading: authLoading } = usePageGuard({
     requiredPermission: 'canManageInventory',
-    redirectTo: '/products'
+    redirectTo: '/products',
   });
 
   const [formData, setFormData] = useState({
     productname: '',
     productprice: '',
-    productweight: ''
+    productweight: '',
   });
   const [submitting, setSubmitting] = useState(false);
-  const [fetchingProduct, setFetchingProduct] = useState(true);
+  const [fetchingProduct, setFetchingProduct] = useState(Boolean(id));
+  const [loadError, setLoadError] = useState<string | null>(
+    id ? null : 'No product ID was provided.'
+  );
 
   useEffect(() => {
-    if (id && isAuthorized) {
-      setFetchingProduct(true);
-      fetch(`/api/products/list`)
-        .then((r) => r.json())
-        .then((data) => {
-          const product = data.products?.find((p: any) => p._id === id);
-          if (product) {
-            setFormData({
-              productname: product.productname,
-              productprice: product.productprice,
-              productweight: product.productweight
-            });
-          } else {
-            showToast('Product not found', 'error');
-          }
-        })
-        .catch(() => showToast('Failed to load product data', 'error'))
-        .finally(() => setFetchingProduct(false));
-    }
-  }, [id, isAuthorized]);
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    if (!id) return;
+
+    let active = true;
+    const loadProduct = async () => {
+      try {
+        const res = await fetch('/api/products/list');
+        const data = await res.json().catch(() => ({}));
+        if (!active) return;
+
+        if (!res.ok) {
+          const message = data.error || 'Failed to load product data';
+          setLoadError(message);
+          showToast(message, 'error');
+          return;
+        }
+
+        const list: ProductItem[] = Array.isArray(data.products) ? data.products : [];
+        const product = list.find((p) => p._id === id);
+        if (product) {
+          setLoadError(null);
+          setFormData({
+            productname: String(product.productname ?? ''),
+            productprice: String(product.productprice ?? ''),
+            productweight: String(product.productweight ?? ''),
+          });
+        } else {
+          setLoadError('Product not found.');
+          showToast('Product not found', 'error');
+        }
+      } catch {
+        if (active) {
+          setLoadError('Failed to load product data.');
+          showToast('Failed to load product data', 'error');
+        }
+      } finally {
+        if (active) setFetchingProduct(false);
+      }
+    };
+
+    void loadProduct();
+    return () => {
+      active = false;
+    };
+  }, [id, isAuthorized, showToast]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAuthorized) {
-      showToast('Access denied: You do not have permission to edit products.', 'error');
+    if (!isAuthorized || !id || loadError) {
+      showToast('Access denied or invalid product.', 'error');
       return;
     }
 
     setSubmitting(true);
+    let redirected = false;
     try {
       const res = await fetch('/api/products/update', {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-email': currentUser?.email || ''
-        },
-        body: JSON.stringify({ id, ...formData })
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, ...formData }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
+        redirected = true;
         showToast('Product updated successfully!', 'success');
-        setTimeout(() => {
+        redirectTimerRef.current = setTimeout(() => {
           router.push('/products');
         }, 600);
       } else {
@@ -79,7 +120,9 @@ function UpdateProductForm() {
     } catch {
       showToast('Network error updating product', 'error');
     } finally {
-      setSubmitting(false);
+      if (!redirected) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -109,8 +152,12 @@ function UpdateProductForm() {
                 <ArrowLeft className="h-5 w-5" />
               </Link>
               <div>
-                <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">Update Product (Kilos)</h1>
-                <p className="text-xs sm:text-sm text-gray-500 mt-0.5">Modify product name, price, and weight</p>
+                <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">
+                  Update Product (Kilos)
+                </h1>
+                <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
+                  Modify product name, price, and weight
+                </p>
               </div>
             </div>
 
@@ -119,10 +166,24 @@ function UpdateProductForm() {
                 <Loader2 className="h-8 w-8 text-blue-600 animate-spin mx-auto mb-2" />
                 <p className="text-sm text-gray-500">Loading product details...</p>
               </div>
+            ) : loadError ? (
+              <div className="py-12 text-center">
+                <AlertCircle className="h-12 w-12 text-red-500 mx-auto mb-3" />
+                <p className="text-gray-800 font-semibold text-lg mb-2">{loadError}</p>
+                <Link
+                  href="/products"
+                  className="inline-flex items-center gap-2 mt-4 bg-blue-600 text-white px-5 py-2.5 rounded-lg font-semibold hover:bg-blue-700 transition"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  Back to Products
+                </Link>
+              </div>
             ) : (
               <form onSubmit={handleSubmit} className="space-y-6">
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">Product Name</label>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Product Name
+                  </label>
                   <input
                     type="text"
                     required
@@ -133,7 +194,9 @@ function UpdateProductForm() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">Price per KG (₦)</label>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Price per KG (₦)
+                  </label>
                   <input
                     type="number"
                     required
@@ -146,7 +209,9 @@ function UpdateProductForm() {
                 </div>
 
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">Weight (KG)</label>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Weight (KG)
+                  </label>
                   <input
                     type="number"
                     required
@@ -164,7 +229,11 @@ function UpdateProductForm() {
                     disabled={submitting}
                     className="flex-1 bg-blue-600 text-white px-6 py-3.5 rounded-lg font-bold hover:bg-blue-700 shadow-sm hover:shadow flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
                   >
-                    {submitting ? <Loader2 className="h-5 w-5 animate-spin" /> : <Save className="h-5 w-5" />}
+                    {submitting ? (
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    ) : (
+                      <Save className="h-5 w-5" />
+                    )}
                     <span>{submitting ? 'Saving Changes...' : 'Update Product'}</span>
                   </button>
                   <Link

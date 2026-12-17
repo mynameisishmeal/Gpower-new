@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import mongoose from 'mongoose';
 import dbConnect from '@/lib/mongodb';
 import Stock from '@/models/Stock';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
@@ -10,13 +11,21 @@ export async function DELETE(request: Request) {
       return auth.response!;
     }
 
-    await dbConnect();
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
 
-    await Stock.findByIdAndDelete(id);
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+      return NextResponse.json({ error: 'Valid stock ID is required' }, { status: 400 });
+    }
+
+    await dbConnect();
+    const deleted = await Stock.findByIdAndDelete(id).lean();
+    if (!deleted) {
+      return NextResponse.json({ error: 'Stock item not found' }, { status: 404 });
+    }
+
     return NextResponse.json({ success: true });
-  } catch (error) {
+  } catch {
     return NextResponse.json({ error: 'Failed to delete stock' }, { status: 500 });
   }
 }

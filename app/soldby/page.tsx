@@ -2,61 +2,183 @@
 
 import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
+import Navigation from '@/components/Navigation';
+import { usePageGuard } from '@/lib/auth/usePageGuard';
+
+interface SaleRow {
+  _id?: string;
+  sale_no?: number;
+  productname: string;
+  productquantity: string | number;
+  producttotal: string | number;
+  saledate: string;
+}
 
 function SoldByContent() {
+  const { isAuthorized, loading: authLoading } = usePageGuard({
+    requiredPermission: 'canViewSales',
+    redirectTo: '/dashboard',
+  });
   const searchParams = useSearchParams();
-  const [sales, setSales] = useState([]);
+  const [sales, setSales] = useState<SaleRow[]>([]);
   const [seller, setSeller] = useState('');
+  const [totalAmount, setTotalAmount] = useState(0);
+  const [totalCount, setTotalCount] = useState(0);
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const sellerParam = searchParams.get('seller');
-    if (sellerParam) {
+    if (!isAuthorized) return;
+    const sellerParam = searchParams.get('seller')?.trim() || '';
+    const controller = new AbortController();
+    let active = true;
+
+    const load = async () => {
       setSeller(sellerParam);
-      fetchSales(sellerParam);
-    }
-  }, [searchParams]);
+      setError(null);
 
-  const fetchSales = async (sellerEmail: string) => {
-    const res = await fetch(`/api/sales/list?seller=${sellerEmail}`);
-    const data = await res.json();
-    setSales(data.sales || []);
-  };
+      if (!sellerParam) {
+        setSales([]);
+        setTotalAmount(0);
+        setTotalCount(0);
+        setTotalPages(1);
+        setLoading(false);
+        return;
+      }
 
-  const calculateTotal = () => {
-    return sales.reduce((sum: number, sale: any) => sum + parseFloat(sale.producttotal || 0), 0);
-  };
+      setLoading(true);
+      try {
+        const res = await fetch(
+          `/api/sales/list?seller=${encodeURIComponent(sellerParam)}&page=${page}&limit=100`,
+          { signal: controller.signal }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!active) return;
+
+        if (!res.ok) {
+          setError(data.error || 'Failed to load seller sales');
+          return;
+        }
+
+        setSales(Array.isArray(data.sales) ? data.sales : []);
+        setTotalAmount(Number(data.pagination?.totalAmount) || 0);
+        setTotalCount(Number(data.pagination?.total) || 0);
+        setTotalPages(Number(data.pagination?.totalPages) || 1);
+      } catch (err) {
+        if (!active || (err instanceof DOMException && err.name === 'AbortError')) return;
+        setError('Unable to reach server');
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    void load();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [searchParams, page, isAuthorized]);
+
+  if (authLoading || !isAuthorized) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-blue-600" />
+      </div>
+    );
+  }
 
   return (
-    <div className="p-6">
-      <h1 className="text-2xl font-bold mb-4">Sales by {seller}</h1>
+    <div className="min-h-screen bg-slate-50">
+      <Navigation />
+      <div className="max-w-6xl mx-auto p-6">
+        <h1 className="text-2xl font-bold mb-2">
+          {seller ? `Sales by ${seller}` : 'Seller Sales Report'}
+        </h1>
+        <p className="text-sm text-gray-600 mb-4">
+          {totalCount.toLocaleString()} total record(s)
+        </p>
 
-      <div className="overflow-x-auto">
-        <table className="w-full border">
-          <thead>
-            <tr className="bg-gray-100">
-              <th className="p-2">Sale #</th>
-              <th className="p-2">Product</th>
-              <th className="p-2">Quantity</th>
-              <th className="p-2">Total</th>
-              <th className="p-2">Date</th>
-            </tr>
-          </thead>
-          <tbody>
-            {sales.map((sale: any, i) => (
-              <tr key={i} className="border-t">
-                <td className="p-2">{sale.sale_no}</td>
-                <td className="p-2">{sale.productname}</td>
-                <td className="p-2">{sale.productquantity}</td>
-                <td className="p-2">₦{parseFloat(sale.producttotal).toFixed(2)}</td>
-                <td className="p-2">{sale.saledate}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+        {error && (
+          <div className="mb-4 rounded-lg bg-red-50 border border-red-200 text-red-700 px-4 py-3 text-sm">
+            {error}
+          </div>
+        )}
 
-      <div className="mt-6 text-xl font-bold">
-        Total: ₦{calculateTotal().toFixed(2)}
+        {!seller ? (
+          <div className="bg-white rounded-xl border p-8 text-center text-gray-500">
+            No seller parameter provided. Pass <code>?seller=email@example.com</code>.
+          </div>
+        ) : loading ? (
+          <div className="p-8 text-center text-gray-500">Loading sales...</div>
+        ) : (
+          <>
+            <div className="overflow-x-auto bg-white rounded-xl shadow border">
+              <table className="w-full">
+                <thead>
+                  <tr className="bg-gray-100 text-left">
+                    <th className="p-3">Sale #</th>
+                    <th className="p-3">Product</th>
+                    <th className="p-3">Quantity</th>
+                    <th className="p-3">Total</th>
+                    <th className="p-3">Date</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sales.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="p-6 text-center text-gray-500">
+                        No sales recorded for {seller}.
+                      </td>
+                    </tr>
+                  ) : (
+                    sales.map((sale, i) => (
+                      <tr key={sale._id || `${sale.sale_no}-${i}`} className="border-t">
+                        <td className="p-3">{sale.sale_no}</td>
+                        <td className="p-3">{sale.productname}</td>
+                        <td className="p-3">{sale.productquantity}</td>
+                        <td className="p-3">
+                          ₦{(parseFloat(String(sale.producttotal)) || 0).toFixed(2)}
+                        </td>
+                        <td className="p-3">{sale.saledate}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {totalPages > 1 && (
+              <div className="mt-4 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  disabled={page <= 1}
+                  className="px-4 py-2 rounded border bg-white disabled:opacity-50"
+                >
+                  Previous
+                </button>
+                <span className="text-sm text-gray-600">
+                  Page {page} of {totalPages}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={page >= totalPages}
+                  className="px-4 py-2 rounded border bg-white disabled:opacity-50"
+                >
+                  Next
+                </button>
+              </div>
+            )}
+
+            <div className="mt-6 text-xl font-bold">
+              Total (All Matching Sales): ₦{totalAmount.toFixed(2)}
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

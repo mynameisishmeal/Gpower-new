@@ -1,7 +1,55 @@
+interface BluetoothRemoteGATTCharacteristicLike {
+  uuid?: string;
+  properties?: {
+    writeWithoutResponse?: boolean;
+    write?: boolean;
+  };
+  writeValueWithoutResponse?: (value: BufferSource) => Promise<void>;
+  writeValueWithResponse?: (value: BufferSource) => Promise<void>;
+  writeValue: (value: BufferSource) => Promise<void>;
+}
+
+interface BluetoothRemoteGATTServiceLike {
+  uuid?: string;
+  getCharacteristic: (uuid: string) => Promise<BluetoothRemoteGATTCharacteristicLike>;
+}
+
+interface BluetoothRemoteGATTServerLike {
+  connected: boolean;
+  connect: () => Promise<BluetoothRemoteGATTServerLike>;
+  disconnect: () => void;
+  getPrimaryService: (uuid: string) => Promise<BluetoothRemoteGATTServiceLike>;
+}
+
+interface BluetoothDeviceLike {
+  id: string;
+  name?: string;
+  gatt?: BluetoothRemoteGATTServerLike;
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+}
+
+interface NavigatorBluetoothLike {
+  requestDevice: (options: {
+    acceptAllDevices: boolean;
+    optionalServices: string[];
+  }) => Promise<BluetoothDeviceLike>;
+}
+
 // Global singleton to persist across React re-renders
-let globalBluetoothDevice: any | null = null;
-let globalCharacteristic: any | null = null;
-let globalGattServer: any | null = null;
+let globalBluetoothDevice: BluetoothDeviceLike | null = null;
+let globalCharacteristic: BluetoothRemoteGATTCharacteristicLike | null = null;
+
+function isBrowser(): boolean {
+  return typeof window !== 'undefined' && typeof localStorage !== 'undefined';
+}
+
+function handleGattDisconnected() {
+  globalCharacteristic = null;
+  if (isBrowser()) {
+    localStorage.removeItem('bluetoothConnected');
+  }
+}
 
 export class BluetoothPrinter {
   private serviceUUID: string;
@@ -12,30 +60,39 @@ export class BluetoothPrinter {
     this.characteristicUUID = characteristicUUID || 'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f';
   }
 
-  // Check if we have a stored connection and try to restore it
   async tryRestoreConnection(): Promise<boolean> {
+    if (!isBrowser()) return false;
+
     const wasConnected = localStorage.getItem('bluetoothConnected') === 'true';
     const deviceId = localStorage.getItem('connectedDeviceId');
-    
+
     if (!wasConnected || !deviceId) {
       return false;
     }
 
-    // Check if global connection still exists
     if (globalBluetoothDevice?.gatt?.connected && globalCharacteristic) {
-      console.log('✅ Using existing Bluetooth connection');
       return true;
     }
 
-    console.log('⚠️ Previous connection lost, need to reconnect manually');
+    // Clear stale flag if the actual GATT session is gone
+    localStorage.removeItem('bluetoothConnected');
     return false;
   }
 
   async connect(): Promise<boolean> {
+    if (!isBrowser()) return false;
+
+    const nav = navigator as Navigator & { bluetooth?: NavigatorBluetoothLike };
+    if (!nav.bluetooth) {
+      console.error('❌ Web Bluetooth API is not available in this browser');
+      return false;
+    }
+
+    let device: BluetoothDeviceLike | null = null;
+    let gattServer: BluetoothRemoteGATTServerLike | null = null;
+
     try {
-      console.log('Requesting Bluetooth device with service UUID:', this.serviceUUID);
-      
-      const requestOptions: any = {
+      const requestOptions = {
         acceptAllDevices: true,
         optionalServices: [
           this.serviceUUID,
@@ -43,91 +100,125 @@ export class BluetoothPrinter {
           '000018f0-0000-1000-8000-00805f9b34fb',
           '49535343-fe7d-4ae5-8fa9-9fafd205e455',
           '0000ff00-0000-1000-8000-00805f9b34fb',
-          '0000180a-0000-1000-8000-00805f9b34fb'
-        ]
+          '0000180a-0000-1000-8000-00805f9b34fb',
+        ],
       };
 
-      globalBluetoothDevice = await (navigator as any).bluetooth.requestDevice(requestOptions);
+      device = await nav.bluetooth.requestDevice(requestOptions);
+      if (!device.gatt) {
+        throw new Error('Selected Bluetooth device does not support GATT');
+      }
 
-      console.log('Device selected:', globalBluetoothDevice.name);
-
-      globalGattServer = await globalBluetoothDevice.gatt!.connect();
-      if (!globalGattServer.connected) {
+      gattServer = await device.gatt.connect();
+      if (!gattServer.connected) {
         throw new Error('Failed to connect to GATT server');
       }
 
-      console.log('GATT server connected');
+      const service = await gattServer.getPrimaryService(this.serviceUUID);
+      const characteristic = await service.getCharacteristic(this.characteristicUUID);
 
-      const service = await globalGattServer.getPrimaryService(this.serviceUUID);
-      console.log('Service obtained:', service.uuid);
-      
-      globalCharacteristic = await service.getCharacteristic(this.characteristicUUID);
-      console.log('Characteristic obtained:', globalCharacteristic.uuid);
+      // Detach listener from any prior device
+      if (globalBluetoothDevice && globalBluetoothDevice.removeEventListener) {
+        globalBluetoothDevice.removeEventListener('gattserverdisconnected', handleGattDisconnected);
+      }
+
+      globalBluetoothDevice = device;
+      globalCharacteristic = characteristic;
+
+      if (globalBluetoothDevice.addEventListener) {
+        globalBluetoothDevice.addEventListener('gattserverdisconnected', handleGattDisconnected);
+      }
 
       localStorage.setItem('bluetoothConnected', 'true');
       localStorage.setItem('connectedDeviceName', globalBluetoothDevice.name || '');
       localStorage.setItem('connectedDeviceId', globalBluetoothDevice.id);
 
-      console.log('✅ Bluetooth connection successful!');
       return true;
     } catch (error) {
       console.error('❌ Bluetooth connection error:', error);
+      // Clean up partially opened GATT connection
+      try {
+        if (gattServer?.connected) {
+          gattServer.disconnect();
+        }
+      } catch {
+        // ignore disconnect failure
+      }
       return false;
     }
   }
 
   async disconnect(): Promise<void> {
+    if (globalBluetoothDevice?.removeEventListener) {
+      globalBluetoothDevice.removeEventListener('gattserverdisconnected', handleGattDisconnected);
+    }
     if (globalBluetoothDevice?.gatt?.connected) {
       globalBluetoothDevice.gatt.disconnect();
     }
     globalBluetoothDevice = null;
     globalCharacteristic = null;
-    globalGattServer = null;
-    localStorage.removeItem('bluetoothConnected');
-    localStorage.removeItem('connectedDeviceName');
-    localStorage.removeItem('connectedDeviceId');
+
+    if (isBrowser()) {
+      localStorage.removeItem('bluetoothConnected');
+      localStorage.removeItem('connectedDeviceName');
+      localStorage.removeItem('connectedDeviceId');
+    }
   }
 
   isConnected(): boolean {
-    // Check both global state and localStorage
-    const hasGlobalConnection = globalBluetoothDevice?.gatt?.connected && globalCharacteristic !== null;
-    const hasStoredConnection = localStorage.getItem('bluetoothConnected') === 'true';
-    
-    return hasGlobalConnection || hasStoredConnection;
+    const live = Boolean(globalBluetoothDevice?.gatt?.connected && globalCharacteristic !== null);
+    if (!live && isBrowser() && localStorage.getItem('bluetoothConnected') === 'true') {
+      localStorage.removeItem('bluetoothConnected');
+    }
+    return live;
   }
 
   getDeviceName(): string | null {
-    return globalBluetoothDevice?.name || localStorage.getItem('connectedDeviceName');
+    if (globalBluetoothDevice?.name) return globalBluetoothDevice.name;
+    if (isBrowser()) return localStorage.getItem('connectedDeviceName');
+    return null;
   }
 
-  async sendData(data: string): Promise<boolean> {
-    console.log('sendData called, characteristic:', globalCharacteristic ? 'available' : 'null');
-    console.log('Device connected:', globalBluetoothDevice?.gatt?.connected);
-    
-    if (!globalCharacteristic) {
-      console.warn('⚠️ Bluetooth characteristic not available - skipping print');
-      return true; // Return true to allow sale to continue
+  async sendData(data: string | Uint8Array): Promise<boolean> {
+    if (!globalBluetoothDevice?.gatt?.connected || !globalCharacteristic) {
+      console.warn('⚠️ Bluetooth printer not connected');
+      return false;
     }
 
     try {
-      console.log('Encoding data, length:', data.length);
-      const encoder = new TextEncoder();
-      const dataArray = encoder.encode(data);
-      const chunkSize = 512;
-      
-      console.log('Sending', Math.ceil(dataArray.length / chunkSize), 'chunks...');
-      
+      let dataArray: Uint8Array;
+      if (typeof data === 'string') {
+        const sanitized = data.replace(/\u20A6/g, 'N');
+        dataArray = new Uint8Array(sanitized.length);
+        for (let i = 0; i < sanitized.length; i++) {
+          dataArray[i] = sanitized.charCodeAt(i) & 0xff;
+        }
+      } else {
+        dataArray = data;
+      }
+
+      // Safe BLE chunk size compatible with thermal receipt printer MTU limits
+      const chunkSize = 100;
+
       for (let i = 0; i < dataArray.length; i += chunkSize) {
         const chunk = dataArray.slice(i, i + chunkSize);
-        await globalCharacteristic.writeValue(chunk);
-        await new Promise(resolve => setTimeout(resolve, 50));
+        if (
+          globalCharacteristic.properties?.writeWithoutResponse &&
+          typeof globalCharacteristic.writeValueWithoutResponse === 'function'
+        ) {
+          await globalCharacteristic.writeValueWithoutResponse(chunk);
+        } else if (typeof globalCharacteristic.writeValueWithResponse === 'function') {
+          await globalCharacteristic.writeValueWithResponse(chunk);
+        } else {
+          await globalCharacteristic.writeValue(chunk);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 40));
       }
-      
-      console.log('✅ Data sent successfully!');
+
       return true;
     } catch (error) {
-      console.error('❌ Error sending data:', error);
-      return true; // Return true to allow sale to continue even if print fails
+      console.error('❌ Error sending Bluetooth data:', error);
+      return false;
     }
   }
 }

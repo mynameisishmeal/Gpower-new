@@ -2,40 +2,51 @@ import { NextRequest, NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import Customer from '@/models/Customer';
 import { ApiResponse } from '@/types';
+import { checkAnyServerPermission } from '@/lib/auth/serverAuth';
+import { escapeRegex } from '@/lib/dateUtils';
 
 export async function GET(request: NextRequest) {
   try {
-    await dbConnect();
-    
-    const searchParams = request.nextUrl.searchParams;
-    const query = searchParams.get('q') || '';
+    const auth = await checkAnyServerPermission(request, [
+      'canViewCustomers',
+      'canManageCustomers',
+      'canSell',
+    ]);
+    if (!auth.authorized) {
+      return auth.response!;
+    }
 
-    if (!query || query.length < 2) {
+    await dbConnect();
+
+    const searchParams = request.nextUrl.searchParams;
+    const rawQuery = (searchParams.get('q') || '').trim();
+
+    if (!rawQuery || rawQuery.length < 2) {
       return NextResponse.json<ApiResponse>({
         success: true,
-        data: []
+        data: [],
       });
     }
 
+    const safeQuery = escapeRegex(rawQuery.slice(0, 100));
+
     const customers = await Customer.find({
-      name: { $regex: query, $options: 'i' }
+      name: { $regex: safeQuery, $options: 'i' },
     })
-    .select('name email phone totalPurchases lastPurchaseDate')
-    .sort({ lastPurchaseDate: -1 })
-    .limit(10)
-    .lean();
+      .select('name email phone totalPurchases lastPurchaseDate')
+      .sort({ lastPurchaseDate: -1 })
+      .limit(10)
+      .lean();
 
     return NextResponse.json<ApiResponse>({
       success: true,
-      data: customers
+      data: customers,
     });
-
-  } catch (error: any) {
+  } catch (error) {
     console.error('Customer search error:', error);
-    return NextResponse.json<ApiResponse>({
-      success: false,
-      message: 'Internal server error',
-      error: error.message
-    }, { status: 500 });
+    return NextResponse.json<ApiResponse>(
+      { success: false, message: 'Failed to search customers' },
+      { status: 500 }
+    );
   }
 }

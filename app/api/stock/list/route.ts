@@ -1,27 +1,37 @@
 import { NextRequest, NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import Stock from '@/models/Stock';
-import { ApiResponse } from '@/types';
+import { checkAnyServerPermission } from '@/lib/auth/serverAuth';
 
 export async function GET(request: NextRequest) {
   try {
+    const auth = await checkAnyServerPermission(request, [
+      'canViewInventory',
+      'canManageInventory',
+      'canSell',
+      'canViewDashboard',
+      'canViewAnalytics',
+    ]);
+    if (!auth.authorized) {
+      return auth.response!;
+    }
+
     await dbConnect();
-    
+
     const stocks = await Stock.find({})
       .select('stockname stockprice stockquantity stockweight')
+      .sort({ stockname: 1 })
       .lean();
 
     return NextResponse.json({
       success: true,
-      stocks: stocks
+      stocks,
     });
-
-  } catch (error: any) {
+  } catch (error) {
     console.error('Stock list error:', error);
-    return NextResponse.json({
-      success: false,
-      message: 'Internal server error',
-      error: error.message
-    }, { status: 500 });
+    return NextResponse.json(
+      { success: false, message: 'Failed to load stock items' },
+      { status: 500 }
+    );
   }
 }

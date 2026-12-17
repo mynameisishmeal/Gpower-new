@@ -2,18 +2,64 @@ name: Release Electron Desktop App
 
 on:
   push:
+    branches:
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
-      version_tag:
-        description: 'Release Tag (e.g. v0.1.1)'
+      force:
+        description: 'Force rebuild even if a GitHub Release for package.json version already exists'
+        type: boolean
         required: false
-        default: ''
+        default: false
+
+concurrency:
+  group: release-desktop-app
+  cancel-in-progress: false
 
 jobs:
+  check:
+    name: Check Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.check_release.outputs.should_release }}
+      version: ${{ steps.check_release.outputs.version }}
+      tag: ${{ steps.check_release.outputs.tag }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check if release is needed
+        id: check_release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE_RELEASE: ${{ inputs.force || false }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}")
+
+          if [ "$HTTP_CODE" = "200" ] && [ "$FORCE_RELEASE" != "true" ]; then
+            echo "Release ${TAG} already exists on GitHub. Skipping Windows build."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release ${TAG} not found (or forced). Proceeding to build & publish (event: ${EVENT_NAME})."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
-    name: Build & Release Windows Installer
+    name: Build & Publish Windows Desktop Update
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
     runs-on: windows-latest
 
     permissions:
@@ -34,27 +80,35 @@ jobs:
 
       - name: Configure .env.local
         shell: bash
+        env:
+          ENV_LOCAL_CONTENT: ${{ secrets.ENV_LOCAL }}
+          SECRET_MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          SECRET_ONLINE_URI: ${{ secrets.ONLINE_URI }}
+          SECRET_NEXTAUTH_SECRET: ${{ secrets.NEXTAUTH_SECRET }}
         run: |
-          if [ -n "${{ secrets.ENV_LOCAL }}" ]; then
-            echo "${{ secrets.ENV_LOCAL }}" > .env.local
+          if [ -n "$ENV_LOCAL_CONTENT" ]; then
+            printf '%s\n' "$ENV_LOCAL_CONTENT" > .env.local
           else
-            cat << 'EOF' > .env.local
-          MONGODB_URI=${{ secrets.MONGODB_URI }}
-          ONLINE_URI=${{ secrets.ONLINE_URI || secrets.MONGODB_URI }}
-          NEXTAUTH_URL=http://localhost:3000
-          NEXTAUTH_SECRET=${{ secrets.NEXTAUTH_SECRET || 'gpower-production-secret-key-2026' }}
-          PORT=3000
-          ADMIN_ROLE=admin
-          SUPER_ADMIN_ROLE=sadmin
-          WORKER_ROLE=worker
-          EOF
+            if [ -z "$SECRET_MONGODB_URI" ] || [ -z "$SECRET_NEXTAUTH_SECRET" ]; then
+              echo "ERROR: Configure GitHub Actions Secrets before automated desktop releases." >&2
+              echo "Add either ENV_LOCAL (full .env.local contents) OR both MONGODB_URI and NEXTAUTH_SECRET under:" >&2
+              echo "  Repository -> Settings -> Secrets and variables -> Actions" >&2
+              exit 1
+            fi
+            {
+              printf 'MONGODB_URI=%s\n' "$SECRET_MONGODB_URI"
+              printf 'ONLINE_URI=%s\n' "${SECRET_ONLINE_URI:-$SECRET_MONGODB_URI}"
+              printf 'NEXTAUTH_URL=http://localhost:3000\n'
+              printf 'NEXTAUTH_SECRET=%s\n' "$SECRET_NEXTAUTH_SECRET"
+              printf 'PORT=3000\n'
+              printf 'ADMIN_ROLE=admin\n'
+              printf 'SUPER_ADMIN_ROLE=sadmin\n'
+              printf 'WORKER_ROLE=worker\n'
+            } > .env.local
           fi
 
       - name: Build Next.js
         run: npm run build
-        env:
-          NEXTAUTH_SECRET: ${{ secrets.NEXTAUTH_SECRET || 'gpower-production-secret-key-2026' }}
-          MONGODB_URI: ${{ secrets.MONGODB_URI }}
 
       - name: Package & Publish to GitHub Releases
         run: npx electron-builder --publish always

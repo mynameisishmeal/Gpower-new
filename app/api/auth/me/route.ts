@@ -1,23 +1,18 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
-import dbConnect from '@/lib/mongodb';
-import User from '@/models/User';
-import { getSession } from '@/lib/auth/session';
+import { requireAuth } from '@/lib/auth/serverAuth';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 export async function GET() {
-  try {
-    await dbConnect();
-    const session = await getSession();
-    const cookieStore = await cookies();
-    const userId = session?.userId || cookieStore.get('userId')?.value;
-
-    if (!userId) {
-      return NextResponse.json({ error: 'Not authenticated' }, { status: 401 });
-    }
-
-    const user = await User.findById(userId).select('-password');
-    return NextResponse.json(user);
-  } catch (error) {
-    return NextResponse.json({ error: 'Failed to fetch user' }, { status: 500 });
+  const auth = await requireAuth();
+  if (!auth.authorized || !auth.user) {
+    return auth.response!;
   }
+
+  return NextResponse.json(auth.user, {
+    headers: {
+      'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+    },
+  });
 }

@@ -2,6 +2,7 @@ import mongoose, { Schema, Model } from 'mongoose';
 
 export interface ISettings {
   _id?: string;
+  singletonKey?: string;
   storeName: string;
   storeLogo?: string;
   storeAddress?: string;
@@ -12,7 +13,7 @@ export interface ISettings {
   saleAlertsEnabled: boolean;
   alertEmail?: string;
   alertTelegram?: string;
-  // Receipt text sizes (0=normal, 1=double width, 2=double height, 3=double both)
+  // Receipt text sizes (0=normal, 1=double height, 2=double width, 3=double both)
   headerTextSize?: number;
   storeNameSize?: number;
   addressSize?: number;
@@ -34,36 +35,41 @@ export interface ISettings {
   updatedAt?: Date;
 }
 
-const SettingsSchema = new Schema<ISettings>({
-  storeName: { type: String, required: true, default: 'GPOWER CRM' },
-  storeLogo: { type: String },
-  storeAddress: { type: String },
-  receiptFooter: { type: String, default: 'Thank you!' },
-  receiptDisclaimer: { type: String },
-  lowStockThreshold: { type: Number, default: 10 },
-  inventoryAlertsEnabled: { type: Boolean, default: false },
-  saleAlertsEnabled: { type: Boolean, default: false },
-  alertEmail: { type: String },
-  alertTelegram: { type: String },
-  // Receipt customization
-  headerTextSize: { type: Number, default: 1 },
-  storeNameSize: { type: Number, default: 3 },
-  addressSize: { type: Number, default: 0 },
-  itemsSize: { type: Number, default: 0 },
-  priceSize: { type: Number, default: 0 },
-  totalSize: { type: Number, default: 2 },
-  footerSize: { type: Number, default: 0 },
-  paperWidth: { type: Number, default: 58 },
-  showLogo: { type: Boolean, default: false },
-  showDateTime: { type: Boolean, default: true },
-  showSeller: { type: Boolean, default: true },
-  showCustomer: { type: Boolean, default: true },
-  showDiscount: { type: Boolean, default: true },
-  showPaymentMethod: { type: Boolean, default: true },
-  autoCut: { type: Boolean, default: true },
-  lineSpacing: { type: Number, default: 1 },
-}, { timestamps: true });
+const SettingsSchema = new Schema<ISettings>(
+  {
+    singletonKey: { type: String, default: 'global', unique: true },
+    storeName: { type: String, required: true, default: 'GPOWER CRM' },
+    storeLogo: { type: String },
+    storeAddress: { type: String },
+    receiptFooter: { type: String, default: 'Thank you!' },
+    receiptDisclaimer: { type: String },
+    lowStockThreshold: { type: Number, default: 10, min: 1 },
+    inventoryAlertsEnabled: { type: Boolean, default: false },
+    saleAlertsEnabled: { type: Boolean, default: false },
+    alertEmail: { type: String },
+    alertTelegram: { type: String },
+    // Receipt customization
+    headerTextSize: { type: Number, default: 1, min: 0, max: 3 },
+    storeNameSize: { type: Number, default: 3, min: 0, max: 3 },
+    addressSize: { type: Number, default: 0, min: 0, max: 3 },
+    itemsSize: { type: Number, default: 0, min: 0, max: 3 },
+    priceSize: { type: Number, default: 0, min: 0, max: 3 },
+    totalSize: { type: Number, default: 2, min: 0, max: 3 },
+    footerSize: { type: Number, default: 0, min: 0, max: 3 },
+    paperWidth: { type: Number, default: 58 },
+    showLogo: { type: Boolean, default: false },
+    showDateTime: { type: Boolean, default: true },
+    showSeller: { type: Boolean, default: true },
+    showCustomer: { type: Boolean, default: true },
+    showDiscount: { type: Boolean, default: true },
+    showPaymentMethod: { type: Boolean, default: true },
+    autoCut: { type: Boolean, default: true },
+    lineSpacing: { type: Number, default: 1, min: 0, max: 2 },
+  },
+  { timestamps: true }
+);
 
-const Settings: Model<ISettings> = mongoose.models.Settings || mongoose.model<ISettings>('Settings', SettingsSchema);
+const Settings: Model<ISettings> =
+  mongoose.models.Settings || mongoose.model<ISettings>('Settings', SettingsSchema);
 
 export default Settings;

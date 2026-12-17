@@ -2,47 +2,176 @@
 
 import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
+import { usePageGuard } from '@/lib/auth/usePageGuard';
+
+interface SaleRow {
+  _id?: string;
+  productname: string;
+  productprice: string | number;
+  productquantity: string | number;
+  producttotal: string | number;
+  paymentmethod?: string;
+  saletype?: string;
+  saledate?: string;
+  seller?: string;
+  sale_no?: number;
+  discount?: number;
+  customerName?: string;
+}
+
+interface GroupedItem {
+  key: string;
+  productname: string;
+  productprice: number;
+  productquantity: number;
+  producttotal: number;
+  saletype: string;
+}
+
+interface ReceiptMeta {
+  sharedid: string;
+  saledate: string;
+  seller: string;
+  sale_no: number | string;
+  customerName?: string;
+  discount: number;
+}
 
 function ReceiptContent() {
+  const { isAuthorized, loading: authLoading } = usePageGuard({
+    requiredPermission: 'canViewSales',
+    redirectTo: '/dashboard',
+  });
   const searchParams = useSearchParams();
-  const [receipt, setReceipt] = useState<any>(null);
-  const [sales, setSales] = useState([]);
+  const [receipt, setReceipt] = useState<ReceiptMeta | null>(null);
+  const [sales, setSales] = useState<SaleRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const sharedid = searchParams.get('id');
-    if (sharedid) fetchReceipt(sharedid);
-  }, [searchParams]);
+    if (!isAuthorized) return;
+    let active = true;
+    const sharedid = searchParams.get('id')?.trim();
 
-  const fetchReceipt = async (sharedid: string) => {
-    const res = await fetch(`/api/receipt/view?id=${sharedid}`);
-    const data = await res.json();
-    setSales(data.sales || []);
-    if (data.sales?.length > 0) {
-      setReceipt({
-        sharedid,
-        saledate: data.sales[0].saledate,
-        seller: data.sales[0].seller,
-        sale_no: data.sales[0].sale_no
+    const load = async () => {
+      setLoading(true);
+      setError(null);
+      setReceipt(null);
+      setSales([]);
+
+      if (!sharedid) {
+        setError('No receipt ID was provided.');
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const res = await fetch(`/api/receipt/view?id=${encodeURIComponent(sharedid)}`);
+        const data = await res.json().catch(() => ({}));
+        if (!active) return;
+
+        if (!res.ok) {
+          setError(data.error || 'Receipt not found.');
+          setLoading(false);
+          return;
+        }
+
+        const rows: SaleRow[] = Array.isArray(data.sales) ? data.sales : [];
+        if (rows.length === 0) {
+          setError('Receipt not found.');
+          setLoading(false);
+          return;
+        }
+
+        setSales(rows);
+        const first = rows[0];
+        const maxDiscount = rows.reduce((m, r) => Math.max(m, Number(r.discount) || 0), 0);
+        setReceipt({
+          sharedid,
+          saledate: first.saledate || '',
+          seller: first.seller || '',
+          sale_no: first.sale_no ?? '',
+          customerName: first.customerName,
+          discount: maxDiscount,
+        });
+      } catch {
+        if (active) setError('Failed to load receipt. Please try again.');
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    void load();
+
+    return () => {
+      active = false;
+    };
+  }, [searchParams, isAuthorized]);
+
+  if (authLoading || !isAuthorized || loading) {
+    return <div className="p-6 text-center text-gray-600">Loading receipt...</div>;
+  }
+
+  if (error || !receipt) {
+    return (
+      <div className="p-6 max-w-xl mx-auto text-center">
+        <p className="text-red-600 font-semibold mb-4">{error || 'Receipt not found.'}</p>
+        <Link href="/sales/history" className="text-blue-600 hover:underline font-medium">
+          Back to Sales History
+        </Link>
+      </div>
+    );
+  }
+
+  // Group split-payment rows by line item so quantities are not duplicated
+  const itemMap = new Map<string, GroupedItem>();
+  const paymentBreakdown = new Map<string, number>();
+
+  for (const row of sales) {
+    const method = (row.paymentmethod || 'cash').toLowerCase();
+    const rowTotal = parseFloat(String(row.producttotal)) || 0;
+    paymentBreakdown.set(method, (paymentBreakdown.get(method) || 0) + rowTotal);
+
+    const price = parseFloat(String(row.productprice)) || 0;
+    const qty = parseFloat(String(row.productquantity)) || 0;
+    const type = row.saletype || 'Cartons';
+    const key = `${row.productname}|${type}|${price}|${qty}`;
+
+    const existing = itemMap.get(key);
+    if (existing) {
+      existing.producttotal += rowTotal;
+    } else {
+      itemMap.set(key, {
+        key,
+        productname: row.productname,
+        productprice: price,
+        productquantity: qty,
+        producttotal: rowTotal,
+        saletype: type,
       });
     }
-  };
+  }
 
-  const calculateTotal = () => {
-    return sales.reduce((sum: number, sale: any) => sum + parseFloat(sale.producttotal || 0), 0);
-  };
-
-  const handlePrint = () => {
-    window.print();
-  };
-
-  if (!receipt) return <div className="p-6">Loading...</div>;
+  const groupedItems = Array.from(itemMap.values());
+  const grandTotal = sales.reduce((sum, s) => sum + (parseFloat(String(s.producttotal)) || 0), 0);
 
   return (
     <div className="p-6 max-w-4xl mx-auto">
-      <div className="mb-4 print:hidden">
-        <button onClick={handlePrint} className="bg-blue-600 text-white px-4 py-2 rounded">
+      <div className="mb-4 flex gap-3 print:hidden">
+        <button
+          type="button"
+          onClick={() => window.print()}
+          className="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700"
+        >
           Print Receipt
         </button>
+        <Link
+          href="/sales/history"
+          className="bg-gray-200 text-gray-800 px-4 py-2 rounded hover:bg-gray-300"
+        >
+          Back to History
+        </Link>
       </div>
 
       <div className="border p-6 bg-white">
@@ -51,10 +180,21 @@ function ReceiptContent() {
           <p className="text-sm">Receipt #{receipt.sale_no}</p>
         </div>
 
-        <div className="mb-4 text-sm">
-          <p><strong>Date:</strong> {receipt.saledate}</p>
-          <p><strong>Seller:</strong> {receipt.seller}</p>
-          <p><strong>Receipt ID:</strong> {receipt.sharedid}</p>
+        <div className="mb-4 text-sm space-y-1">
+          <p>
+            <strong>Date:</strong> {receipt.saledate}
+          </p>
+          <p>
+            <strong>Seller:</strong> {receipt.seller}
+          </p>
+          {receipt.customerName && (
+            <p>
+              <strong>Customer:</strong> {receipt.customerName}
+            </p>
+          )}
+          <p>
+            <strong>Receipt ID:</strong> {receipt.sharedid}
+          </p>
         </div>
 
         <table className="w-full mb-4 text-sm">
@@ -67,19 +207,35 @@ function ReceiptContent() {
             </tr>
           </thead>
           <tbody>
-            {sales.map((sale: any, i) => (
-              <tr key={i} className="border-b">
-                <td className="p-2">{sale.productname}</td>
-                <td className="text-right p-2">₦{sale.productprice}</td>
-                <td className="text-right p-2">{sale.productquantity}</td>
-                <td className="text-right p-2">₦{parseFloat(sale.producttotal).toFixed(2)}</td>
+            {groupedItems.map((item) => (
+              <tr key={item.key} className="border-b">
+                <td className="p-2">{item.productname}</td>
+                <td className="text-right p-2">₦{item.productprice.toLocaleString()}</td>
+                <td className="text-right p-2">
+                  {item.productquantity} {item.saletype === 'Kilos' ? 'KG' : 'Cartons'}
+                </td>
+                <td className="text-right p-2">₦{item.producttotal.toFixed(2)}</td>
               </tr>
             ))}
           </tbody>
         </table>
 
-        <div className="text-right font-bold text-lg mb-4">
-          Total: ₦{calculateTotal().toFixed(2)}
+        {receipt.discount > 0 && (
+          <div className="text-right text-sm text-gray-700 mb-1">
+            Discount: -₦{receipt.discount.toFixed(2)}
+          </div>
+        )}
+
+        <div className="text-right font-bold text-lg mb-4">Total: ₦{grandTotal.toFixed(2)}</div>
+
+        <div className="border-t pt-3 mb-4 text-sm">
+          <p className="font-semibold mb-1">Payment Breakdown:</p>
+          {Array.from(paymentBreakdown.entries()).map(([method, amount]) => (
+            <div key={method} className="flex justify-between capitalize">
+              <span>{method}</span>
+              <span>₦{amount.toFixed(2)}</span>
+            </div>
+          ))}
         </div>
 
         <div className="text-center text-sm mt-6">

@@ -63,7 +63,7 @@ export interface IPaymentMethod {
   amount: number;
 }
 
-// Sale Types (NEW - with discount and customer)
+// Sale Types
 export interface ISale {
   _id?: string;
   productname: string;
@@ -74,19 +74,18 @@ export interface ISale {
   seller: string;
   sharedid: string;
   saledate: string;
-  saletype: 'Kilos' | 'Cartons' | string;
-  datentime: string;
+  saletime?: string;
+  saletype?: 'Kilos' | 'Cartons' | string;
+  datentime?: string;
   regtime?: Date;
   sale_no: number;
-  
-  // NEW FIELDS
-  discount?: number;           // Discount amount
-  subtotal?: number;           // Amount before discount
-  customerName?: string;       // Customer name (optional)
-  customerId?: string;         // For repeat customers
+  discount?: number;
+  subtotal?: number;
+  customerName?: string;
+  customerId?: string;
 }
 
-// Customer Types (NEW)
+// Customer Types
 export interface ICustomer {
   _id?: string;
   name: string;
@@ -106,21 +105,21 @@ export interface IPrinter {
   characteristicUUID?: string;
   printerName?: string;
   printerType?: 'bluetooth' | 'wired' | 'network';
+  regtime?: Date;
 }
 
 // Session Types
 export interface ISession {
-  user: {
-    id: string;
-    email: string;
-    role: string;
-    firstname?: string;
-    lastname?: string;
-  };
+  userId: string;
+  email: string;
+  role: string;
+  firstname?: string;
+  lastname?: string;
+  permissions?: Record<string, boolean>;
 }
 
 // API Response Types
-export interface ApiResponse<T = any> {
+export interface ApiResponse<T = unknown> {
   success: boolean;
   message?: string;
   data?: T;
@@ -141,16 +140,41 @@ export interface ISalesSummary {
   }>;
 }
 
+export interface UpdateStatusEvent {
+  status: 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
+  version?: string;
+  releaseDate?: string;
+  releaseNotes?: string;
+  percent?: number;
+  bytesPerSecond?: number;
+  transferred?: number;
+  total?: number;
+  message?: string;
+  timestamp?: string;
+}
+
+export interface BluetoothDiscoveredDevice {
+  deviceId: string;
+  deviceName?: string;
+}
+
 // Electron API Types
 export interface ElectronAPI {
   isElectron: boolean;
   platform?: string;
   getVersion: () => Promise<string>;
-  checkForUpdates: () => Promise<{ success: boolean; error?: string; result?: any }>;
+  checkForUpdates: () => Promise<{
+    success: boolean;
+    error?: string;
+    updateAvailable?: boolean;
+    version?: string;
+  }>;
   startDownload: () => Promise<{ success: boolean; error?: string }>;
   installUpdate: () => void;
-  onUpdateStatus: (callback: (data: any) => void) => () => void;
-  onBluetoothDevicesFound?: (callback: (devices: any[]) => void) => () => void;
+  onUpdateStatus: (callback: (data: UpdateStatusEvent) => void) => () => void;
+  onBluetoothDevicesFound?: (
+    callback: (devices: BluetoothDiscoveredDevice[]) => void
+  ) => () => void;
   selectBluetoothDevice?: (deviceId: string) => void;
   cancelBluetoothDevice?: () => void;
   minimizeWindow?: () => Promise<void>;

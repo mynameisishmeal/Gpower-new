@@ -3,11 +3,11 @@ import { IUser } from '@/types';
 
 const UserSchema = new Schema<IUser>({
   unique_id: { type: Number },
-  email: { type: String, required: true, unique: true },
-  password: { type: String, required: true },
-  firstname: { type: String },
-  lastname: { type: String },
-  phonenumber: { type: String },
+  email: { type: String, required: true, unique: true, lowercase: true, trim: true },
+  password: { type: String, required: true, select: false },
+  firstname: { type: String, trim: true },
+  lastname: { type: String, trim: true },
+  phonenumber: { type: String, trim: true },
   role: { type: String, enum: ['sadmin', 'admin', 'worker'], default: 'worker' },
   permissions: {
     canViewDashboard: { type: Boolean, default: true },
@@ -23,7 +23,7 @@ const UserSchema = new Schema<IUser>({
     canViewAnalytics: { type: Boolean, default: false },
     canManageUsers: { type: Boolean, default: false },
     canManagePrinters: { type: Boolean, default: true },
-    canViewSettings: { type: Boolean, default: true }
+    canViewSettings: { type: Boolean, default: true },
   },
   city: { type: String },
   birthday: { type: Number },
@@ -32,7 +32,7 @@ const UserSchema = new Schema<IUser>({
   gender: { type: String },
   country: { type: String },
   countrycode: { type: String },
-  regtime: { type: Date, default: Date.now }
+  regtime: { type: Date, default: Date.now },
 });
 
 const User: Model<IUser> = mongoose.models.User || mongoose.model<IUser>('User', UserSchema);

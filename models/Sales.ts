@@ -10,23 +10,25 @@ const SalesSchema = new Schema<ISale>({
   seller: { type: String, required: true, index: true },
   sharedid: { type: String, required: true, index: true },
   saledate: { type: String, required: true, index: true },
+  saletime: { type: String },
   saletype: { type: String, index: true },
   datentime: { type: String },
   regtime: { type: Date, default: Date.now, index: true },
-  sale_no: { type: Number, required: true, unique: true },
-  
-  // NEW FIELDS for discount and customer
-  discount: { type: Number, default: 0 },
-  subtotal: { type: Number },
+  // Non-unique: multiple line items / split payments in one transaction share a sale_no
+  sale_no: { type: Number, required: true },
+
+  // Discount and customer tracking
+  discount: { type: Number, default: 0, min: 0 },
+  subtotal: { type: Number, min: 0 },
   customerName: { type: String, index: true },
-  customerId: { type: String, index: true }
+  customerId: { type: String, index: true },
 });
 
 // Compound indexes for common queries
 SalesSchema.index({ saledate: -1, seller: 1 });
 SalesSchema.index({ seller: 1, saledate: -1 });
 SalesSchema.index({ sharedid: 1, saledate: -1 });
-SalesSchema.index({ sale_no: -1 });
+SalesSchema.index({ sale_no: -1, _id: -1 });
 
 const Sales: Model<ISale> = mongoose.models.Sales || mongoose.model<ISale>('Sales', SalesSchema);
 

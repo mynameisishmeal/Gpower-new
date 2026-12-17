@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Edit, Trash2, Plus, Package, Loader2, Search, X } from 'lucide-react';
 import Link from 'next/link';
 import Navigation from '@/components/Navigation';
@@ -8,42 +8,77 @@ import { useToast } from '@/components/Toast';
 import { useConfirmModal } from '@/components/ConfirmModal';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
 
+interface ProductItem {
+  _id: string;
+  productname: string;
+  productprice: number;
+  productweight: number;
+}
+
 export default function ProductsPage() {
   const { showToast, ToastContainer } = useToast();
   const { showConfirm, ConfirmModalComponent } = useConfirmModal();
 
   const { isAuthorized, loading: authLoading, role, permissions } = usePageGuard({
     requiredPermission: 'canViewInventory',
-    redirectTo: '/dashboard'
+    redirectTo: '/dashboard',
   });
 
-  const canManage = role === 'sadmin' || permissions?.canManageInventory === true;
+  const canManage =
+    role === 'sadmin' ||
+    role === 'super admin' ||
+    permissions?.canManageInventory === true;
 
-  const [products, setProducts] = useState<any[]>([]);
+  const [products, setProducts] = useState<ProductItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
 
-  useEffect(() => {
-    if (isAuthorized) {
-      fetchProducts();
-    }
-  }, [isAuthorized]);
-
-  const fetchProducts = async () => {
+  const fetchProducts = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch('/api/products/list');
-      const data = await res.json();
-      setProducts(data.products || []);
-    } catch (error) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Failed to load products', 'error');
+        setProducts([]);
+        return;
+      }
+      setProducts(Array.isArray(data.products) ? data.products : []);
+    } catch {
       showToast('Failed to load products', 'error');
     } finally {
       setLoading(false);
     }
-  };
+  }, [showToast]);
 
-  const handleDelete = async (id: string, productName: string) => {
+  useEffect(() => {
+    if (!isAuthorized) return;
+    let active = true;
+    const load = async () => {
+      try {
+        const res = await fetch('/api/products/list');
+        const data = await res.json().catch(() => ({}));
+        if (!active) return;
+        if (!res.ok) {
+          showToast(data.error || 'Failed to load products', 'error');
+          setProducts([]);
+          return;
+        }
+        setProducts(Array.isArray(data.products) ? data.products : []);
+      } catch {
+        if (active) showToast('Failed to load products', 'error');
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [isAuthorized, showToast]);
+
+  const handleDelete = (id: string, productName: string) => {
     if (!canManage) {
       showToast('Access denied: You do not have permission to delete products', 'error');
       return;
@@ -55,18 +90,18 @@ export default function ProductsPage() {
       async () => {
         setDeletingId(id);
         try {
-          const res = await fetch(`/api/products/delete?id=${id}`, {
+          const res = await fetch(`/api/products/delete?id=${encodeURIComponent(id)}`, {
             method: 'DELETE',
-            headers: { 'Content-Type': 'application/json' }
+            headers: { 'Content-Type': 'application/json' },
           });
           if (res.ok) {
             showToast('Product deleted successfully!', 'success');
-            fetchProducts();
+            await fetchProducts();
           } else {
             const errData = await res.json().catch(() => ({}));
             showToast(errData.error || 'Failed to delete product', 'error');
           }
-        } catch (error) {
+        } catch {
           showToast('An error occurred', 'error');
         } finally {
           setDeletingId(null);
@@ -76,16 +111,16 @@ export default function ProductsPage() {
     );
   };
 
-  const filteredProducts = products.filter((product: any) => {
+  const filteredProducts = products.filter((product) => {
     if (!searchTerm.trim()) return true;
     const term = searchTerm.toLowerCase().trim();
-    const nameMatch = product.productname?.toLowerCase().includes(term);
-    const priceMatch = product.productprice?.toString().includes(term);
-    const weightMatch = product.productweight?.toString().includes(term);
+    const nameMatch = (product.productname || '').toLowerCase().includes(term);
+    const priceMatch = String(product.productprice ?? '').includes(term);
+    const weightMatch = String(product.productweight ?? '').includes(term);
     return nameMatch || priceMatch || weightMatch;
   });
 
-  if (authLoading) {
+  if (authLoading || !isAuthorized) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
         <Loader2 className="h-10 w-10 text-blue-600 animate-spin" />
@@ -124,7 +159,7 @@ export default function ProductsPage() {
             {/* Search Bar */}
             <div className="relative mb-6">
               <Search className="absolute left-3.5 top-1/2 transform -translate-y-1/2 h-5 w-5 text-gray-400 pointer-events-none" />
-              <input 
+              <input
                 type="text"
                 placeholder="Search products by name, price, or weight..."
                 className="w-full pl-11 pr-10 py-3 bg-white border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all text-sm shadow-sm placeholder:text-gray-400"
@@ -147,9 +182,12 @@ export default function ProductsPage() {
             {searchTerm && (
               <div className="mb-4 flex items-center justify-between text-sm text-gray-600 bg-slate-50 px-4 py-2.5 rounded-lg border border-slate-200">
                 <span>
-                  Found <strong>{filteredProducts.length}</strong> product{filteredProducts.length !== 1 ? 's' : ''} matching &quot;<strong>{searchTerm}</strong>&quot;
+                  Found <strong>{filteredProducts.length}</strong> product
+                  {filteredProducts.length !== 1 ? 's' : ''} matching &quot;
+                  <strong>{searchTerm}</strong>&quot;
                 </span>
-                <button 
+                <button
+                  type="button"
                   onClick={() => setSearchTerm('')}
                   className="text-xs text-blue-600 hover:text-blue-800 font-semibold hover:underline cursor-pointer"
                 >
@@ -173,6 +211,7 @@ export default function ProductsPage() {
                       No products match your search for &quot;{searchTerm}&quot;
                     </p>
                     <button
+                      type="button"
                       onClick={() => setSearchTerm('')}
                       className="bg-blue-600 text-white px-4 py-2 rounded-lg font-semibold hover:bg-blue-700 shadow-sm transition-all text-sm inline-flex items-center gap-1.5 cursor-pointer"
                     >
@@ -198,7 +237,8 @@ export default function ProductsPage() {
               <>
                 {!searchTerm && (
                   <div className="mb-4 text-sm text-gray-600">
-                    Showing {filteredProducts.length} product{filteredProducts.length !== 1 ? 's' : ''}
+                    Showing {filteredProducts.length} product
+                    {filteredProducts.length !== 1 ? 's' : ''}
                   </div>
                 )}
 
@@ -209,26 +249,34 @@ export default function ProductsPage() {
                         <th className="p-3 text-left font-semibold text-gray-700">Name</th>
                         <th className="p-3 text-left font-semibold text-gray-700">Price (per KG)</th>
                         <th className="p-3 text-left font-semibold text-gray-700">Weight (KG)</th>
-                        {canManage && <th className="p-3 text-center font-semibold text-gray-700">Actions</th>}
+                        {canManage && (
+                          <th className="p-3 text-center font-semibold text-gray-700">Actions</th>
+                        )}
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredProducts.map((product: any) => (
-                        <tr key={product._id} className="border-t hover:bg-gray-50/70 transition-colors">
+                      {filteredProducts.map((product) => (
+                        <tr
+                          key={product._id}
+                          className="border-t hover:bg-gray-50/70 transition-colors"
+                        >
                           <td className="p-3 font-medium text-gray-900">{product.productname}</td>
-                          <td className="p-3 font-mono">₦{product.productprice?.toLocaleString()}/kg</td>
+                          <td className="p-3 font-mono">
+                            ₦{Number(product.productprice || 0).toLocaleString()}/kg
+                          </td>
                           <td className="p-3">{product.productweight} KG</td>
                           {canManage && (
                             <td className="p-3 text-center">
                               <div className="flex gap-3 justify-center items-center">
                                 <Link
-                                  href={`/products/update?id=${product._id}`}
+                                  href={`/products/update?id=${encodeURIComponent(product._id)}`}
                                   className="text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1 transition"
                                 >
                                   <Edit className="h-4 w-4" />
                                   Edit
                                 </Link>
                                 <button
+                                  type="button"
                                   onClick={() => handleDelete(product._id, product.productname)}
                                   disabled={deletingId === product._id}
                                   className="text-red-600 hover:text-red-800 font-semibold flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition"

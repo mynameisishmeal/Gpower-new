@@ -14,12 +14,15 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    // Scrub any legacy plaintext password stored by older versions
+    localStorage.removeItem('rememberedPassword');
     const savedEmail = localStorage.getItem('rememberedEmail');
-    const savedPassword = localStorage.getItem('rememberedPassword');
-    if (savedEmail && savedPassword) {
-      setEmail(savedEmail);
-      setPassword(savedPassword);
-      setRememberMe(true);
+    if (savedEmail) {
+      const rafId = requestAnimationFrame(() => {
+        setEmail(savedEmail);
+        setRememberMe(true);
+      });
+      return () => cancelAnimationFrame(rafId);
     }
   }, []);
 
@@ -28,43 +31,69 @@ export default function LoginPage() {
     setError('');
     setLoading(true);
 
+    let succeeded = false;
     try {
       const response = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
+        body: JSON.stringify({ email: email.trim(), password }),
       });
 
       const responseText = await response.text();
-      let data: any;
+      let data: {
+        success?: boolean;
+        message?: string;
+        error?: string;
+        data?: {
+          id?: string;
+          _id?: string;
+          email?: string;
+          role?: string;
+          firstname?: string;
+          lastname?: string;
+          permissions?: Record<string, boolean>;
+        };
+      };
       try {
         data = JSON.parse(responseText);
       } catch {
-        setError(`Server error (${response.status}): ${responseText.trim() || 'Internal server error'}`);
+        setError(
+          `Server error (${response.status}): ${responseText.trim() || 'Internal server error'}`
+        );
         return;
       }
 
-      if (data.success) {
+      if (response.ok && data.success && data.data) {
         if (rememberMe) {
-          localStorage.setItem('rememberedEmail', email);
-          localStorage.setItem('rememberedPassword', password);
+          localStorage.setItem('rememberedEmail', email.trim());
         } else {
           localStorage.removeItem('rememberedEmail');
-          localStorage.removeItem('rememberedPassword');
         }
+        // Never persist plaintext passwords in localStorage
+        localStorage.removeItem('rememberedPassword');
+
+        const userId = data.data.id || data.data._id || '';
         localStorage.setItem('user', JSON.stringify(data.data));
-        localStorage.setItem('userEmail', data.data.email);
-        localStorage.setItem('userId', data.data._id);
-        router.push('/dashboard');
+        localStorage.setItem('userEmail', data.data.email || '');
+        localStorage.setItem('userId', userId);
+        succeeded = true;
+        router.replace('/dashboard');
       } else {
-        const errorDetail = data.error ? `${data.message}: ${data.error}` : (data.message || 'Login failed');
+        const errorDetail = data.error
+          ? `${data.message || 'Error'}: ${data.error}`
+          : data.message || 'Login failed';
         setError(errorDetail);
       }
-    } catch (err: any) {
-      console.error('Login submit error:', err);
-      setError(`Connection error: ${err?.message || 'Server did not respond. Please check your database connection.'}`);
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Server did not respond. Please check your database connection.';
+      setError(`Connection error: ${message}`);
     } finally {
-      setLoading(false);
+      if (!succeeded) {
+        setLoading(false);
+      }
     }
   };
 
@@ -73,7 +102,12 @@ export default function LoginPage() {
       <div className="bg-white p-8 rounded-lg shadow-2xl w-full max-w-md">
         <div className="text-center mb-8">
           <div className="flex justify-center mb-4">
-            <img src="/logo.png" alt="Gpower CRM" className="h-16 w-16 rounded-2xl shadow-md object-contain p-1 bg-white border border-gray-100" />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/logo.png"
+              alt="Gpower CRM"
+              className="h-16 w-16 rounded-2xl shadow-md object-contain p-1 bg-white border border-gray-100"
+            />
           </div>
           <h1 className="text-3xl font-bold text-blue-600 mb-1">Gpower CRM</h1>
           <p className="text-gray-600 text-sm">Sign in to your account</p>
@@ -136,7 +170,7 @@ export default function LoginPage() {
               className="h-4 w-4 text-blue-600 focus:ring-blue-500 border-gray-300 rounded"
             />
             <label htmlFor="remember" className="ml-2 block text-sm text-gray-700">
-              Remember me
+              Remember my email
             </label>
           </div>
 

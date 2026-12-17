@@ -1,76 +1,75 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Navigation from '@/components/Navigation';
-import { Users, UserPlus, Edit, Trash2, Shield, User, Eye, EyeOff, Loader2, Lock, Search, X } from 'lucide-react';
+import { Users, UserPlus, Edit, Trash2, User, Loader2, Lock, Search, X } from 'lucide-react';
 import { useToast } from '@/components/Toast';
 import { useConfirmModal } from '@/components/ConfirmModal';
+import { usePageGuard } from '@/lib/auth/usePageGuard';
+
+interface UserRow {
+  _id: string;
+  firstname?: string;
+  lastname?: string;
+  email: string;
+  role: string;
+  phonenumber?: string;
+}
 
 export default function UsersPage() {
   const router = useRouter();
+  const {
+    isAuthorized,
+    loading: authLoading,
+    currentUser,
+    role: currentRoleRaw,
+  } = usePageGuard({
+    requiredPermission: 'canManageUsers',
+    redirectTo: '/dashboard',
+  });
   const { showToast, ToastContainer } = useToast();
   const { showConfirm, ConfirmModalComponent } = useConfirmModal();
-  const [users, setUsers] = useState<any[]>([]);
+
+  const [users, setUsers] = useState<UserRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [authorized, setAuthorized] = useState(false);
-  const [currentUserRole, setCurrentUserRole] = useState('');
-  const [showPasswords, setShowPasswords] = useState<{[key: string]: boolean}>({});
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [promotingId, setPromotingId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
 
-  useEffect(() => {
-    const rawUser = localStorage.getItem('user');
-    if (!rawUser) {
-      router.push('/login');
-      return;
-    }
+  const normalizedRole = currentRoleRaw.trim().toLowerCase();
+  const isSuperAdmin = normalizedRole === 'sadmin' || normalizedRole === 'super admin';
+  const currentUserEmail = (currentUser?.email || '').trim().toLowerCase();
 
-    try {
-      const userData = JSON.parse(rawUser);
-      // Strictly prevent user and admin unless granted canManageUsers by Super Admin
-      const hasPermission = userData.role === 'sadmin' || userData.permissions?.canManageUsers === true;
-      if (!hasPermission) {
-        showToast('Access denied! You do not have permission to access the Users page.', 'error');
-        router.push('/dashboard');
-        return;
-      }
-      setAuthorized(true);
-      const userRole = (userData.role || '').trim().toLowerCase();
-      setCurrentUserRole(userRole);
-      fetchUsers(userData.email);
-    } catch {
-      router.push('/login');
-    }
-  }, [router]);
-
-  const fetchUsers = async (overrideEmail?: string) => {
+  const fetchUsers = useCallback(async () => {
     setLoading(true);
     try {
-      const rawUser = localStorage.getItem('user');
-      const userData = rawUser ? JSON.parse(rawUser) : null;
-      const email = overrideEmail || userData?.email || '';
-
-      const res = await fetch(`/api/users/list?requesterEmail=${encodeURIComponent(email)}&_t=${Date.now()}`, {
-        headers: {
-          'x-user-email': email
-        },
-        cache: 'no-store'
-      });
-      const data = await res.json();
-      setUsers(data.users || []);
+      const res = await fetch(`/api/users/list?_t=${Date.now()}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || 'Failed to load users', 'error');
+        return;
+      }
+      setUsers(Array.isArray(data.users) ? data.users : []);
     } catch {
       showToast('Failed to load users', 'error');
     } finally {
       setLoading(false);
     }
-  };
+  }, [showToast]);
 
-  const handleDelete = async (id: string, userName: string, targetRole?: string) => {
-    const isSuperAdmin = currentUserRole === 'sadmin' || currentUserRole === 'super admin';
+  useEffect(() => {
+    if (!isAuthorized) return;
+    void fetchUsers();
+  }, [isAuthorized, fetchUsers]);
+
+  const handleDelete = (id: string, userName: string, targetRole?: string, targetEmail?: string) => {
+    if ((targetEmail || '').trim().toLowerCase() === currentUserEmail) {
+      showToast('You cannot delete your own active account.', 'error');
+      return;
+    }
+
     const isTargetSuperAdmin = (targetRole || '').trim().toLowerCase() === 'sadmin';
-
     if (!isSuperAdmin && isTargetSuperAdmin) {
       showToast('Access denied! Regular admins cannot delete Super Admin accounts.', 'error');
       return;
@@ -82,24 +81,17 @@ export default function UsersPage() {
       async () => {
         setDeletingId(id);
         try {
-          const rawUser = localStorage.getItem('user');
-          const userData = rawUser ? JSON.parse(rawUser) : null;
-          const email = userData?.email || '';
-
-          const res = await fetch(`/api/users/delete?id=${id}&requesterEmail=${encodeURIComponent(email)}`, { 
+          const res = await fetch(`/api/users/delete?id=${encodeURIComponent(id)}`, {
             method: 'DELETE',
-            headers: {
-              'x-user-email': email
-            }
           });
           if (res.ok) {
             showToast('User deleted successfully!', 'success');
-            fetchUsers();
+            void fetchUsers();
           } else {
             const data = await res.json().catch(() => ({}));
             showToast(data.error || 'Failed to delete user', 'error');
           }
-        } catch (error) {
+        } catch {
           showToast('An error occurred', 'error');
         } finally {
           setDeletingId(null);
@@ -109,75 +101,66 @@ export default function UsersPage() {
     );
   };
 
-  const handlePromote = async (id: string, newRole: string, currentRole: string) => {
-    if (newRole === currentRole) return;
-    
-    setPromotingId(id);
-    try {
-      const rawUser = localStorage.getItem('user');
-      const userData = rawUser ? JSON.parse(rawUser) : null;
-      const email = userData?.email || '';
-
-      const res = await fetch('/api/users/update', {
-        method: 'PUT',
-        headers: { 
-          'Content-Type': 'application/json',
-          'x-user-email': email
-        },
-        body: JSON.stringify({ id, role: newRole, requesterEmail: email })
-      });
-      if (res.ok) {
-        showToast(`User role updated to ${newRole}!`, 'success');
-        fetchUsers();
-      } else {
-        const data = await res.json().catch(() => ({}));
-        showToast(data.error || 'Failed to update role', 'error');
-      }
-    } catch (error) {
-      showToast('An error occurred', 'error');
-    } finally {
-      setPromotingId(null);
+  const handlePromote = (user: UserRow, newRole: string) => {
+    if (newRole === user.role) return;
+    if ((user.email || '').trim().toLowerCase() === currentUserEmail) {
+      showToast('You cannot change your own role.', 'error');
+      return;
     }
-  };
 
-  // Permissions rule:
-  // - Super admin can see all passwords
-  // - Regular admin can only view worker password
-  // - Regular admin cannot see super admin password (or admin password)
-  const canViewPassword = (targetRole?: string) => {
-    const curRole = (currentUserRole || '').trim().toLowerCase();
-    const tgtRole = (targetRole || '').trim().toLowerCase();
-
-    // Super Admin can see all passwords
-    if (curRole === 'sadmin' || curRole === 'super admin') return true;
-
-    // Regular admin can ONLY view worker password
-    if (curRole === 'admin' && tgtRole === 'worker') return true;
-
-    // Regular admin CANNOT see super admin password or other admin password
-    return false;
+    showConfirm(
+      'Change User Role',
+      `Change ${user.firstname || user.email}'s role from "${user.role}" to "${newRole}"?`,
+      async () => {
+        setPromotingId(user._id);
+        try {
+          const res = await fetch('/api/users/update', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: user._id, role: newRole }),
+          });
+          if (res.ok) {
+            showToast(`User role updated to ${newRole}!`, 'success');
+            void fetchUsers();
+          } else {
+            const data = await res.json().catch(() => ({}));
+            showToast(data.error || 'Failed to update role', 'error');
+          }
+        } catch {
+          showToast('An error occurred', 'error');
+        } finally {
+          setPromotingId(null);
+        }
+      },
+      { type: 'warning', confirmText: 'Update Role', cancelText: 'Cancel' }
+    );
   };
 
   const getRoleBadge = (role: string) => {
-    const styles = {
+    const styles: Record<string, string> = {
       sadmin: 'bg-purple-100 text-purple-700',
       admin: 'bg-blue-100 text-blue-700',
-      worker: 'bg-green-100 text-green-700'
+      worker: 'bg-green-100 text-green-700',
     };
-    return styles[role as keyof typeof styles] || 'bg-gray-100 text-gray-700';
+    return styles[(role || '').trim().toLowerCase()] || 'bg-gray-100 text-gray-700';
   };
 
-  const filteredUsers = users.filter((user: any) => {
+  const filteredUsers = users.filter((user) => {
     if (!searchTerm.trim()) return true;
     const term = searchTerm.toLowerCase().trim();
     const fullName = `${user.firstname || ''} ${user.lastname || ''}`.toLowerCase();
     const email = (user.email || '').toLowerCase();
     const role = (user.role || '').toLowerCase();
     const phone = (user.phonenumber || '').toLowerCase();
-    return fullName.includes(term) || email.includes(term) || role.includes(term) || phone.includes(term);
+    return (
+      fullName.includes(term) ||
+      email.includes(term) ||
+      role.includes(term) ||
+      phone.includes(term)
+    );
   });
 
-  if (!authorized) {
+  if (authLoading || !isAuthorized) {
     return (
       <>
         <ToastContainer />
@@ -205,10 +188,13 @@ export default function UsersPage() {
                 <Users className="h-8 w-8 text-blue-600" />
                 <div>
                   <h1 className="text-3xl font-bold text-gray-900">Users</h1>
-                  <p className="text-sm text-gray-600 mt-1">Manage system user accounts and credentials</p>
+                  <p className="text-sm text-gray-600 mt-1">
+                    Manage system user accounts and roles
+                  </p>
                 </div>
               </div>
-              <button 
+              <button
+                type="button"
                 onClick={() => router.push('/users/create')}
                 className="bg-blue-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-blue-700 shadow-sm hover:shadow flex items-center gap-2 transition-all cursor-pointer"
               >
@@ -217,10 +203,9 @@ export default function UsersPage() {
               </button>
             </div>
 
-            {/* Search Bar */}
             <div className="relative mb-6">
               <Search className="absolute left-3.5 top-1/2 transform -translate-y-1/2 h-5 w-5 text-gray-400 pointer-events-none" />
-              <input 
+              <input
                 type="text"
                 placeholder="Search users by name, email, role, or phone..."
                 className="w-full pl-11 pr-10 py-3 bg-white border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all text-sm shadow-sm placeholder:text-gray-400"
@@ -239,13 +224,15 @@ export default function UsersPage() {
               )}
             </div>
 
-            {/* Search feedback counter */}
             {searchTerm && (
               <div className="mb-4 flex items-center justify-between text-sm text-gray-600 bg-slate-50 px-4 py-2.5 rounded-lg border border-slate-200">
                 <span>
-                  Found <strong>{filteredUsers.length}</strong> user{filteredUsers.length !== 1 ? 's' : ''} matching &quot;<strong>{searchTerm}</strong>&quot;
+                  Found <strong>{filteredUsers.length}</strong> user
+                  {filteredUsers.length !== 1 ? 's' : ''} matching &quot;
+                  <strong>{searchTerm}</strong>&quot;
                 </span>
-                <button 
+                <button
+                  type="button"
                   onClick={() => setSearchTerm('')}
                   className="text-xs text-blue-600 hover:text-blue-800 font-semibold hover:underline cursor-pointer"
                 >
@@ -265,8 +252,11 @@ export default function UsersPage() {
                 {searchTerm ? (
                   <>
                     <p className="text-gray-800 font-semibold text-lg mb-1">No matching users</p>
-                    <p className="text-gray-500 text-sm mb-4">No user accounts match &quot;{searchTerm}&quot;</p>
+                    <p className="text-gray-500 text-sm mb-4">
+                      No user accounts match &quot;{searchTerm}&quot;
+                    </p>
                     <button
+                      type="button"
                       onClick={() => setSearchTerm('')}
                       className="bg-blue-600 text-white px-4 py-2 rounded-lg font-semibold hover:bg-blue-700 shadow-sm transition-all text-sm inline-flex items-center gap-1.5 cursor-pointer"
                     >
@@ -296,104 +286,120 @@ export default function UsersPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredUsers.map((user: any) => (
-                      <tr key={user._id} className="border-t border-gray-200 hover:bg-gray-50">
-                        <td className="p-3">
-                          <div className="flex items-center gap-2">
-                            <User className="h-5 w-5 text-gray-400" />
-                            <span className="font-medium text-gray-900">{user.firstname} {user.lastname}</span>
-                          </div>
-                        </td>
-                        <td className="p-3 text-gray-700">{user.email}</td>
-                        <td className="p-3">
-                          {canViewPassword(user.role) ? (
+                    {filteredUsers.map((user) => {
+                      const targetRole = (user.role || '').trim().toLowerCase();
+                      const isSelf = (user.email || '').trim().toLowerCase() === currentUserEmail;
+                      const isProtectedFromAdmin = !isSuperAdmin && targetRole === 'sadmin';
+
+                      return (
+                        <tr key={user._id} className="border-t border-gray-200 hover:bg-gray-50">
+                          <td className="p-3">
                             <div className="flex items-center gap-2">
-                              <span className="font-mono text-sm">
-                                {showPasswords[user._id] ? user.password : '••••••••'}
+                              <User className="h-5 w-5 text-gray-400" />
+                              <span className="font-medium text-gray-900">
+                                {user.firstname} {user.lastname}
+                                {isSelf && (
+                                  <span className="ml-2 text-xs text-blue-600 font-semibold">
+                                    (You)
+                                  </span>
+                                )}
                               </span>
-                              <button
-                                type="button"
-                                onClick={() => setShowPasswords(prev => ({...prev, [user._id]: !prev[user._id]}))}
-                                className="text-gray-500 hover:text-gray-700 transition-colors p-1 rounded hover:bg-gray-100"
-                                title={showPasswords[user._id] ? "Hide password" : "View password"}
-                              >
-                                {showPasswords[user._id] ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                              </button>
                             </div>
-                          ) : (
-                            <div 
-                              className="flex items-center gap-1.5 text-gray-400 select-none"
-                              title={user.role === 'sadmin' ? 'Super Admin password is protected' : 'Admin password is protected'}
-                            >
+                          </td>
+                          <td className="p-3 text-gray-700">{user.email}</td>
+                          <td className="p-3">
+                            <div className="flex items-center gap-1.5 text-gray-400 select-none">
                               <span className="font-mono text-sm">••••••••</span>
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-gray-100 text-gray-500 border border-gray-200">
                                 <Lock className="h-3 w-3 text-gray-400" />
-                                Protected
+                                Encrypted
                               </span>
                             </div>
-                          )}
-                        </td>
-                        <td className="p-3">
-                          <span className={`px-3 py-1 rounded-full text-xs font-semibold uppercase ${getRoleBadge(user.role)}`}>
-                            {user.role}
-                          </span>
-                        </td>
-                        <td className="p-3 text-gray-700">{user.phonenumber}</td>
-                        <td className="p-3">
-                          <div className="flex items-center justify-center gap-2 flex-wrap">
-                            {currentUserRole === 'sadmin' && (
-                              <>
-                                <div className="flex items-center gap-2">
-                                  <label className="text-xs text-gray-600 font-semibold">Promote:</label>
-                                  <select
-                                    value={user.role}
-                                    onChange={(e) => handlePromote(user._id, e.target.value, user.role)}
-                                    disabled={promotingId === user._id}
-                                    className="text-xs px-2 py-1 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                          </td>
+                          <td className="p-3">
+                            <span
+                              className={`px-3 py-1 rounded-full text-xs font-semibold uppercase ${getRoleBadge(
+                                user.role
+                              )}`}
+                            >
+                              {user.role}
+                            </span>
+                          </td>
+                          <td className="p-3 text-gray-700">{user.phonenumber}</td>
+                          <td className="p-3">
+                            <div className="flex items-center justify-center gap-2 flex-wrap">
+                              {isSuperAdmin && !isSelf && (
+                                <>
+                                  <div className="flex items-center gap-2">
+                                    <label className="text-xs text-gray-600 font-semibold">
+                                      Role:
+                                    </label>
+                                    <select
+                                      value={targetRole}
+                                      onChange={(e) => handlePromote(user, e.target.value)}
+                                      disabled={promotingId === user._id}
+                                      className="text-xs px-2 py-1 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                                    >
+                                      <option value="worker">Worker</option>
+                                      <option value="admin">Admin</option>
+                                      <option value="sadmin">Super Admin</option>
+                                    </select>
+                                    {promotingId === user._id && (
+                                      <Loader2 className="h-3 w-3 animate-spin text-blue-600" />
+                                    )}
+                                  </div>
+                                  <div className="h-4 w-px bg-gray-300"></div>
+                                </>
+                              )}
+                              {isProtectedFromAdmin ? (
+                                <span className="text-xs text-gray-400 italic flex items-center gap-1 px-2 py-1">
+                                  <Lock className="h-3.5 w-3.5 text-gray-400" />
+                                  Protected
+                                </span>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      router.push(
+                                        `/users/update?id=${encodeURIComponent(user._id)}`
+                                      )
+                                    }
+                                    className="text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1"
                                   >
-                                    <option value="worker">Worker</option>
-                                    <option value="admin">Admin</option>
-                                    <option value="sadmin">Super Admin</option>
-                                  </select>
-                                  {promotingId === user._id && (
-                                    <Loader2 className="h-3 w-3 animate-spin text-blue-600" />
+                                    <Edit className="h-4 w-4" />
+                                    Edit
+                                  </button>
+                                  {!isSelf && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDelete(
+                                          user._id,
+                                          `${user.firstname || ''} ${user.lastname || ''}`.trim() ||
+                                            user.email,
+                                          user.role,
+                                          user.email
+                                        )
+                                      }
+                                      disabled={deletingId === user._id}
+                                      className="text-red-600 hover:text-red-800 font-semibold flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+                                    >
+                                      {deletingId === user._id ? (
+                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                      ) : (
+                                        <Trash2 className="h-4 w-4" />
+                                      )}
+                                      Delete
+                                    </button>
                                   )}
-                                </div>
-                                <div className="h-4 w-px bg-gray-300"></div>
-                              </>
-                            )}
-                            {currentUserRole !== 'sadmin' && user.role === 'sadmin' ? (
-                              <span className="text-xs text-gray-400 italic flex items-center gap-1 px-2 py-1">
-                                <Lock className="h-3.5 w-3.5 text-gray-400" />
-                                Protected
-                              </span>
-                            ) : (
-                              <>
-                                <button 
-                                  onClick={() => router.push(`/users/update?id=${user._id}`)}
-                                  className="text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1"
-                                >
-                                  <Edit className="h-4 w-4" />
-                                  Edit
-                                </button>
-                                <button 
-                                  onClick={() => handleDelete(user._id, `${user.firstname} ${user.lastname}`, user.role)}
-                                  disabled={deletingId === user._id}
-                                  className="text-red-600 hover:text-red-800 font-semibold flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
-                                >
-                                  {deletingId === user._id ? (
-                                    <Loader2 className="h-4 w-4 animate-spin" />
-                                  ) : (
-                                    <Trash2 className="h-4 w-4" />
-                                  )}
-                                  Delete
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

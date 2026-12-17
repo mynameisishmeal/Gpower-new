@@ -1,24 +1,90 @@
 import { NextRequest, NextResponse } from 'next/server';
 import connectDB from '@/lib/mongodb';
 import Expense from '@/models/Expense';
+import { checkServerPermission } from '@/lib/auth/serverAuth';
+import {
+  formatDateDMY,
+  normalizeDateToDMY,
+  parseFiniteNumber,
+  roundCurrency,
+} from '@/lib/dateUtils';
+
+const VALID_PAYMENT_METHODS = new Set(['cash', 'transfer', 'card']);
 
 export async function POST(req: NextRequest) {
   try {
+    const auth = await checkServerPermission(req, 'canManageFinance');
+    if (!auth.authorized || !auth.user) {
+      return auth.response!;
+    }
+
+    const body = await req.json().catch(() => null);
+    const description = typeof body?.description === 'string' ? body.description.trim() : '';
+    const amount = parseFiniteNumber(body?.amount);
+    const category = typeof body?.category === 'string' ? body.category.trim() : '';
+    const paymentMethod =
+      typeof body?.paymentMethod === 'string' ? body.paymentMethod.trim().toLowerCase() : 'cash';
+    const notes = typeof body?.notes === 'string' ? body.notes.trim() : '';
+
+    if (!description) {
+      return NextResponse.json(
+        { success: false, message: 'Expense description is required' },
+        { status: 400 }
+      );
+    }
+
+    if (amount === null || amount <= 0) {
+      return NextResponse.json(
+        { success: false, message: 'Expense amount must be a positive number' },
+        { status: 400 }
+      );
+    }
+
+    if (!category) {
+      return NextResponse.json(
+        { success: false, message: 'Expense category is required' },
+        { status: 400 }
+      );
+    }
+
+    if (!VALID_PAYMENT_METHODS.has(paymentMethod)) {
+      return NextResponse.json(
+        { success: false, message: 'Invalid payment method' },
+        { status: 400 }
+      );
+    }
+
+    let expenseDate: string;
+    if (typeof body?.expenseDate === 'string' && body.expenseDate.trim()) {
+      const normalized = normalizeDateToDMY(body.expenseDate);
+      if (!normalized) {
+        return NextResponse.json(
+          { success: false, message: 'Invalid expense date format' },
+          { status: 400 }
+        );
+      }
+      expenseDate = normalized;
+    } else {
+      expenseDate = formatDateDMY(new Date());
+    }
+
     await connectDB();
-    const body = await req.json();
-    
+
     const expense = await Expense.create({
-      description: body.description,
-      amount: body.amount,
-      category: body.category,
-      expenseDate: body.expenseDate,
-      paymentMethod: body.paymentMethod,
-      addedBy: body.addedBy,
-      notes: body.notes
+      description,
+      amount: roundCurrency(amount),
+      category,
+      expenseDate,
+      paymentMethod,
+      addedBy: auth.user.email,
+      notes,
     });
 
-    return NextResponse.json({ success: true, expense });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, message: error.message }, { status: 500 });
+    return NextResponse.json({ success: true, expense }, { status: 201 });
+  } catch {
+    return NextResponse.json(
+      { success: false, message: 'Failed to create expense' },
+      { status: 500 }
+    );
   }
 }

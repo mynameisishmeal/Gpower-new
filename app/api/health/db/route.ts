@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import mongoose from 'mongoose';
 import dbConnect from '@/lib/mongodb';
+import { getSession } from '@/lib/auth/session';
+import { isSuperAdminRole } from '@/lib/auth/serverAuth';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -11,31 +13,58 @@ export async function GET() {
     await dbConnect();
     const isConnected = mongoose.connection.readyState === 1;
 
-    let userCount = 0;
-    let collections: string[] = [];
+    if (!isConnected) {
+      return NextResponse.json(
+        {
+          success: false,
+          connected: false,
+          error: 'Database is not connected',
+          latencyMs: Date.now() - startTime,
+        },
+        { status: 503 }
+      );
+    }
 
-    if (isConnected && mongoose.connection.db) {
+    const session = await getSession();
+    const isSuperAdmin = isSuperAdminRole(session?.role);
+
+    if (!isSuperAdmin) {
+      // Minimal health payload for unauthenticated/standard callers (no internal topology leaks)
+      return NextResponse.json({
+        success: true,
+        connected: true,
+        latencyMs: Date.now() - startTime,
+      });
+    }
+
+    let userCount = 0;
+    let collectionsCount = 0;
+
+    if (mongoose.connection.db) {
       userCount = await mongoose.connection.db.collection('users').countDocuments();
       const collList = await mongoose.connection.db.listCollections().toArray();
-      collections = collList.map(c => c.name);
+      collectionsCount = collList.length;
     }
 
     return NextResponse.json({
       success: true,
-      connected: isConnected,
-      host: mongoose.connection.host || 'MongoDB Atlas',
+      connected: true,
+      host: mongoose.connection.host || 'MongoDB',
       database: mongoose.connection.name || 'mfvpos',
       userCount,
-      collectionsCount: collections.length,
-      latencyMs: Date.now() - startTime
+      collectionsCount,
+      latencyMs: Date.now() - startTime,
     });
-  } catch (err: any) {
-    console.error('[Health API] Database check failed:', err?.stack || err?.message || err);
-    return NextResponse.json({
-      success: false,
-      connected: false,
-      error: err?.message || String(err),
-      latencyMs: Date.now() - startTime
-    }, { status: 200 });
+  } catch (err: unknown) {
+    console.error('[Health API] Database check failed:', err);
+    return NextResponse.json(
+      {
+        success: false,
+        connected: false,
+        error: 'Database connection unavailable',
+        latencyMs: Date.now() - startTime,
+      },
+      { status: 503 }
+    );
   }
 }

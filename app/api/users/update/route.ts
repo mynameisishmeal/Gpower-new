@@ -1,51 +1,143 @@
 import { NextResponse } from 'next/server';
+import mongoose from 'mongoose';
 import dbConnect from '@/lib/mongodb';
 import User from '@/models/User';
-import { getSession } from '@/lib/auth/session';
+import { checkServerPermission, isSuperAdminRole } from '@/lib/auth/serverAuth';
+import { hashPassword } from '@/lib/auth/password';
+import { escapeRegex } from '@/lib/dateUtils';
+
+const ALLOWED_ROLES = new Set(['worker', 'admin', 'sadmin']);
 
 export async function PUT(request: Request) {
   try {
-    await dbConnect();
-    const { id, ...data } = await request.json();
+    const auth = await checkServerPermission(request, 'canManageUsers');
+    if (!auth.authorized || !auth.user) {
+      return auth.response!;
+    }
 
-    const targetUser = await User.findById(id);
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ error: 'Invalid request body' }, { status: 400 });
+    }
+
+    const id = typeof body.id === 'string' ? body.id : '';
+    if (!id || !mongoose.Types.ObjectId.isValid(id)) {
+      return NextResponse.json({ error: 'Valid user ID is required' }, { status: 400 });
+    }
+
+    await dbConnect();
+    const targetUser = await User.findById(id).select('-password');
     if (!targetUser) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 
-    // Determine requester role
-    const session = await getSession();
-    const emailHeader = request.headers.get('x-user-email');
-    const requesterEmail = data.requesterEmail || emailHeader || session?.email;
-    let requesterRole = session?.role;
-    if (!requesterRole && requesterEmail) {
-      const requester = await User.findOne({ email: requesterEmail });
-      requesterRole = requester?.role;
-    }
+    const requesterIsSuperAdmin = isSuperAdminRole(auth.user.role);
+    const targetIsSuperAdmin = isSuperAdminRole(targetUser.role);
 
-    // Security check: Regular admin cannot modify Super Admin accounts
-    if (targetUser.role === 'sadmin' && requesterRole !== 'sadmin') {
+    if (targetIsSuperAdmin && !requesterIsSuperAdmin) {
       return NextResponse.json(
         { error: 'Access denied: Regular admin cannot modify Super Admin accounts' },
         { status: 403 }
       );
     }
 
-    // If password was sent as empty or masked '••••••••', do not overwrite existing password
-    if (!data.password || data.password === '••••••••') {
-      delete data.password;
-    }
-    delete data.passwordconfirmation;
-    delete data.requesterEmail;
+    const updates: Record<string, unknown> = {};
 
-    // Regular admin cannot promote anyone to sadmin
-    if (requesterRole !== 'sadmin' && data.role === 'sadmin') {
-      delete data.role;
+    if (typeof body.email === 'string') {
+      const normalizedEmail = body.email.trim().toLowerCase();
+      if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+        return NextResponse.json({ error: 'Invalid email address' }, { status: 400 });
+      }
+      const duplicate = await User.findOne({
+        _id: { $ne: targetUser._id },
+        email: { $regex: new RegExp(`^${escapeRegex(normalizedEmail)}$`, 'i') },
+      }).lean();
+      if (duplicate) {
+        return NextResponse.json({ error: 'Email is already in use' }, { status: 409 });
+      }
+      updates.email = normalizedEmail;
     }
 
-    await User.findByIdAndUpdate(id, data);
+    if (typeof body.role === 'string') {
+      const nextRole = body.role.trim().toLowerCase();
+      if (!ALLOWED_ROLES.has(nextRole)) {
+        return NextResponse.json({ error: 'Invalid role' }, { status: 400 });
+      }
+      if (nextRole === 'sadmin' && !requesterIsSuperAdmin) {
+        return NextResponse.json(
+          { error: 'Access denied: Only Super Admin can assign Super Admin role' },
+          { status: 403 }
+        );
+      }
+      // Prevent self-demotion or demoting the last Super Admin
+      if (targetIsSuperAdmin && nextRole !== 'sadmin') {
+        if (targetUser._id.toString() === auth.user._id.toString()) {
+          return NextResponse.json(
+            { error: 'You cannot demote your own Super Admin account' },
+            { status: 400 }
+          );
+        }
+        const sadminCount = await User.countDocuments({ role: 'sadmin' });
+        if (sadminCount <= 1) {
+          return NextResponse.json(
+            { error: 'Cannot demote the last remaining Super Admin account' },
+            { status: 400 }
+          );
+        }
+      }
+      updates.role = nextRole;
+    }
+
+    // Update password only when a non-empty, non-masked password string is provided
+    if (typeof body.password === 'string') {
+      const trimmedPass = body.password.trim();
+      if (trimmedPass && trimmedPass !== '••••••••') {
+        if (trimmedPass.length < 4) {
+          return NextResponse.json(
+            { error: 'Password must be at least 4 characters' },
+            { status: 400 }
+          );
+        }
+        updates.password = await hashPassword(trimmedPass);
+      }
+    }
+
+    const stringFields = [
+      'firstname',
+      'lastname',
+      'phonenumber',
+      'city',
+      'gender',
+      'country',
+      'countrycode',
+    ] as const;
+    for (const field of stringFields) {
+      if (typeof body[field] === 'string') {
+        updates[field] = body[field].trim();
+      }
+    }
+
+    const numberFields = ['birthday', 'birthmonth', 'birthyear'] as const;
+    for (const field of numberFields) {
+      if (body[field] !== undefined && body[field] !== null && body[field] !== '') {
+        const parsed = Number(body[field]);
+        if (Number.isInteger(parsed)) {
+          updates[field] = parsed;
+        }
+      }
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return NextResponse.json({ success: true });
+    }
+
+    await User.findByIdAndUpdate(id, { $set: updates }, { runValidators: true });
     return NextResponse.json({ success: true });
-  } catch (error: any) {
-    return NextResponse.json({ error: error?.message || 'Failed to update user' }, { status: 500 });
+  } catch (error: unknown) {
+    const errObj = error as { code?: number };
+    if (errObj?.code === 11000) {
+      return NextResponse.json({ error: 'Email is already in use' }, { status: 409 });
+    }
+    return NextResponse.json({ error: 'Failed to update user' }, { status: 500 });
   }
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { Save, ArrowLeft, Loader2 } from 'lucide-react';
 import Link from 'next/link';
@@ -11,18 +11,25 @@ import { usePageGuard } from '@/lib/auth/usePageGuard';
 export default function CreateProductPage() {
   const router = useRouter();
   const { showToast, ToastContainer } = useToast();
+  const redirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const { isAuthorized, loading: authLoading, currentUser } = usePageGuard({
+  const { isAuthorized, loading: authLoading } = usePageGuard({
     requiredPermission: 'canManageInventory',
-    redirectTo: '/products'
+    redirectTo: '/products',
   });
 
   const [formData, setFormData] = useState({
     productname: '',
     productprice: '',
-    productweight: ''
+    productweight: '',
   });
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) clearTimeout(redirectTimerRef.current);
+    };
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -32,20 +39,19 @@ export default function CreateProductPage() {
     }
 
     setSubmitting(true);
+    let redirected = false;
     try {
       const res = await fetch('/api/products/create', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-email': currentUser?.email || ''
-        },
-        body: JSON.stringify(formData)
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(formData),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
+        redirected = true;
         showToast('Product created successfully!', 'success');
-        setTimeout(() => {
+        redirectTimerRef.current = setTimeout(() => {
           router.push('/products');
         }, 600);
       } else {
@@ -54,7 +60,9 @@ export default function CreateProductPage() {
     } catch {
       showToast('Network error creating product', 'error');
     } finally {
-      setSubmitting(false);
+      if (!redirected) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -84,14 +92,20 @@ export default function CreateProductPage() {
                 <ArrowLeft className="h-5 w-5" />
               </Link>
               <div>
-                <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">Create Product (Kilos)</h1>
-                <p className="text-xs sm:text-sm text-gray-500 mt-0.5">Add new kilo item sold by weight</p>
+                <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">
+                  Create Product (Kilos)
+                </h1>
+                <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
+                  Add new kilo item sold by weight
+                </p>
               </div>
             </div>
 
             <form onSubmit={handleSubmit} className="space-y-6">
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Product Name</label>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Product Name
+                </label>
                 <input
                   type="text"
                   required
@@ -103,7 +117,9 @@ export default function CreateProductPage() {
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Price per KG (₦)</label>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Price per KG (₦)
+                </label>
                 <input
                   type="number"
                   required
@@ -117,7 +133,9 @@ export default function CreateProductPage() {
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Weight (KG)</label>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Weight (KG)
+                </label>
                 <input
                   type="number"
                   required
@@ -136,7 +154,11 @@ export default function CreateProductPage() {
                   disabled={submitting}
                   className="flex-1 bg-blue-600 text-white px-6 py-3.5 rounded-lg font-bold hover:bg-blue-700 shadow-sm hover:shadow flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
                 >
-                  {submitting ? <Loader2 className="h-5 w-5 animate-spin" /> : <Save className="h-5 w-5" />}
+                  {submitting ? (
+                    <Loader2 className="h-5 w-5 animate-spin" />
+                  ) : (
+                    <Save className="h-5 w-5" />
+                  )}
                   <span>{submitting ? 'Creating Product...' : 'Create Product'}</span>
                 </button>
                 <Link

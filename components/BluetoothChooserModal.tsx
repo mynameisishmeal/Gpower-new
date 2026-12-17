@@ -1,61 +1,95 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Bluetooth, Printer, X, RefreshCw, CheckCircle2 } from 'lucide-react';
-
-interface DiscoveredDevice {
-  deviceId: string;
-  deviceName?: string;
-}
+import { BluetoothDiscoveredDevice } from '@/types';
 
 export default function BluetoothChooserModal() {
   const [isElectron, setIsElectron] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
-  const [devices, setDevices] = useState<DiscoveredDevice[]>([]);
+  const [devices, setDevices] = useState<BluetoothDiscoveredDevice[]>([]);
   const [connectingId, setConnectingId] = useState<string | null>(null);
 
+  const suppressEventsRef = useRef<boolean>(false);
+  const suppressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
-    if (typeof window !== 'undefined' && window.electronAPI?.isElectron) {
-      setIsElectron(true);
-      const api = window.electronAPI;
+    if (typeof window === 'undefined' || !window.electronAPI?.isElectron) return;
 
-      if (api.onBluetoothDevicesFound) {
-        const cleanup = api.onBluetoothDevicesFound((deviceList: DiscoveredDevice[]) => {
-          console.log('[BluetoothPicker] Discovered devices updated:', deviceList);
-          setDevices(prev => {
-            // Merge newly discovered devices avoiding duplicates
-            const map = new Map<string, DiscoveredDevice>();
-            prev.forEach(d => map.set(d.deviceId, d));
-            (deviceList || []).forEach(d => map.set(d.deviceId, d));
-            return Array.from(map.values());
-          });
-          setIsOpen(true);
+    const api = window.electronAPI;
+    const rafId = requestAnimationFrame(() => setIsElectron(true));
+
+    let cleanup: (() => void) | undefined;
+    if (api.onBluetoothDevicesFound) {
+      cleanup = api.onBluetoothDevicesFound((deviceList: BluetoothDiscoveredDevice[]) => {
+        // Ignore queued trailing IPC device events immediately after user selected/cancelled
+        if (suppressEventsRef.current) return;
+
+        setDevices((prev) => {
+          const map = new Map<string, BluetoothDiscoveredDevice>();
+          prev.forEach((d) => map.set(d.deviceId, d));
+          (deviceList || []).forEach((d) => map.set(d.deviceId, d));
+          return Array.from(map.values());
         });
-
-        return () => {
-          if (typeof cleanup === 'function') cleanup();
-        };
-      }
+        setIsOpen(true);
+      });
     }
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      if (suppressTimerRef.current) {
+        clearTimeout(suppressTimerRef.current);
+        suppressTimerRef.current = null;
+      }
+      if (typeof cleanup === 'function') cleanup();
+    };
   }, []);
 
   if (!isElectron || !isOpen) {
     return null;
   }
 
+  const suppressTrailingEvents = (durationMs: number) => {
+    suppressEventsRef.current = true;
+    if (suppressTimerRef.current) clearTimeout(suppressTimerRef.current);
+    suppressTimerRef.current = setTimeout(() => {
+      suppressEventsRef.current = false;
+      suppressTimerRef.current = null;
+    }, durationMs);
+  };
+
   const handleSelectDevice = (deviceId: string) => {
+    if (connectingId !== null) return;
     setConnectingId(deviceId);
+    suppressTrailingEvents(1000);
+
     if (window.electronAPI?.selectBluetoothDevice) {
       window.electronAPI.selectBluetoothDevice(deviceId);
     }
-    setTimeout(() => {
+
+    if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = setTimeout(() => {
       setIsOpen(false);
       setConnectingId(null);
       setDevices([]);
+      closeTimerRef.current = null;
     }, 400);
   };
 
   const handleCancel = () => {
+    if (connectingId !== null) return;
+    suppressTrailingEvents(800);
+
+    if (closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+
     if (window.electronAPI?.cancelBluetoothDevice) {
       window.electronAPI.cancelBluetoothDevice();
     }
@@ -65,9 +99,8 @@ export default function BluetoothChooserModal() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200 print:hidden">
       <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full border border-gray-200 overflow-hidden font-sans animate-in zoom-in-95 duration-150">
-        {/* Header */}
         <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between bg-gradient-to-r from-blue-50 to-indigo-50/40">
           <div className="flex items-center gap-3">
             <div className="h-10 w-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-md">
@@ -79,22 +112,21 @@ export default function BluetoothChooserModal() {
             </div>
           </div>
           <button
+            type="button"
             onClick={handleCancel}
-            className="p-1 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition cursor-pointer"
+            disabled={connectingId !== null}
+            className="p-1 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition cursor-pointer disabled:opacity-40"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Body */}
         <div className="p-5 space-y-4">
-          {/* Scanning status banner */}
           <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-blue-50/70 border border-blue-200/60 text-blue-900 text-xs font-medium">
             <RefreshCw className="h-4 w-4 text-blue-600 animate-spin flex-shrink-0" />
             <span>Scanning for nearby Bluetooth devices... Make sure your printer is turned on.</span>
           </div>
 
-          {/* Device list */}
           <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
             {devices.length === 0 ? (
               <div className="py-8 text-center text-gray-500 space-y-2">
@@ -118,9 +150,11 @@ export default function BluetoothChooserModal() {
                     }`}
                   >
                     <div className="flex items-center gap-3 overflow-hidden">
-                      <div className={`h-8 w-8 rounded-lg flex items-center justify-center flex-shrink-0 ${
-                        isLikelyPrinter ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600'
-                      }`}>
+                      <div
+                        className={`h-8 w-8 rounded-lg flex items-center justify-center flex-shrink-0 ${
+                          isLikelyPrinter ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-600'
+                        }`}
+                      >
                         <Printer className="h-4 w-4" />
                       </div>
                       <div className="overflow-hidden">
@@ -139,9 +173,10 @@ export default function BluetoothChooserModal() {
                     </div>
 
                     <button
+                      type="button"
                       onClick={() => handleSelectDevice(device.deviceId)}
-                      disabled={isConnecting}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all flex items-center gap-1.5 flex-shrink-0 cursor-pointer ${
+                      disabled={connectingId !== null}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold shadow-sm transition-all flex items-center gap-1.5 flex-shrink-0 cursor-pointer disabled:opacity-60 ${
                         isConnecting
                           ? 'bg-emerald-600 text-white'
                           : 'bg-blue-600 hover:bg-blue-500 text-white active:scale-95'
@@ -162,12 +197,13 @@ export default function BluetoothChooserModal() {
             )}
           </div>
 
-          {/* Footer note */}
           <div className="pt-2 border-t border-gray-100 flex items-center justify-between">
             <span className="text-[11px] text-gray-400">PIN: 0000 or 1234 (handled automatically)</span>
             <button
+              type="button"
               onClick={handleCancel}
-              className="text-xs font-semibold text-gray-600 hover:text-gray-900 px-3 py-1.5 rounded-lg hover:bg-gray-100 transition cursor-pointer"
+              disabled={connectingId !== null}
+              className="text-xs font-semibold text-gray-600 hover:text-gray-900 px-3 py-1.5 rounded-lg hover:bg-gray-100 transition cursor-pointer disabled:opacity-40"
             >
               Cancel
             </button>

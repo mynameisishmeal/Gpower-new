@@ -1,8 +1,9 @@
 const { autoUpdater } = require('electron-updater');
-const { ipcMain, dialog } = require('electron');
+const { app, ipcMain } = require('electron');
 
 let mainWindowRef = null;
-let updateAvailableInfo = null;
+let updaterInitialized = false;
+let checkIntervalId = null;
 
 function sendStatusToWindow(status, payload = {}) {
   console.log(`[AutoUpdater] ${status}`, payload);
@@ -10,7 +11,7 @@ function sendStatusToWindow(status, payload = {}) {
     mainWindowRef.webContents.send('update:status', {
       status,
       ...payload,
-      timestamp: new Date().toISOString()
+      timestamp: new Date().toISOString(),
     });
   }
 }
@@ -18,29 +19,32 @@ function sendStatusToWindow(status, payload = {}) {
 function initAutoUpdater(mainWindow) {
   mainWindowRef = mainWindow;
 
-  // Configuration
-  autoUpdater.autoDownload = true; // Automatically download update in background
-  autoUpdater.autoInstallOnAppQuit = true; // Automatically install when app is closed
+  // Guard against registering duplicate listeners & intervals if mainWindow is recreated
+  if (updaterInitialized) {
+    return;
+  }
+  updaterInitialized = true;
 
-  // Event handlers
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+
   autoUpdater.on('checking-for-update', () => {
     sendStatusToWindow('checking', { message: 'Checking for remote updates...' });
   });
 
   autoUpdater.on('update-available', (info) => {
-    updateAvailableInfo = info;
     sendStatusToWindow('available', {
       version: info.version,
       releaseDate: info.releaseDate,
       releaseNotes: info.releaseNotes,
-      message: `Update v${info.version} is available. Downloading in background...`
+      message: `Update v${info.version} is available. Downloading in background...`,
     });
   });
 
   autoUpdater.on('update-not-available', (info) => {
     sendStatusToWindow('not-available', {
       version: info.version,
-      message: 'App is up to date.'
+      message: 'App is up to date.',
     });
   });
 
@@ -67,26 +71,25 @@ function initAutoUpdater(mainWindow) {
       bytesPerSecond: progressObj.bytesPerSecond,
       transferred: progressObj.transferred,
       total: progressObj.total,
-      message: `Downloading update: ${Math.round(progressObj.percent || 0)}%`
+      message: `Downloading update: ${Math.round(progressObj.percent || 0)}%`,
     });
   });
 
   autoUpdater.on('update-downloaded', (info) => {
     sendStatusToWindow('downloaded', {
       version: info.version,
-      message: `Update v${info.version} downloaded and ready to install.`
+      message: `Update v${info.version} downloaded and ready to install.`,
     });
   });
 
-  // Check for updates on startup (after 5 seconds so app UI loads first)
   setTimeout(() => {
     checkForUpdatesSilently();
   }, 5000);
 
-  // Periodically check for updates every 4 hours
-  setInterval(() => {
+  if (checkIntervalId) clearInterval(checkIntervalId);
+  checkIntervalId = setInterval(() => {
     checkForUpdatesSilently();
-  }, 4 * 60 * 60 * 1000);
+  }, 60 * 60 * 1000);
 }
 
 function checkForUpdatesSilently() {
@@ -100,14 +103,20 @@ function checkForUpdatesSilently() {
   }
 }
 
-// IPC Handlers
 function setupUpdaterIpc() {
   ipcMain.handle('app:check-for-updates', async () => {
     try {
       const result = await autoUpdater.checkForUpdates();
-      return { success: true, result };
+      // Return only IPC-cloneable primitives (never return raw UpdateCheckResult containing downloadPromise/cancellationToken)
+      const latestVersion = result?.updateInfo?.version || null;
+      const currentVersion = app.getVersion();
+      return {
+        success: true,
+        updateAvailable: Boolean(latestVersion && latestVersion !== currentVersion),
+        version: latestVersion,
+      };
     } catch (error) {
-      return { success: false, error: error.message };
+      return { success: false, error: error?.message || String(error) };
     }
   });
 
@@ -116,7 +125,7 @@ function setupUpdaterIpc() {
       await autoUpdater.downloadUpdate();
       return { success: true };
     } catch (error) {
-      return { success: false, error: error.message };
+      return { success: false, error: error?.message || String(error) };
     }
   });
 
@@ -129,5 +138,5 @@ function setupUpdaterIpc() {
 module.exports = {
   initAutoUpdater,
   setupUpdaterIpc,
-  checkForUpdatesSilently
+  checkForUpdatesSilently,
 };

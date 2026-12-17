@@ -1,60 +1,87 @@
 import { NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import Customer from '@/models/Customer';
+import { checkServerPermission } from '@/lib/auth/serverAuth';
 
 export async function POST(request: Request) {
   try {
-    await dbConnect();
-    const data = await request.json();
-
-    // Check for duplicate by name (case-insensitive)
-    const existingCustomer = await Customer.findOne({ 
-      name: { $regex: new RegExp(`^${data.name}$`, 'i') } 
-    });
-
-    if (existingCustomer) {
-      return NextResponse.json({ 
-        success: false,
-        error: 'Customer already exists',
-        message: `Customer "${existingCustomer.name}" already exists`,
-        existingCustomer: {
-          _id: existingCustomer._id,
-          name: existingCustomer.name,
-          phone: existingCustomer.phone,
-          email: existingCustomer.email,
-          address: existingCustomer.address
-        }
-      }, { status: 409 });
+    const auth = await checkServerPermission(request, 'canManageCustomers');
+    if (!auth.authorized) {
+      return auth.response!;
     }
 
-    // Check for duplicate phone if provided
-    if (data.phone) {
-      const existingPhone = await Customer.findOne({ phone: data.phone });
-      if (existingPhone) {
-        return NextResponse.json({ 
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json(
+        { success: false, error: 'Invalid request body' },
+        { status: 400 }
+      );
+    }
+
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const phone = typeof body.phone === 'string' && body.phone.trim() ? body.phone.trim() : undefined;
+    const email = typeof body.email === 'string' && body.email.trim() ? body.email.trim().toLowerCase() : undefined;
+    const address = typeof body.address === 'string' ? body.address.trim() : undefined;
+
+    if (!name) {
+      return NextResponse.json(
+        { success: false, error: 'Customer name is required' },
+        { status: 400 }
+      );
+    }
+
+    await dbConnect();
+
+    // Case-insensitive exact lookup using collated index (no RegExp injection)
+    const existingCustomer = await Customer.findOne({ name })
+      .collation({ locale: 'en', strength: 2 })
+      .select('_id name')
+      .lean();
+
+    if (existingCustomer) {
+      return NextResponse.json(
+        {
           success: false,
-          error: 'Phone number already exists',
-          message: `Phone number already registered to "${existingPhone.name}"`,
-          existingCustomer: {
-            _id: existingPhone._id,
-            name: existingPhone.name,
-            phone: existingPhone.phone,
-            email: existingPhone.email,
-            address: existingPhone.address
-          }
-        }, { status: 409 });
+          error: 'Customer already exists',
+          message: `Customer "${existingCustomer.name}" already exists`,
+        },
+        { status: 409 }
+      );
+    }
+
+    if (phone) {
+      const existingPhone = await Customer.findOne({ phone }).select('_id name').lean();
+      if (existingPhone) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'Phone number already exists',
+            message: `Phone number already registered to "${existingPhone.name}"`,
+          },
+          { status: 409 }
+        );
       }
     }
 
-    const customer = new Customer(data);
-    await customer.save();
+    const customer = await Customer.create({
+      name,
+      ...(phone ? { phone } : {}),
+      ...(email ? { email } : {}),
+      ...(address ? { address } : {}),
+    });
 
-    return NextResponse.json({ success: true, customer });
-  } catch (error: any) {
-    return NextResponse.json({ 
-      success: false,
-      error: 'Failed to create customer',
-      message: error.message 
-    }, { status: 500 });
+    return NextResponse.json({ success: true, customer }, { status: 201 });
+  } catch (error: unknown) {
+    const errObj = error as { code?: number };
+    if (errObj?.code === 11000) {
+      return NextResponse.json(
+        { success: false, error: 'Customer with this name or phone already exists' },
+        { status: 409 }
+      );
+    }
+    return NextResponse.json(
+      { success: false, error: 'Failed to create customer' },
+      { status: 500 }
+    );
   }
 }

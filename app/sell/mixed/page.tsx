@@ -1,10 +1,12 @@
 'use client';
-import { useState, useEffect } from 'react';
+
+import { useState, useEffect, useCallback, useRef } from 'react';
 import Navigation from '@/components/Navigation';
 import { Trash2, Bluetooth, Printer, TestTube2 } from 'lucide-react';
 import { BluetoothPrinter } from '@/lib/bluetooth';
 import { useToast } from '@/components/Toast';
 import { SearchableSelect } from '@/components/SearchableSelect';
+import { usePageGuard } from '@/lib/auth/usePageGuard';
 
 interface Product {
   _id: string;
@@ -23,6 +25,7 @@ interface Stock {
 }
 
 interface CartItem {
+  id: string;
   name: string;
   price: number;
   quantity: number;
@@ -30,8 +33,33 @@ interface CartItem {
   type: 'carton' | 'piece';
 }
 
+type PaymentMethodKey = 'cash' | 'transfer' | 'card' | 'credit';
+
+interface PaymentMethodsState {
+  cash: { checked: boolean; amount: string };
+  transfer: { checked: boolean; amount: string };
+  card: { checked: boolean; amount: string };
+  credit: { checked: boolean; amount: string };
+}
+
+const EMPTY_PAYMENTS: PaymentMethodsState = {
+  cash: { checked: false, amount: '' },
+  transfer: { checked: false, amount: '' },
+  card: { checked: false, amount: '' },
+  credit: { checked: false, amount: '' },
+};
+
+function round2(val: number): number {
+  return Math.round((val + Number.EPSILON) * 100) / 100;
+}
+
 export default function SellMixedPage() {
+  const { isAuthorized, loading: authLoading, currentUser } = usePageGuard({
+    requiredPermission: 'canSell',
+    redirectTo: '/dashboard',
+  });
   const { showToast, ToastContainer } = useToast();
+
   const [products, setProducts] = useState<Product[]>([]);
   const [stock, setStock] = useState<Stock[]>([]);
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -41,9 +69,11 @@ export default function SellMixedPage() {
   const [discount, setDiscount] = useState('');
   const [saleType, setSaleType] = useState<'carton' | 'piece'>('carton');
   const [printerMode, setPrinterMode] = useState<'wireless' | 'wired' | 'test'>('wireless');
+  const [wiredPrinterName, setWiredPrinterName] = useState<string>('');
   const [bluetoothConnected, setBluetoothConnected] = useState(false);
   const [bluetoothPrinter, setBluetoothPrinter] = useState<BluetoothPrinter | null>(null);
   const [customerName, setCustomerName] = useState('');
+  const [isProcessing, setIsProcessing] = useState(false);
   const [receiptSettings, setReceiptSettings] = useState({
     storeName: 'GPOWER CRM',
     storeAddress: '',
@@ -53,178 +83,380 @@ export default function SellMixedPage() {
     showSeller: true,
     showCustomer: true,
     showDiscount: true,
-    showPaymentMethod: true
+    showPaymentMethod: true,
   });
-  const [paymentMethods, setPaymentMethods] = useState({
-    cash: { checked: false, amount: '' },
-    transfer: { checked: false, amount: '' },
-    card: { checked: false, amount: '' },
-    credit: { checked: false, amount: '' }
-  });
+  const [paymentMethods, setPaymentMethods] = useState<PaymentMethodsState>(EMPTY_PAYMENTS);
+
+  const lastPrinterConfigRef = useRef<string>('');
+  const restoredToastShownRef = useRef(false);
+
+  const loadPrinterMode = useCallback(async () => {
+    const mode = (localStorage.getItem('printerType') || 'wireless') as
+      | 'wireless'
+      | 'wired'
+      | 'test';
+    const wiredName = localStorage.getItem('wiredPrinterName') || '';
+    const serviceUUID = localStorage.getItem('serviceUUID') || '';
+    const characteristicUUID = localStorage.getItem('characteristicUUID') || '';
+
+    setPrinterMode(mode);
+    setWiredPrinterName(wiredName);
+
+    const configKey = `${mode}|${serviceUUID}|${characteristicUUID}`;
+    if (mode !== 'wireless') {
+      setBluetoothConnected(false);
+      lastPrinterConfigRef.current = configKey;
+      return;
+    }
+
+    if (lastPrinterConfigRef.current === configKey) {
+      // Only re-verify live connection state without recreating instance or spamming toasts
+      setBluetoothPrinter((prev) => {
+        if (prev) {
+          setBluetoothConnected(prev.isConnected());
+        }
+        return prev;
+      });
+      return;
+    }
+
+    lastPrinterConfigRef.current = configKey;
+    const printer = new BluetoothPrinter(serviceUUID || undefined, characteristicUUID || undefined);
+    setBluetoothPrinter(printer);
+
+    const restored = await printer.tryRestoreConnection();
+    setBluetoothConnected(restored);
+    if (restored && !restoredToastShownRef.current) {
+      restoredToastShownRef.current = true;
+      showToast('Bluetooth connection restored!', 'success');
+    }
+  }, [showToast]);
 
   useEffect(() => {
-    // Load printer mode on mount
-    const loadPrinterMode = async () => {
-      const mode = (localStorage.getItem('printerType') || 'wireless') as 'wireless' | 'wired' | 'test';
-      console.log('Detected printer mode:', mode);
-      setPrinterMode(mode);
-      
-      if (mode === 'wireless') {
-        // Load UUIDs from localStorage
-        const serviceUUID = localStorage.getItem('serviceUUID') || undefined;
-        const characteristicUUID = localStorage.getItem('characteristicUUID') || undefined;
-        
-        const printer = new BluetoothPrinter(serviceUUID, characteristicUUID);
-        setBluetoothPrinter(printer);
-        
-        // Try to restore previous connection
-        const restored = await printer.tryRestoreConnection();
-        if (restored) {
-          setBluetoothConnected(true);
-          showToast('Bluetooth connection restored!', 'success');
-        } else {
-          setBluetoothConnected(false);
-        }
+    void loadPrinterMode();
+
+    const handleStorageChange = (e: StorageEvent) => {
+      if (
+        e.key === 'printerType' ||
+        e.key === 'wiredPrinterName' ||
+        e.key === 'serviceUUID' ||
+        e.key === 'characteristicUUID'
+      ) {
+        void loadPrinterMode();
       }
     };
 
-    loadPrinterMode();
-
-    // Listen for storage changes (when settings are updated in another tab/window)
-    const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === 'printerType') {
-        loadPrinterMode();
-      }
+    const handleFocus = () => {
+      void loadPrinterMode();
     };
 
     window.addEventListener('storage', handleStorageChange);
-    
-    // Also check on window focus (when user returns from settings page)
-    const handleFocus = () => {
-      loadPrinterMode();
-    };
-    
     window.addEventListener('focus', handleFocus);
 
     return () => {
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener('focus', handleFocus);
     };
+  }, [loadPrinterMode]);
+
+  const fetchProducts = useCallback(async () => {
+    try {
+      const res = await fetch('/api/products/list');
+      if (!res.ok) return;
+      const data = await res.json();
+      setProducts(Array.isArray(data.products) ? data.products : []);
+    } catch {
+      showToast('Failed to load products', 'error');
+    }
+  }, [showToast]);
+
+  const fetchStock = useCallback(async () => {
+    try {
+      const res = await fetch('/api/stock/list');
+      if (!res.ok) return;
+      const data = await res.json();
+      setStock(Array.isArray(data.stocks) ? data.stocks : []);
+    } catch {
+      showToast('Failed to load stock', 'error');
+    }
+  }, [showToast]);
+
+  const fetchCustomers = useCallback(async () => {
+    try {
+      const res = await fetch('/api/customers/list');
+      if (!res.ok) return;
+      const data = await res.json();
+      const names = Array.isArray(data.customers)
+        ? data.customers
+            .map((c: { name?: string }) => c?.name)
+            .filter((n: unknown): n is string => typeof n === 'string' && n.trim().length > 0)
+        : [];
+      setCustomers(names);
+    } catch {
+      // non-fatal
+    }
   }, []);
 
-  const subtotal = cart.reduce((sum, item) => sum + item.total, 0);
-  const total = subtotal - (parseFloat(discount) || 0) > 0 ? subtotal - (parseFloat(discount) || 0) : 0;
-  const paymentTotal = Object.values(paymentMethods).reduce((sum, pm) => sum + (pm.checked ? (Number(pm.amount) || 0) : 0), 0);
-  const remaining = total - paymentTotal;
-
-  // Auto-update cash payment when cart or discount changes
-  useEffect(() => {
-    if (cart.length > 0) {
-      setPaymentMethods(prev => ({
-        ...prev,
-        cash: { checked: true, amount: total.toString() }
-      }));
+  const fetchReceiptSettings = useCallback(async () => {
+    try {
+      const res = await fetch('/api/settings/get');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.success && data.settings) {
+        setReceiptSettings({
+          storeName: data.settings.storeName || 'GPOWER CRM',
+          storeAddress: data.settings.storeAddress || '',
+          receiptFooter: data.settings.receiptFooter || 'Thank you!',
+          receiptDisclaimer: data.settings.receiptDisclaimer || '',
+          showDateTime: data.settings.showDateTime ?? true,
+          showSeller: data.settings.showSeller ?? true,
+          showCustomer: data.settings.showCustomer ?? true,
+          showDiscount: data.settings.showDiscount ?? true,
+          showPaymentMethod: data.settings.showPaymentMethod ?? true,
+        });
+      }
+    } catch {
+      // use defaults
     }
-  }, [cart, discount]);
-
-  useEffect(() => {
-    fetchProducts();
-    fetchStock();
-    fetchCustomers();
-    fetchReceiptSettings();
   }, []);
 
-  const fetchProducts = async () => {
-    const res = await fetch('/api/products/list');
-    const data = await res.json();
-    setProducts(data.products || []);
-  };
+  useEffect(() => {
+    if (!isAuthorized) return;
+    void Promise.all([fetchProducts(), fetchStock(), fetchCustomers(), fetchReceiptSettings()]);
+  }, [isAuthorized, fetchProducts, fetchStock, fetchCustomers, fetchReceiptSettings]);
 
-  const fetchStock = async () => {
-    const res = await fetch('/api/stock/list');
-    const data = await res.json();
-    setStock(data.stocks || []);
-  };
+  const subtotal = round2(cart.reduce((sum, item) => sum + item.total, 0));
+  const rawDiscount = parseFloat(discount);
+  const validDiscount =
+    Number.isFinite(rawDiscount) && rawDiscount > 0 ? Math.min(round2(rawDiscount), subtotal) : 0;
+  const total = round2(Math.max(0, subtotal - validDiscount));
+  const paymentTotal = round2(
+    Object.values(paymentMethods).reduce(
+      (sum, pm) => sum + (pm.checked ? Number(pm.amount) || 0 : 0),
+      0
+    )
+  );
+  const remaining = round2(total - paymentTotal);
 
-  const fetchCustomers = async () => {
-    const res = await fetch('/api/customers/list');
-    const data = await res.json();
-    setCustomers(data.customers?.map((c: any) => c.name) || []);
-  };
-
-  const fetchReceiptSettings = async () => {
-    const res = await fetch('/api/settings/get');
-    const data = await res.json();
-    if (data.success) {
-      setReceiptSettings({
-        storeName: data.settings.storeName || 'GPOWER CRM',
-        storeAddress: data.settings.storeAddress || '',
-        receiptFooter: data.settings.receiptFooter || 'Thank you!',
-        receiptDisclaimer: data.settings.receiptDisclaimer || '',
-        showDateTime: data.settings.showDateTime ?? true,
-        showSeller: data.settings.showSeller ?? true,
-        showCustomer: data.settings.showCustomer ?? true,
-        showDiscount: data.settings.showDiscount ?? true,
-        showPaymentMethod: data.settings.showPaymentMethod ?? true
-      });
+  // Sync payment methods cleanly when cart/discount changes without corrupting split payments
+  const syncPaymentsForTotal = useCallback((nextTotal: number, cartLength: number) => {
+    if (cartLength === 0) {
+      setPaymentMethods(EMPTY_PAYMENTS);
+      return;
     }
+
+    setPaymentMethods((prev) => {
+      const checkedKeys = (Object.keys(prev) as PaymentMethodKey[]).filter((k) => prev[k].checked);
+      if (checkedKeys.length === 0) {
+        return {
+          ...EMPTY_PAYMENTS,
+          cash: { checked: true, amount: nextTotal.toString() },
+        };
+      }
+      if (checkedKeys.length === 1) {
+        const onlyKey = checkedKeys[0];
+        return {
+          ...prev,
+          [onlyKey]: { checked: true, amount: nextTotal.toString() },
+        };
+      }
+      // Multiple split methods active: leave amounts intact so cashier sees exact remaining/overpayment
+      return prev;
+    });
+  }, []);
+
+  const updateCartAndSync = (nextCart: CartItem[], nextDiscountStr: string = discount) => {
+    setCart(nextCart);
+    const nextSub = round2(nextCart.reduce((s, item) => s + item.total, 0));
+    const parsedDisc = parseFloat(nextDiscountStr);
+    const clampedDisc =
+      Number.isFinite(parsedDisc) && parsedDisc > 0 ? Math.min(round2(parsedDisc), nextSub) : 0;
+    const nextTot = round2(Math.max(0, nextSub - clampedDisc));
+    syncPaymentsForTotal(nextTot, nextCart.length);
+  };
+
+  const getCartonQtyInCart = (stockName: string, list: CartItem[] = cart): number => {
+    return round2(
+      list
+        .filter((c) => c.type === 'carton' && c.name === stockName)
+        .reduce((sum, c) => sum + c.quantity, 0)
+    );
   };
 
   const addToCart = () => {
     if (!selectedItem) return;
+
+    const qty = Number(quantity);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      showToast('Quantity must be greater than 0', 'error');
+      return;
+    }
+
     if (saleType === 'carton') {
-      const item = stock.find(s => s._id === selectedItem);
+      const item = stock.find((s) => s._id === selectedItem);
       if (!item) return;
-      if (item.stockquantity < Number(quantity)) {
-        showToast(`Insufficient stock! Only ${item.stockquantity} cartons available`, 'error');
+
+      const existingQty = getCartonQtyInCart(item.stockname);
+      const nextTotalQty = round2(existingQty + qty);
+      if (nextTotalQty > item.stockquantity) {
+        showToast(
+          `Insufficient stock! Only ${item.stockquantity} cartons available (${existingQty} already in cart)`,
+          'error'
+        );
         return;
       }
-      const itemTotal = item.stockprice * Number(quantity);
-      setCart([...cart, { name: item.stockname, price: item.stockprice, quantity: Number(quantity), total: itemTotal, type: 'carton' }]);
+
+      const existingIdx = cart.findIndex((c) => c.type === 'carton' && c.name === item.stockname);
+      let nextCart: CartItem[];
+      if (existingIdx >= 0) {
+        nextCart = cart.map((c, idx) =>
+          idx === existingIdx
+            ? {
+                ...c,
+                quantity: nextTotalQty,
+                total: round2(c.price * nextTotalQty),
+              }
+            : c
+        );
+      } else {
+        nextCart = [
+          ...cart,
+          {
+            id: `carton-${item._id}-${Date.now()}`,
+            name: item.stockname,
+            price: item.stockprice,
+            quantity: round2(qty),
+            total: round2(item.stockprice * qty),
+            type: 'carton',
+          },
+        ];
+      }
+      updateCartAndSync(nextCart);
     } else {
-      const item = products.find(p => p._id === selectedItem);
+      const item = products.find((p) => p._id === selectedItem);
       if (!item) return;
-      const itemTotal = item.productprice * Number(quantity);
-      setCart([...cart, { name: item.productname, price: item.productprice, quantity: Number(quantity), total: itemTotal, type: 'piece' }]);
+
+      const existingIdx = cart.findIndex((c) => c.type === 'piece' && c.name === item.productname);
+      let nextCart: CartItem[];
+      if (existingIdx >= 0) {
+        const nextQty = round2(cart[existingIdx].quantity + qty);
+        nextCart = cart.map((c, idx) =>
+          idx === existingIdx
+            ? { ...c, quantity: nextQty, total: round2(c.price * nextQty) }
+            : c
+        );
+      } else {
+        nextCart = [
+          ...cart,
+          {
+            id: `piece-${item._id}-${Date.now()}`,
+            name: item.productname,
+            price: item.productprice,
+            quantity: round2(qty),
+            total: round2(item.productprice * qty),
+            type: 'piece',
+          },
+        ];
+      }
+      updateCartAndSync(nextCart);
     }
+
     setSelectedItem('');
     setQuantity('1');
-    fetchProducts();
-    fetchStock();
+  };
+
+  const handleAdjustCartQty = (itemId: string, delta: number) => {
+    const target = cart.find((c) => c.id === itemId);
+    if (!target) return;
+
+    const newQty = Math.max(0.5, round2(target.quantity + delta));
+
+    if (target.type === 'carton' && delta > 0) {
+      const stockItem = stock.find((s) => s.stockname === target.name);
+      const otherQty = round2(getCartonQtyInCart(target.name) - target.quantity);
+      if (stockItem && round2(otherQty + newQty) > stockItem.stockquantity) {
+        showToast(
+          `Insufficient stock! Only ${stockItem.stockquantity} cartons available`,
+          'error'
+        );
+        return;
+      }
+    }
+
+    const nextCart = cart.map((c) =>
+      c.id === itemId ? { ...c, quantity: newQty, total: round2(c.price * newQty) } : c
+    );
+    updateCartAndSync(nextCart);
+  };
+
+  const handleRemoveCartItem = (itemId: string) => {
+    const nextCart = cart.filter((c) => c.id !== itemId);
+    updateCartAndSync(nextCart);
   };
 
   const clearAll = () => {
     setCart([]);
-    setPaymentMethods({
-      cash: { checked: false, amount: '' },
-      transfer: { checked: false, amount: '' },
-      card: { checked: false, amount: '' },
-      credit: { checked: false, amount: '' }
-    });
+    setDiscount('');
+    setPaymentMethods(EMPTY_PAYMENTS);
   };
 
-  const handlePaymentCheck = (method: keyof typeof paymentMethods, checked: boolean) => {
-    setPaymentMethods(prev => ({
+  const handleDiscountChange = (val: string) => {
+    if (val === '') {
+      setDiscount('');
+      syncPaymentsForTotal(subtotal, cart.length);
+      return;
+    }
+    const num = parseFloat(val);
+    if (!Number.isFinite(num) || num < 0) {
+      return;
+    }
+    if (num > subtotal) {
+      showToast('Discount cannot exceed subtotal', 'warning');
+      const clamped = subtotal.toString();
+      setDiscount(clamped);
+      syncPaymentsForTotal(0, cart.length);
+      return;
+    }
+    setDiscount(val);
+    syncPaymentsForTotal(round2(subtotal - num), cart.length);
+  };
+
+  const handlePaymentCheck = (method: PaymentMethodKey, checked: boolean) => {
+    setPaymentMethods((prev) => ({
       ...prev,
-      [method]: { ...prev[method], checked, amount: checked ? prev[method].amount : '' }
+      [method]: {
+        checked,
+        amount: checked ? prev[method].amount || (remaining > 0 ? remaining.toString() : '') : '',
+      },
     }));
   };
 
-  const handlePaymentAmount = (method: keyof typeof paymentMethods, amount: string) => {
-    const numAmount = Number(amount) || 0;
-    const currentTotal = Object.entries(paymentMethods).reduce((sum, [key, pm]) => {
-      if (key === method) return sum;
-      return sum + (pm.checked ? (Number(pm.amount) || 0) : 0);
-    }, 0);
-    
-    if (currentTotal + numAmount > total) {
+  const handlePaymentAmount = (method: PaymentMethodKey, amount: string) => {
+    if (amount === '') {
+      setPaymentMethods((prev) => ({ ...prev, [method]: { ...prev[method], amount: '' } }));
+      return;
+    }
+
+    const numAmount = Number(amount);
+    if (!Number.isFinite(numAmount) || numAmount < 0) {
+      return;
+    }
+
+    const otherTotal = round2(
+      Object.entries(paymentMethods).reduce((sum, [key, pm]) => {
+        if (key === method) return sum;
+        return sum + (pm.checked ? Number(pm.amount) || 0 : 0);
+      }, 0)
+    );
+
+    if (round2(otherTotal + numAmount) > total + 0.001) {
       showToast('Payment total cannot exceed sale total!', 'error');
       return;
     }
-    
-    setPaymentMethods(prev => ({
+
+    setPaymentMethods((prev) => ({
       ...prev,
-      [method]: { ...prev[method], amount }
+      [method]: { ...prev[method], amount },
     }));
   };
 
@@ -251,30 +483,7 @@ export default function SellMixedPage() {
     }
   };
 
-  const handlePrint = async () => {
-    if (cart.length === 0) {
-      showToast('Cart is empty!', 'warning');
-      return;
-    }
-
-    const hasPaymentMethod = Object.values(paymentMethods).some(pm => pm.checked);
-    if (!hasPaymentMethod) {
-      showToast('Please select at least one payment method!', 'error');
-      return;
-    }
-
-    if (remaining > 0) {
-      showToast(`Payment incomplete! Remaining: ₦${remaining.toLocaleString()}`, 'error');
-      return;
-    }
-
-    if (printerMode === 'wireless') {
-      if (!bluetoothPrinter || !bluetoothConnected) {
-        showToast('Bluetooth printer not connected!', 'error');
-        return;
-      }
-    }
-
+  const buildReceiptText = (seller: string) => {
     const now = new Date();
     const hours = now.getHours();
     const minutes = now.getMinutes().toString().padStart(2, '0');
@@ -282,7 +491,6 @@ export default function SellMixedPage() {
     const displayHours = hours % 12 || 12;
     const currentTime = `${displayHours}:${minutes} ${ampm}`;
     const currentDate = `${now.getDate()}-${now.getMonth() + 1}-${now.getFullYear()}`;
-    const seller = localStorage.getItem('userEmail') || 'Unknown';
 
     let receipt = '\n================================\n';
     receipt += `       ${receiptSettings.storeName}\n`;
@@ -290,38 +498,38 @@ export default function SellMixedPage() {
       receipt += `${receiptSettings.storeAddress}\n`;
     }
     receipt += '================================\n';
-    
+
     if (receiptSettings.showDateTime) {
       receipt += `Date: ${currentDate}\n`;
       receipt += `Time: ${currentTime}\n`;
     }
-    
+
     if (receiptSettings.showSeller) {
       receipt += `Seller: ${seller}\n`;
     }
-    
+
     receipt += '================================\n\n';
-    
-    if (receiptSettings.showCustomer && customerName) {
-      receipt += `Customer: ${customerName}\n\n`;
+
+    if (receiptSettings.showCustomer && customerName.trim()) {
+      receipt += `Customer: ${customerName.trim()}\n\n`;
     }
     receipt += 'ITEMS:\n';
     receipt += '--------------------------------\n';
-    
-    cart.forEach(item => {
+
+    cart.forEach((item) => {
       receipt += `${item.name}\n`;
       receipt += `  ${item.quantity} ${item.type === 'carton' ? 'x' : 'KG x'} N${item.price.toLocaleString()}\n`;
       receipt += `  Total: N${item.total.toLocaleString()}\n\n`;
     });
-    
+
     receipt += '--------------------------------\n';
     receipt += `Subtotal: N${subtotal.toLocaleString()}\n`;
-    if (receiptSettings.showDiscount && discount && parseFloat(discount) > 0) {
-      receipt += `Discount: -N${parseFloat(discount).toLocaleString()}\n`;
+    if (receiptSettings.showDiscount && validDiscount > 0) {
+      receipt += `Discount: -N${validDiscount.toLocaleString()}\n`;
     }
     receipt += `TOTAL: N${total.toLocaleString()}\n`;
     receipt += '================================\n';
-    
+
     if (receiptSettings.showPaymentMethod) {
       receipt += '\nPAYMENT:\n';
       Object.entries(paymentMethods).forEach(([method, pm]) => {
@@ -337,404 +545,502 @@ export default function SellMixedPage() {
       receipt += `${receiptSettings.receiptDisclaimer}\n`;
     }
     receipt += '================================\n\n\n\n';
-
-    if (printerMode === 'wireless') {
-      if (!bluetoothPrinter) {
-        console.warn('Bluetooth printer not initialized - skipping print');
-        showToast('Sale completed (print skipped - Bluetooth not initialized)', 'warning');
-        await handleCompleteSale();
-        return;
-      }
-      if (!bluetoothConnected) {
-        console.warn('Bluetooth not connected - skipping print');
-        showToast('Sale completed (print skipped - Bluetooth not connected)', 'warning');
-        await handleCompleteSale();
-        return;
-      }
-      
-      console.log('Attempting to send data to Bluetooth printer...');
-      const success = await bluetoothPrinter.sendData(receipt);
-      console.log('Bluetooth send result:', success);
-      
-      if (success) {
-        showToast('Receipt printed successfully!', 'success');
-      } else {
-        showToast('Sale completed (print may have failed)', 'warning');
-      }
-      await handleCompleteSale();
-    } else if (printerMode === 'wired') {
-      // Wired printing logic
-      try {
-        const wiredPrinterName = localStorage.getItem('wiredPrinterName') || '';
-        const res = await fetch('/api/print/wired', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: receipt, printerName: wiredPrinterName })
-        });
-        
-        const data = await res.json();
-        
-        if (!data || data.success === false) {
-          showToast('Print failed: ' + (data?.error || 'Unknown error'), 'error');
-          return;
-        }
-        
-        if (data.webSerial && data.formattedText) {
-          // Linux/Mac: Use Web Serial API
-          showToast('Web Serial printing not yet implemented', 'warning');
-          await handleCompleteSale();
-        } else if (data.printed) {
-          // Windows: Successfully printed
-          showToast('Receipt printed successfully!', 'success');
-          await handleCompleteSale();
-        } else {
-          showToast('Print failed: ' + (data.error || 'No print path available'), 'error');
-        }
-      } catch (err: any) {
-        showToast('Wired printing error: ' + err.message, 'error');
-      }
-    } else if (printerMode === 'test') {
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      showToast('✅ Test Mode: Print simulated!', 'success');
-      await handleCompleteSale();
-    }
+    return receipt;
   };
 
-  const handleCompleteSale = async () => {
+  const handleCheckoutAndPrint = async () => {
+    if (isProcessing) return;
+
     if (cart.length === 0) {
       showToast('Cart is empty!', 'warning');
       return;
     }
 
-    const hasPaymentMethod = Object.values(paymentMethods).some(pm => pm.checked);
-    if (!hasPaymentMethod) {
+    const hasPaymentMethod = Object.values(paymentMethods).some((pm) => pm.checked);
+    if (!hasPaymentMethod && total > 0) {
       showToast('Please select at least one payment method!', 'error');
       return;
     }
 
-    if (remaining > 0) {
+    if (remaining > 0.009) {
       showToast(`Payment incomplete! Remaining: ₦${remaining.toLocaleString()}`, 'error');
       return;
     }
+    if (remaining < -0.009) {
+      showToast(
+        `Payment exceeds total by ₦${Math.abs(remaining).toLocaleString()}! Please adjust amounts.`,
+        'error'
+      );
+      return;
+    }
 
-    const seller = localStorage.getItem('userEmail') || 'Unknown';
+    const hasCredit = paymentMethods.credit.checked && Number(paymentMethods.credit.amount) > 0;
+    if (hasCredit && !customerName.trim()) {
+      showToast('Customer name is required for credit sales!', 'error');
+      return;
+    }
 
-    const salesData = cart.map(item => ({
+    if (printerMode === 'wireless' && (!bluetoothPrinter || !bluetoothPrinter.isConnected())) {
+      setBluetoothConnected(false);
+      showToast('Bluetooth printer is not connected!', 'error');
+      return;
+    }
+
+    if (printerMode === 'wired' && !wiredPrinterName.trim()) {
+      showToast('Wired printer is not configured. Go to Settings > Profile first.', 'error');
+      return;
+    }
+
+    setIsProcessing(true);
+    const seller = currentUser?.email || localStorage.getItem('userEmail') || 'Unknown';
+    const receiptText = buildReceiptText(seller);
+
+    const salesData = cart.map((item) => ({
       Column0: item.name,
       Column1: item.price,
       Column2: item.quantity,
       Column3: item.total,
       saletype: item.type === 'carton' ? 'Cartons' : 'Kilos',
-      customer: customerName || 'Walk-in'
     }));
 
     const paymentDetails = Object.entries(paymentMethods)
-      .filter(([_, pm]) => pm.checked && Number(pm.amount) > 0)
-      .map(([method, pm]) => ({ method, amount: Number(pm.amount) }));
+      .filter(([, pm]) => pm.checked && Number(pm.amount) > 0)
+      .map(([method, pm]) => ({ method, amount: round2(Number(pm.amount)) }));
 
-    const res = await fetch('/api/sales/create', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ 
-        data: salesData, 
-        paymentDetails, 
-        seller,
-        discount: parseFloat(discount) || 0,
-        customerName 
-      })
-    });
+    try {
+      // Step 1: Save the sale to MongoDB FIRST before printing any receipt
+      const saveRes = await fetch('/api/sales/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          data: salesData,
+          paymentDetails,
+          seller,
+          discount: validDiscount,
+          customerName: customerName.trim(),
+        }),
+      });
 
-    if (res.ok) {
-      const result = await res.json();
-      showToast('Sale completed successfully!', 'success');
-      
-      // Store sale info for receipt
-      if (result.data) {
-        localStorage.setItem('lastSaleTime', result.data.datentime || new Date().toLocaleString());
+      const saveResult = await saveRes.json().catch(() => ({}));
+      if (!saveRes.ok || !saveResult.success) {
+        showToast(saveResult.message || saveResult.error || 'Sale failed! Please try again.', 'error');
+        return;
       }
-      
+
+      if (saveResult.data?.datentime) {
+        localStorage.setItem('lastSaleTime', saveResult.data.datentime);
+      }
+
+      // Sale is committed — reset cart & refresh stock immediately
       clearAll();
-      setDiscount('');
       setCustomerName('');
-      fetchProducts();
-      fetchStock();
-    } else {
-      const error = await res.json();
-      showToast(error.message || 'Sale failed! Please try again.', 'error');
+      void Promise.all([fetchProducts(), fetchStock(), fetchCustomers()]);
+
+      // Step 2: Print receipt now that sale is persisted
+      if (printerMode === 'wireless' && bluetoothPrinter) {
+        const printed = await bluetoothPrinter.sendData(receiptText);
+        if (printed) {
+          showToast('Sale completed & receipt printed!', 'success');
+        } else {
+          showToast(
+            `Sale #${saveResult.data?.saleNo || ''} saved, but Bluetooth printing failed. Reprint from Sales History.`,
+            'warning'
+          );
+        }
+      } else if (printerMode === 'wired') {
+        try {
+          const printRes = await fetch('/api/print/wired', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: receiptText, printerName: wiredPrinterName }),
+          });
+          const printData = await printRes.json().catch(() => ({}));
+          if (printRes.ok && printData.printed) {
+            showToast('Sale completed & receipt printed!', 'success');
+          } else if (printRes.ok && printData.webSerial) {
+            showToast('Sale completed (Web Serial printing not configured on this OS)', 'warning');
+          } else {
+            showToast(
+              `Sale #${saveResult.data?.saleNo || ''} saved, but printing failed: ${printData.error || 'Printer error'}`,
+              'warning'
+            );
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : 'Print error';
+          showToast(`Sale saved, but wired print error: ${msg}`, 'warning');
+        }
+      } else if (printerMode === 'test') {
+        showToast('✅ Sale completed (Test Mode print simulated)!', 'success');
+      }
+    } catch {
+      showToast('Network error while saving sale. Please check your connection.', 'error');
+    } finally {
+      setIsProcessing(false);
     }
   };
 
-  const stockOptions = stock.map(s => ({
+  if (authLoading || !isAuthorized) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50">
+        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-blue-600" />
+      </div>
+    );
+  }
+
+  const stockOptions = stock.map((s) => ({
     value: s._id,
-    label: `${s.stockname} | ₦${s.stockprice} | ${s.stockquantity} Cartons`
+    label: `${s.stockname} | ₦${s.stockprice} | ${s.stockquantity} Cartons`,
   }));
 
-  const productOptions = products.map(p => ({
+  const productOptions = products.map((p) => ({
     value: p._id,
-    label: `${p.productname} | ₦${p.productprice}/kg`
+    label: `${p.productname} | ₦${p.productprice}/kg`,
   }));
+
+  const checkoutDisabled =
+    isProcessing ||
+    (printerMode === 'wireless' && !bluetoothConnected) ||
+    cart.length === 0 ||
+    Math.abs(remaining) > 0.009;
 
   return (
     <>
       <ToastContainer />
       <div className="min-h-screen bg-gradient-to-br from-slate-50 via-blue-50 to-indigo-50">
-      <Navigation />
-      <div className="container mx-auto px-4 py-8">
-        <div className="mb-8 flex flex-col md:flex-row md:justify-between md:items-center gap-4">
-          <div>
-            <h1 className="text-3xl md:text-4xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">Sell Mixed (Cartons + Kilos)</h1>
-            <p className="text-sm text-gray-600 mt-1">Printer Mode: <span className="font-semibold capitalize">{printerMode}</span></p>
-          </div>
-          {printerMode === 'wireless' && (
-            <button 
-              onClick={handleBluetoothToggle}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg font-semibold text-sm md:text-base ${bluetoothConnected ? 'bg-green-600 text-white' : 'bg-gray-300 text-gray-700'}`}
-            >
-              <Bluetooth className="h-5 w-5" />
-              <span className="hidden sm:inline">{bluetoothConnected ? `Connected: ${bluetoothPrinter?.getDeviceName() || 'Device'}` : 'Connect Bluetooth'}</span>
-              <span className="sm:hidden">{bluetoothConnected ? 'Connected' : 'Connect'}</span>
-            </button>
-          )}
-          {printerMode === 'wired' && (
-            <div className="flex items-center gap-2 px-4 py-2 bg-blue-100 text-blue-700 rounded-lg font-semibold text-sm md:text-base">
-              <Printer className="h-5 w-5" />
-              <span>Wired: {localStorage.getItem('wiredPrinterName') || 'Not configured'}</span>
+        <Navigation />
+        <div className="container mx-auto px-4 py-8">
+          <div className="mb-8 flex flex-col md:flex-row md:justify-between md:items-center gap-4">
+            <div>
+              <h1 className="text-3xl md:text-4xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">
+                Sell Mixed (Cartons + Kilos)
+              </h1>
+              <p className="text-sm text-gray-600 mt-1">
+                Printer Mode: <span className="font-semibold capitalize">{printerMode}</span>
+              </p>
             </div>
-          )}
-          {printerMode === 'test' && (
-            <div className="flex items-center gap-2 px-4 py-2 bg-yellow-100 text-yellow-700 rounded-lg font-semibold text-sm md:text-base">
-              <TestTube2 className="h-5 w-5" />
-              <span>Test Mode Active</span>
-            </div>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2 bg-white rounded-2xl shadow-lg p-4 md:p-6">
-            <div className="flex flex-col gap-4 mb-4">
-              <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4">
-                <div className="flex items-center gap-4">
-                  <h2 className="text-xl font-semibold text-gray-800">Cart</h2>
-                  <div className="h-6 w-px bg-gray-300"></div>
-                  <div className="text-sm">
-                    <span className="text-gray-600">Subtotal: </span>
-                    <span className="font-bold text-blue-600">₦{subtotal.toLocaleString()}</span>
-                  </div>
-                </div>
-                <button onClick={clearAll} className="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600 transition-all w-full sm:w-auto">Clear All</button>
+            {printerMode === 'wireless' && (
+              <button
+                type="button"
+                onClick={() => void handleBluetoothToggle()}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg font-semibold text-sm md:text-base ${
+                  bluetoothConnected ? 'bg-green-600 text-white' : 'bg-gray-300 text-gray-700'
+                }`}
+              >
+                <Bluetooth className="h-5 w-5" />
+                <span className="hidden sm:inline">
+                  {bluetoothConnected
+                    ? `Connected: ${bluetoothPrinter?.getDeviceName() || 'Device'}`
+                    : 'Connect Bluetooth'}
+                </span>
+                <span className="sm:hidden">{bluetoothConnected ? 'Connected' : 'Connect'}</span>
+              </button>
+            )}
+            {printerMode === 'wired' && (
+              <div className="flex items-center gap-2 px-4 py-2 bg-blue-100 text-blue-700 rounded-lg font-semibold text-sm md:text-base">
+                <Printer className="h-5 w-5" />
+                <span>Wired: {wiredPrinterName || 'Not configured'}</span>
               </div>
-              
-              <div className="bg-gradient-to-r from-blue-50 to-indigo-50 rounded-lg p-4">
-                <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                  <div>
-                    <p className="text-xs text-gray-600 mb-1">Subtotal</p>
-                    <p className="text-lg font-bold text-gray-900">₦{subtotal.toLocaleString()}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-gray-600 mb-1">Total</p>
-                    <p className="text-lg font-bold text-blue-600">₦{total.toLocaleString()}</p>
-                  </div>
-                  <div>
-                    <p className="text-xs text-gray-600 mb-1">Payment</p>
-                    <p className="text-lg font-bold text-green-600">₦{paymentTotal.toLocaleString()}</p>
-                  </div>
-                </div>
-                {remaining > 0 && (
-                  <div className="mt-3 pt-3 border-t border-blue-200">
-                    <div className="flex justify-between items-center">
-                      <span className="text-sm font-semibold text-red-600">Remaining:</span>
-                      <span className="text-xl font-bold text-red-600">₦{remaining.toLocaleString()}</span>
+            )}
+            {printerMode === 'test' && (
+              <div className="flex items-center gap-2 px-4 py-2 bg-yellow-100 text-yellow-700 rounded-lg font-semibold text-sm md:text-base">
+                <TestTube2 className="h-5 w-5" />
+                <span>Test Mode Active</span>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="lg:col-span-2 bg-white rounded-2xl shadow-lg p-4 md:p-6">
+              <div className="flex flex-col gap-4 mb-4">
+                <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4">
+                  <div className="flex items-center gap-4">
+                    <h2 className="text-xl font-semibold text-gray-800">Cart</h2>
+                    <div className="h-6 w-px bg-gray-300"></div>
+                    <div className="text-sm">
+                      <span className="text-gray-600">Subtotal: </span>
+                      <span className="font-bold text-blue-600">₦{subtotal.toLocaleString()}</span>
                     </div>
                   </div>
-                )}
-              </div>
-            </div>
-            <div className="overflow-x-auto -mx-4 md:mx-0">
-              <div className="inline-block min-w-full align-middle">
-                <div className="overflow-hidden">
-                  <table className="min-w-full w-full">
-                <thead className="bg-gray-50">
-                  <tr>
-                    <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Name</th>
-                    <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Type</th>
-                    <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Price</th>
-                    <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Quantity</th>
-                    <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Total</th>
-                    <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {cart.map((item, idx) => (
-                    <tr key={idx} className="border-b hover:bg-gray-50">
-                      <td className="px-4 py-3">{item.name}</td>
-                      <td className="px-4 py-3">
-                        <span className={`px-2 py-1 rounded-full text-xs ${item.type === 'carton' ? 'bg-blue-100 text-blue-700' : 'bg-green-100 text-green-700'}`}>
-                          {item.type === 'carton' ? 'Carton' : 'Kilo (KG)'}
+                  <button
+                    type="button"
+                    onClick={clearAll}
+                    disabled={isProcessing}
+                    className="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600 transition-all w-full sm:w-auto disabled:opacity-50"
+                  >
+                    Clear All
+                  </button>
+                </div>
+
+                <div className="bg-gradient-to-r from-blue-50 to-indigo-50 rounded-lg p-4">
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                    <div>
+                      <p className="text-xs text-gray-600 mb-1">Subtotal</p>
+                      <p className="text-lg font-bold text-gray-900">₦{subtotal.toLocaleString()}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-600 mb-1">Total</p>
+                      <p className="text-lg font-bold text-blue-600">₦{total.toLocaleString()}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-600 mb-1">Payment</p>
+                      <p className="text-lg font-bold text-green-600">
+                        ₦{paymentTotal.toLocaleString()}
+                      </p>
+                    </div>
+                  </div>
+                  {remaining > 0.009 && (
+                    <div className="mt-3 pt-3 border-t border-blue-200">
+                      <div className="flex justify-between items-center">
+                        <span className="text-sm font-semibold text-red-600">Remaining:</span>
+                        <span className="text-xl font-bold text-red-600">
+                          ₦{remaining.toLocaleString()}
                         </span>
-                      </td>
-                      <td className="px-4 py-3">₦{item.price.toLocaleString()}</td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-1">
-                          <button 
-                            onClick={() => {
-                              const newQty = Math.max(0.5, Number((item.quantity - 0.5).toFixed(1)));
-                              const updated = [...cart];
-                              updated[idx] = { ...item, quantity: newQty, total: Number((item.price * newQty).toFixed(2)) };
-                              setCart(updated);
-                            }}
-                            className="px-2 py-1 bg-gray-200 rounded hover:bg-gray-300 text-sm font-bold"
-                          >
-                            -
-                          </button>
-                          <span className="px-2 min-w-[60px] text-center">{item.quantity} {item.type === 'carton' ? 'Cartons' : 'KG'}</span>
-                          <button 
-                            onClick={() => {
-                              const newQty = Number((item.quantity + 0.5).toFixed(1));
-                              const updated = [...cart];
-                              updated[idx] = { ...item, quantity: newQty, total: Number((item.price * newQty).toFixed(2)) };
-                              setCart(updated);
-                            }}
-                            className="px-2 py-1 bg-gray-200 rounded hover:bg-gray-300 text-sm font-bold"
-                          >
-                            +
-                          </button>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3">₦{item.total.toLocaleString()}</td>
-                      <td className="px-4 py-3">
-                        <button onClick={() => setCart(cart.filter((_, i) => i !== idx))} className="text-red-500 hover:text-red-700">
-                          <Trash2 size={18} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-6">
-            <div className="bg-white rounded-2xl shadow-lg p-6">
-              <h2 className="text-xl font-semibold text-gray-800 mb-4">Add Item</h2>
-              
-              <div className="mb-4">
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Customer Name (Optional)</label>
-                <SearchableSelect
-                  options={[
-                    { value: '', label: 'Walk-in Customer' },
-                    ...customers.map(c => ({ value: c, label: c }))
-                  ]}
-                  value={customerName}
-                  onChange={setCustomerName}
-                  placeholder="Search or type new customer name"
-                  allowCustom={true}
-                />
-              </div>
-
-              <div className="flex gap-2 mb-4">
-                <button onClick={() => setSaleType('carton')} className={`flex-1 px-4 py-2 rounded-lg ${saleType === 'carton' ? 'bg-blue-600 text-white' : 'bg-gray-200'}`}>Carton</button>
-                <button onClick={() => setSaleType('piece')} className={`flex-1 px-4 py-2 rounded-lg ${saleType === 'piece' ? 'bg-green-600 text-white' : 'bg-gray-200'}`}>Kilo (KG)</button>
-              </div>
-              <SearchableSelect
-                options={saleType === 'carton' ? stockOptions : productOptions}
-                value={selectedItem}
-                onChange={setSelectedItem}
-                placeholder={`Select ${saleType === 'carton' ? 'Stock' : 'Product'}`}
-              />
-              {saleType === 'piece' ? (
-                <div className="flex items-center gap-2 mb-4">
-                  <button 
-                    onClick={() => setQuantity(String(Math.max(0.5, Number(quantity || 0) - 0.5)))}
-                    className="px-4 py-3 bg-gray-200 rounded-lg hover:bg-gray-300 font-bold text-xl"
-                  >
-                    -
-                  </button>
-                  <input 
-                    type="number" 
-                    value={quantity} 
-                    onChange={(e) => setQuantity(e.target.value)}
-                    min="0"
-                    step="0.5"
-                    placeholder="Quantity (KG)"
-                    className="flex-1 px-4 py-3 border border-gray-300 rounded-lg text-center [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                  />
-                  <button 
-                    onClick={() => setQuantity(String(Number(quantity || 0) + 0.5))}
-                    className="px-4 py-3 bg-gray-200 rounded-lg hover:bg-gray-300 font-bold text-xl"
-                  >
-                    +
-                  </button>
-                </div>
-              ) : (
-                <div className="flex items-center gap-2 mb-4">
-                  <button 
-                    onClick={() => setQuantity(String(Math.max(0.5, Number(quantity || 0) - 0.5)))}
-                    className="px-4 py-3 bg-gray-200 rounded-lg hover:bg-gray-300 font-bold text-xl"
-                  >
-                    -
-                  </button>
-                  <input 
-                    type="number" 
-                    value={quantity} 
-                    onChange={(e) => setQuantity(e.target.value)}
-                    min="0" 
-                    step="0.5" 
-                    placeholder="Quantity (Cartons)" 
-                    className="flex-1 px-4 py-3 border border-gray-300 rounded-lg text-center [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none" 
-                  />
-                  <button 
-                    onClick={() => setQuantity(String(Number(quantity || 0) + 0.5))}
-                    className="px-4 py-3 bg-gray-200 rounded-lg hover:bg-gray-300 font-bold text-xl"
-                  >
-                    +
-                  </button>
-                </div>
-              )}
-              <button onClick={addToCart} className="w-full px-4 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-all">Add to Cart</button>
-            </div>
-
-            <div className="bg-white rounded-2xl shadow-lg p-6">
-              <h2 className="text-xl font-semibold text-gray-800 mb-4">Payment Methods</h2>
-              
-              <div className="mb-4 pb-4 border-b border-gray-200">
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Discount</label>
-                <input 
-                  type="number"
-                  min="0"
-                  value={discount}
-                  onChange={(e) => setDiscount(e.target.value)}
-                  className="w-full px-4 py-2 border border-gray-300 rounded-lg [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                  placeholder="Enter discount amount"
-                />
-              </div>
-              
-              {Object.entries(paymentMethods).map(([key, value]) => (
-                <div key={key} className="mb-4">
-                  <label className="flex items-center mb-2">
-                    <input type="checkbox" checked={value.checked} onChange={(e) => handlePaymentCheck(key as keyof typeof paymentMethods, e.target.checked)} className="mr-2 w-5 h-5" />
-                    <span className="font-semibold capitalize">{key}</span>
-                  </label>
-                  {value.checked && (
-                    <input type="number" value={value.amount} onChange={(e) => handlePaymentAmount(key as keyof typeof paymentMethods, e.target.value)} placeholder={`${key} amount`} className="w-full px-4 py-2 border border-gray-300 rounded-lg [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none" />
+                      </div>
+                    </div>
+                  )}
+                  {remaining < -0.009 && (
+                    <div className="mt-3 pt-3 border-t border-red-200">
+                      <div className="flex justify-between items-center">
+                        <span className="text-sm font-semibold text-red-600">
+                          Overpayment (reduce payment):
+                        </span>
+                        <span className="text-xl font-bold text-red-600">
+                          ₦{Math.abs(remaining).toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
                   )}
                 </div>
-              ))}
+              </div>
+
+              <div className="overflow-x-auto -mx-4 md:mx-0">
+                <div className="inline-block min-w-full align-middle">
+                  <div className="overflow-hidden">
+                    <table className="min-w-full w-full">
+                      <thead className="bg-gray-50">
+                        <tr>
+                          <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Name</th>
+                          <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Type</th>
+                          <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Price</th>
+                          <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Quantity</th>
+                          <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Total</th>
+                          <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {cart.map((item) => (
+                          <tr key={item.id} className="border-b hover:bg-gray-50">
+                            <td className="px-4 py-3">{item.name}</td>
+                            <td className="px-4 py-3">
+                              <span
+                                className={`px-2 py-1 rounded-full text-xs ${
+                                  item.type === 'carton'
+                                    ? 'bg-blue-100 text-blue-700'
+                                    : 'bg-green-100 text-green-700'
+                                }`}
+                              >
+                                {item.type === 'carton' ? 'Carton' : 'Kilo (KG)'}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3">₦{item.price.toLocaleString()}</td>
+                            <td className="px-4 py-3">
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleAdjustCartQty(item.id, -0.5)}
+                                  className="px-2 py-1 bg-gray-200 rounded hover:bg-gray-300 text-sm font-bold"
+                                >
+                                  -
+                                </button>
+                                <span className="px-2 min-w-[60px] text-center">
+                                  {item.quantity} {item.type === 'carton' ? 'Cartons' : 'KG'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAdjustCartQty(item.id, 0.5)}
+                                  className="px-2 py-1 bg-gray-200 rounded hover:bg-gray-300 text-sm font-bold"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </td>
+                            <td className="px-4 py-3">₦{item.total.toLocaleString()}</td>
+                            <td className="px-4 py-3">
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveCartItem(item.id)}
+                                className="text-red-500 hover:text-red-700"
+                              >
+                                <Trash2 size={18} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
             </div>
 
-            <div className="bg-white rounded-2xl shadow-lg p-6">
-              <button 
-                onClick={handlePrint} 
-                disabled={(printerMode === 'wireless' && !bluetoothConnected) || cart.length === 0 || remaining !== 0} 
-                className="w-full px-4 py-3 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-all text-lg font-bold disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {printerMode === 'test' ? 'Simulate Print & Complete Sale' : 'Print Receipt & Complete Sale'}
-              </button>
+            <div className="space-y-6">
+              <div className="bg-white rounded-2xl shadow-lg p-6">
+                <h2 className="text-xl font-semibold text-gray-800 mb-4">Add Item</h2>
+
+                <div className="mb-4">
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Customer Name{' '}
+                    {paymentMethods.credit.checked ? (
+                      <span className="text-red-600">(Required for Credit)</span>
+                    ) : (
+                      '(Optional)'
+                    )}
+                  </label>
+                  <SearchableSelect
+                    options={[
+                      { value: '', label: 'Walk-in Customer' },
+                      ...customers.map((c) => ({ value: c, label: c })),
+                    ]}
+                    value={customerName}
+                    onChange={setCustomerName}
+                    placeholder="Search or type new customer name"
+                    allowCustom={true}
+                  />
+                </div>
+
+                <div className="flex gap-2 mb-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSaleType('carton');
+                      setSelectedItem('');
+                    }}
+                    className={`flex-1 px-4 py-2 rounded-lg ${
+                      saleType === 'carton' ? 'bg-blue-600 text-white' : 'bg-gray-200'
+                    }`}
+                  >
+                    Carton
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSaleType('piece');
+                      setSelectedItem('');
+                    }}
+                    className={`flex-1 px-4 py-2 rounded-lg ${
+                      saleType === 'piece' ? 'bg-green-600 text-white' : 'bg-gray-200'
+                    }`}
+                  >
+                    Kilo (KG)
+                  </button>
+                </div>
+
+                <SearchableSelect
+                  options={saleType === 'carton' ? stockOptions : productOptions}
+                  value={selectedItem}
+                  onChange={setSelectedItem}
+                  placeholder={`Select ${saleType === 'carton' ? 'Stock' : 'Product'}`}
+                />
+
+                <div className="flex items-center gap-2 mb-4">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setQuantity(String(Math.max(0.5, round2((Number(quantity) || 0) - 0.5))))
+                    }
+                    className="px-4 py-3 bg-gray-200 rounded-lg hover:bg-gray-300 font-bold text-xl"
+                  >
+                    -
+                  </button>
+                  <input
+                    type="number"
+                    value={quantity}
+                    onChange={(e) => setQuantity(e.target.value)}
+                    min="0.5"
+                    step="0.5"
+                    placeholder={saleType === 'carton' ? 'Quantity (Cartons)' : 'Quantity (KG)'}
+                    className="flex-1 px-4 py-3 border border-gray-300 rounded-lg text-center [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setQuantity(String(round2((Number(quantity) || 0) + 0.5)))
+                    }
+                    className="px-4 py-3 bg-gray-200 rounded-lg hover:bg-gray-300 font-bold text-xl"
+                  >
+                    +
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={addToCart}
+                  className="w-full px-4 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-all"
+                >
+                  Add to Cart
+                </button>
+              </div>
+
+              <div className="bg-white rounded-2xl shadow-lg p-6">
+                <h2 className="text-xl font-semibold text-gray-800 mb-4">Payment Methods</h2>
+
+                <div className="mb-4 pb-4 border-b border-gray-200">
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">Discount</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max={subtotal}
+                    value={discount}
+                    onChange={(e) => handleDiscountChange(e.target.value)}
+                    className="w-full px-4 py-2 border border-gray-300 rounded-lg [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    placeholder="Enter discount amount"
+                  />
+                </div>
+
+                {(Object.entries(paymentMethods) as Array<[PaymentMethodKey, { checked: boolean; amount: string }]>).map(
+                  ([key, value]) => (
+                    <div key={key} className="mb-4">
+                      <label className="flex items-center mb-2">
+                        <input
+                          type="checkbox"
+                          checked={value.checked}
+                          onChange={(e) => handlePaymentCheck(key, e.target.checked)}
+                          className="mr-2 w-5 h-5"
+                        />
+                        <span className="font-semibold capitalize">{key}</span>
+                      </label>
+                      {value.checked && (
+                        <input
+                          type="number"
+                          min="0"
+                          value={value.amount}
+                          onChange={(e) => handlePaymentAmount(key, e.target.value)}
+                          placeholder={`${key} amount`}
+                          className="w-full px-4 py-2 border border-gray-300 rounded-lg [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                        />
+                      )}
+                    </div>
+                  )
+                )}
+              </div>
+
+              <div className="bg-white rounded-2xl shadow-lg p-6">
+                <button
+                  type="button"
+                  onClick={() => void handleCheckoutAndPrint()}
+                  disabled={checkoutDisabled}
+                  className="w-full px-4 py-3 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-all text-lg font-bold disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {isProcessing
+                    ? 'Processing Sale...'
+                    : printerMode === 'test'
+                    ? 'Simulate Print & Complete Sale'
+                    : 'Print Receipt & Complete Sale'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
-      </div>
       </div>
     </>
   );

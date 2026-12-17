@@ -2,28 +2,56 @@ import { NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import Stock from '@/models/Stock';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
+import { escapeRegex, parseFiniteNumber } from '@/lib/dateUtils';
 
 export async function POST(request: Request) {
   try {
     const auth = await checkServerPermission(request, 'canManageInventory');
-    if (!auth.authorized) {
+    if (!auth.authorized || !auth.user) {
       return auth.response!;
     }
 
-    await dbConnect();
-    const { stockname, stockprice, stockquantity, stockweight } = await request.json();
+    const body = await request.json().catch(() => null);
+    const stockname = typeof body?.stockname === 'string' ? body.stockname.trim() : '';
+    const stockprice = parseFiniteNumber(body?.stockprice);
+    const stockquantity = parseFiniteNumber(body?.stockquantity);
+    const stockweight = parseFiniteNumber(body?.stockweight);
 
-    const stock = new Stock({
+    if (!stockname) {
+      return NextResponse.json({ error: 'Stock name is required' }, { status: 400 });
+    }
+    if (stockprice === null || stockprice < 0) {
+      return NextResponse.json({ error: 'Valid non-negative stock price is required' }, { status: 400 });
+    }
+    if (stockquantity === null || stockquantity < 0) {
+      return NextResponse.json({ error: 'Valid non-negative stock quantity is required' }, { status: 400 });
+    }
+    if (stockweight === null || stockweight < 0) {
+      return NextResponse.json({ error: 'Valid non-negative stock weight is required' }, { status: 400 });
+    }
+
+    await dbConnect();
+
+    const duplicate = await Stock.findOne({
+      stockname: { $regex: new RegExp(`^${escapeRegex(stockname)}$`, 'i') },
+    }).lean();
+    if (duplicate) {
+      return NextResponse.json(
+        { error: `Stock item "${duplicate.stockname}" already exists` },
+        { status: 409 }
+      );
+    }
+
+    const stock = await Stock.create({
       stockname,
-      stockprice: parseFloat(stockprice),
-      stockquantity: parseInt(stockquantity),
-      stockweight: parseFloat(stockweight),
-      email: auth.user?.email || 'system'
+      email: auth.user.email,
+      stockprice,
+      stockquantity,
+      stockweight,
     });
 
-    await stock.save();
-    return NextResponse.json({ success: true, stock });
-  } catch (error) {
+    return NextResponse.json({ success: true, stock }, { status: 201 });
+  } catch {
     return NextResponse.json({ error: 'Failed to create stock' }, { status: 500 });
   }
 }

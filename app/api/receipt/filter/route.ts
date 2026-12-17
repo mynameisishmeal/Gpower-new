@@ -1,9 +1,17 @@
 import { NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import Sales from '@/models/Sales';
+import { checkServerPermission } from '@/lib/auth/serverAuth';
+import { normalizeDateToDMY } from '@/lib/dateUtils';
+import { reverseAndDeleteSales } from '@/lib/salesReversal';
 
 export async function GET(request: Request) {
   try {
+    const auth = await checkServerPermission(request, 'canManageReceipts');
+    if (!auth.authorized) {
+      return auth.response!;
+    }
+
     await dbConnect();
     const { searchParams } = new URL(request.url);
     const date = searchParams.get('date');
@@ -12,48 +20,100 @@ export async function GET(request: Request) {
     const paymentmethod = searchParams.get('paymentmethod');
     const sharedid = searchParams.get('sharedid');
 
-    const query: any = {};
-    if (date) query.saledate = date;
-    if (seller) query.seller = seller;
+    const query: Record<string, unknown> = {};
+    if (date) {
+      const normalized = normalizeDateToDMY(date);
+      if (!normalized) {
+        return NextResponse.json(
+          { success: false, message: 'Invalid date format' },
+          { status: 400 }
+        );
+      }
+      query.saledate = normalized;
+    }
+    if (seller && seller.trim()) query.seller = seller.trim();
     if (saletype && saletype !== 'all') query.saletype = saletype;
     if (paymentmethod) query.paymentmethod = paymentmethod;
-    if (sharedid) query.sharedid = sharedid;
+    if (sharedid && sharedid.trim()) query.sharedid = sharedid.trim();
 
-    const sales = await Sales.find(query).sort({ datentime: -1 });
-    
-    const grouped = sales.reduce((acc: any, sale: any) => {
-      if (!acc[sale.sharedid]) {
-        acc[sale.sharedid] = [];
-      }
-      acc[sale.sharedid].push(sale);
+    const sales = await Sales.find(query)
+      .sort({ regtime: -1, sale_no: -1, _id: -1 })
+      .limit(500)
+      .lean();
+
+    const grouped = sales.reduce<Record<string, typeof sales>>((acc, sale) => {
+      const key = sale.sharedid || String(sale._id);
+      if (!acc[key]) acc[key] = [];
+      acc[key].push(sale);
       return acc;
     }, {});
 
     return NextResponse.json({ success: true, sales, grouped });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, message: error.message }, { status: 500 });
+  } catch {
+    return NextResponse.json(
+      { success: false, message: 'Failed to filter receipts' },
+      { status: 500 }
+    );
   }
 }
 
 export async function DELETE(request: Request) {
   try {
+    const auth = await checkServerPermission(request, 'canManageReceipts');
+    if (!auth.authorized) {
+      return auth.response!;
+    }
+
     await dbConnect();
     const { searchParams } = new URL(request.url);
     const sharedid = searchParams.get('sharedid');
     const date = searchParams.get('date');
 
-    if (sharedid) {
-      await Sales.deleteMany({ sharedid });
-      return NextResponse.json({ success: true, message: 'Receipt deleted' });
+    let query: Record<string, unknown> | null = null;
+    if (sharedid && sharedid.trim()) {
+      query = { sharedid: sharedid.trim() };
+    } else if (date) {
+      const normalized = normalizeDateToDMY(date);
+      if (!normalized) {
+        return NextResponse.json(
+          { success: false, message: 'Invalid date format' },
+          { status: 400 }
+        );
+      }
+      query = { saledate: normalized };
     }
 
-    if (date) {
-      await Sales.deleteMany({ saledate: date });
-      return NextResponse.json({ success: true, message: 'Sales deleted by date' });
+    if (!query) {
+      return NextResponse.json(
+        { success: false, message: 'No filter provided' },
+        { status: 400 }
+      );
     }
 
-    return NextResponse.json({ success: false, message: 'No filter provided' }, { status: 400 });
-  } catch (error: any) {
-    return NextResponse.json({ success: false, message: error.message }, { status: 500 });
+    const result = await reverseAndDeleteSales(query);
+    if (result.blockedByPaidCredit) {
+      return NextResponse.json(
+        { success: false, message: result.error },
+        { status: 409 }
+      );
+    }
+
+    if (result.deletedCount === 0) {
+      return NextResponse.json(
+        { success: false, message: 'No matching receipts found to delete', deletedCount: 0 },
+        { status: 404 }
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      deletedCount: result.deletedCount,
+      message: `Deleted ${result.deletedCount} sale record(s) and reversed inventory`,
+    });
+  } catch {
+    return NextResponse.json(
+      { success: false, message: 'Failed to delete receipts' },
+      { status: 500 }
+    );
   }
 }

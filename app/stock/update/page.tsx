@@ -2,7 +2,7 @@
 
 import { useState, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Save, ArrowLeft, Loader2, ShieldAlert } from 'lucide-react';
+import { Save, ArrowLeft, Loader2 } from 'lucide-react';
 import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
@@ -14,63 +14,92 @@ function UpdateStockForm() {
   const id = searchParams.get('id');
   const { showToast, ToastContainer } = useToast();
 
-  const { isAuthorized, loading: authLoading, currentUser } = usePageGuard({
+  const { isAuthorized, loading: authLoading } = usePageGuard({
     requiredPermission: 'canManageInventory',
-    redirectTo: '/stock'
+    redirectTo: '/stock',
   });
 
   const [formData, setFormData] = useState({
     stockname: '',
     stockprice: '',
     stockquantity: '',
-    stockweight: ''
+    stockweight: '',
   });
   const [submitting, setSubmitting] = useState(false);
   const [fetchingStock, setFetchingStock] = useState(true);
+  const [notFound, setNotFound] = useState(false);
 
   useEffect(() => {
-    if (id && isAuthorized) {
+    if (!isAuthorized) return;
+    let active = true;
+
+    const loadStock = async () => {
+      if (!id) {
+        setNotFound(true);
+        setFetchingStock(false);
+        return;
+      }
+
       setFetchingStock(true);
-      fetch(`/api/stock/list`)
-        .then((r) => r.json())
-        .then((data) => {
-          const stock = data.stocks?.find((s: any) => s._id === id);
-          if (stock) {
-            setFormData({
-              stockname: stock.stockname,
-              stockprice: stock.stockprice,
-              stockquantity: stock.stockquantity,
-              stockweight: stock.stockweight
-            });
-          } else {
-            showToast('Stock item not found', 'error');
-          }
-        })
-        .catch(() => showToast('Failed to load stock data', 'error'))
-        .finally(() => setFetchingStock(false));
-    }
-  }, [id, isAuthorized]);
+      setNotFound(false);
+      try {
+        const res = await fetch('/api/stock/list');
+        const data = await res.json().catch(() => ({}));
+        if (!active) return;
+
+        if (!res.ok) {
+          setNotFound(true);
+          showToast(data.error || 'Failed to load stock data', 'error');
+          return;
+        }
+
+        const stock = Array.isArray(data.stocks)
+          ? data.stocks.find((s: { _id: string }) => s._id === id)
+          : null;
+
+        if (stock) {
+          setFormData({
+            stockname: String(stock.stockname ?? ''),
+            stockprice: String(stock.stockprice ?? ''),
+            stockquantity: String(stock.stockquantity ?? ''),
+            stockweight: String(stock.stockweight ?? ''),
+          });
+        } else {
+          setNotFound(true);
+          showToast('Stock item not found', 'error');
+        }
+      } catch {
+        if (active) {
+          setNotFound(true);
+          showToast('Failed to load stock data', 'error');
+        }
+      } finally {
+        if (active) setFetchingStock(false);
+      }
+    };
+
+    void loadStock();
+    return () => {
+      active = false;
+    };
+  }, [id, isAuthorized, showToast]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAuthorized) {
-      showToast('Access denied: You do not have permission to edit stock.', 'error');
-      return;
-    }
+    if (!isAuthorized || !id || submitting) return;
 
     setSubmitting(true);
+    let succeeded = false;
     try {
       const res = await fetch('/api/stock/update', {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-email': currentUser?.email || ''
-        },
-        body: JSON.stringify({ id, ...formData })
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, ...formData }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
+        succeeded = true;
         showToast('Stock updated successfully!', 'success');
         setTimeout(() => {
           router.push('/stock');
@@ -81,7 +110,9 @@ function UpdateStockForm() {
     } catch {
       showToast('Network error updating stock', 'error');
     } finally {
-      setSubmitting(false);
+      if (!succeeded) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -90,7 +121,9 @@ function UpdateStockForm() {
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
         <div className="text-center">
           <Loader2 className="h-10 w-10 text-blue-600 animate-spin mx-auto mb-3" />
-          <p className="text-sm font-semibold text-gray-700">Verifying stock management permissions...</p>
+          <p className="text-sm font-semibold text-gray-700">
+            Verifying stock management permissions...
+          </p>
         </div>
       </div>
     );
@@ -112,7 +145,9 @@ function UpdateStockForm() {
               </Link>
               <div>
                 <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">Update Stock</h1>
-                <p className="text-xs sm:text-sm text-gray-500 mt-0.5">Modify carton quantity, pricing, and weight</p>
+                <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
+                  Modify carton quantity, pricing, and weight
+                </p>
               </div>
             </div>
 
@@ -121,10 +156,22 @@ function UpdateStockForm() {
                 <Loader2 className="h-8 w-8 text-blue-600 animate-spin mx-auto mb-2" />
                 <p className="text-sm text-gray-500">Loading stock details...</p>
               </div>
+            ) : notFound ? (
+              <div className="py-10 text-center space-y-4">
+                <p className="text-red-600 font-semibold">Stock item not found or invalid ID.</p>
+                <Link
+                  href="/stock"
+                  className="inline-block px-5 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+                >
+                  Back to Stock
+                </Link>
+              </div>
             ) : (
               <form onSubmit={handleSubmit} className="space-y-6">
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">Stock Name</label>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Stock Name
+                  </label>
                   <input
                     type="text"
                     required
@@ -134,7 +181,9 @@ function UpdateStockForm() {
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">Price per Carton (₦)</label>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Price per Carton (₦)
+                  </label>
                   <input
                     type="number"
                     required
@@ -146,10 +195,13 @@ function UpdateStockForm() {
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">Quantity (Cartons)</label>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Quantity (Cartons)
+                  </label>
                   <input
                     type="number"
                     required
+                    step="0.5"
                     min="0"
                     className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     value={formData.stockquantity}
@@ -157,11 +209,13 @@ function UpdateStockForm() {
                   />
                 </div>
                 <div>
-                  <label className="block text-sm font-semibold text-gray-700 mb-2">Weight per Carton (KG)</label>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Weight per Carton (KG)
+                  </label>
                   <input
                     type="number"
                     required
-                    step="0.5"
+                    step="0.1"
                     min="0"
                     className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     value={formData.stockweight}
@@ -175,7 +229,11 @@ function UpdateStockForm() {
                     disabled={submitting}
                     className="flex-1 bg-blue-600 text-white px-6 py-3.5 rounded-lg font-bold hover:bg-blue-700 shadow-sm hover:shadow flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
                   >
-                    {submitting ? <Loader2 className="h-5 w-5 animate-spin" /> : <Save className="h-5 w-5" />}
+                    {submitting ? (
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    ) : (
+                      <Save className="h-5 w-5" />
+                    )}
                     <span>{submitting ? 'Saving Changes...' : 'Update Stock'}</span>
                   </button>
                   <Link

@@ -1,28 +1,34 @@
 import { NextResponse } from 'next/server';
-import { exec } from 'child_process';
-import { promisify } from 'util';
+import os from 'os';
+import { getInstalledWindowsPrinters } from '@/lib/printer';
+import { checkAnyServerPermission } from '@/lib/auth/serverAuth';
 
-const execAsync = promisify(exec);
-
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const { stdout } = await execAsync('powershell -Command "Get-Printer | Select-Object Name, Default | ConvertTo-Json"');
-    
-    const printers = JSON.parse(stdout);
-    const printerList = Array.isArray(printers) ? printers : [printers];
-    
-    return NextResponse.json({
-      success: true,
-      printers: printerList.map((p: any) => ({
-        name: p.Name,
-        isDefault: p.Default === true
-      }))
-    });
-  } catch (error: any) {
-    return NextResponse.json({
-      success: false,
-      error: error.message,
-      printers: []
-    }, { status: 500 });
+    const auth = await checkAnyServerPermission(request, [
+      'canManagePrinters',
+      'canSell',
+      'canViewSettings',
+    ]);
+    if (!auth.authorized) {
+      return auth.response!;
+    }
+
+    if (os.platform() !== 'win32') {
+      return NextResponse.json({
+        success: true,
+        printers: [],
+        message: 'Automatic printer detection is only supported on Windows',
+      });
+    }
+
+    const printers = await getInstalledWindowsPrinters();
+    return NextResponse.json({ success: true, printers });
+  } catch (error) {
+    console.error('[Printers Detect] Error:', error);
+    return NextResponse.json(
+      { success: false, error: 'Failed to detect printers', printers: [] },
+      { status: 500 }
+    );
   }
 }

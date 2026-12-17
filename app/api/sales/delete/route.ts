@@ -1,25 +1,57 @@
 import { NextResponse } from 'next/server';
+import mongoose from 'mongoose';
 import dbConnect from '@/lib/mongodb';
-import Sales from '@/models/Sales';
+import { checkServerPermission } from '@/lib/auth/serverAuth';
+import { normalizeDateToDMY } from '@/lib/dateUtils';
+import { reverseAndDeleteSales } from '@/lib/salesReversal';
 
 export async function DELETE(request: Request) {
   try {
-    await dbConnect();
+    const auth = await checkServerPermission(request, 'canManageReceipts');
+    if (!auth.authorized) {
+      return auth.response!;
+    }
+
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
     const sharedid = searchParams.get('sharedid');
     const saledate = searchParams.get('saledate');
 
+    const query: Record<string, unknown> = {};
+
     if (id) {
-      await Sales.findByIdAndDelete(id);
+      if (!mongoose.Types.ObjectId.isValid(id)) {
+        return NextResponse.json({ error: 'Invalid sale ID' }, { status: 400 });
+      }
+      query._id = id;
     } else if (sharedid) {
-      await Sales.deleteMany({ sharedid });
+      query.sharedid = sharedid.trim();
     } else if (saledate) {
-      await Sales.deleteMany({ saledate });
+      const normalized = normalizeDateToDMY(saledate);
+      if (!normalized) {
+        return NextResponse.json({ error: 'Invalid saledate format' }, { status: 400 });
+      }
+      query.saledate = normalized;
+    } else {
+      return NextResponse.json(
+        { error: 'Provide id, sharedid, or saledate to delete' },
+        { status: 400 }
+      );
     }
 
-    return NextResponse.json({ success: true });
-  } catch (error) {
+    await dbConnect();
+    const result = await reverseAndDeleteSales(query);
+
+    if (result.blockedByPaidCredit) {
+      return NextResponse.json({ success: false, error: result.error }, { status: 409 });
+    }
+
+    if (result.deletedCount === 0) {
+      return NextResponse.json({ success: false, error: 'No matching sales found' }, { status: 404 });
+    }
+
+    return NextResponse.json({ success: true, deletedCount: result.deletedCount });
+  } catch {
     return NextResponse.json({ error: 'Failed to delete sales' }, { status: 500 });
   }
 }

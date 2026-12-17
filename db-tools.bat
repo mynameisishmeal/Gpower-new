@@ -1,6 +1,7 @@
 @echo off
 title Gpower CRM - Database Tools
 color 0A
+cd /d "%~dp0"
 
 :menu
 cls
@@ -41,7 +42,7 @@ cls
 echo Removing duplicate customers...
 echo.
 echo WARNING: This will remove duplicate entries!
-echo The oldest entry will be kept.
+echo The oldest entry will be kept and references migrated.
 echo.
 set /p confirm="Continue? (Y/N): "
 if /i "%confirm%"=="Y" (
@@ -59,7 +60,11 @@ goto menu
 :docs
 cls
 echo Opening documentation...
-start docs\INDEX.md
+if exist "scripts\README.md" (
+    start "" "scripts\README.md"
+) else (
+    start "" "README.md"
+)
 pause
 goto menu
 

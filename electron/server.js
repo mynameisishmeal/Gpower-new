@@ -1,16 +1,35 @@
 const http = require('http');
 const path = require('path');
+const os = require('os');
 const next = require('next');
 const fs = require('fs');
 const dotenv = require('dotenv');
 
-const logFile = path.join(process.cwd(), 'gpower-desktop.log');
+function resolveLogFile() {
+  try {
+    const { app } = require('electron');
+    if (app && typeof app.getPath === 'function') {
+      const userDataDir = app.getPath('userData');
+      if (userDataDir) {
+        fs.mkdirSync(userDataDir, { recursive: true });
+        return path.join(userDataDir, 'gpower-desktop.log');
+      }
+    }
+  } catch {
+    // Electron app not available
+  }
+  return path.join(os.tmpdir(), 'gpower-desktop.log');
+}
+
+const logFile = resolveLogFile();
 
 function logToFile(msg) {
   const line = `[${new Date().toISOString()}] ${msg}\n`;
   try {
     fs.appendFileSync(logFile, line);
-  } catch (e) {}
+  } catch {
+    // ignore file write errors
+  }
 }
 
 function formatArg(a) {
@@ -23,7 +42,7 @@ function formatArg(a) {
         return `${a.name || 'Error'}: ${a.message}\n${a.stack || ''}`;
       }
       return JSON.stringify(a, Object.getOwnPropertyNames(a));
-    } catch (e) {
+    } catch {
       return String(a);
     }
   }
@@ -59,7 +78,7 @@ function loadEnvironment(appDir) {
     path.join(process.cwd(), 'resources', '.env.local'),
     path.join(appDir, '.env.local'),
     path.join(process.cwd(), '.env.local'),
-    path.join(__dirname, '..', '.env.local')
+    path.join(__dirname, '..', '.env.local'),
   ].filter(Boolean);
 
   for (const envPath of envCandidates) {
@@ -71,33 +90,29 @@ function loadEnvironment(appDir) {
         for (const [k, v] of Object.entries(parsed)) {
           process.env[k] = v;
         }
-      } catch (e) {}
+      } catch {
+        // ignore parse fallback
+      }
 
       if (process.resourcesPath) {
         process.env.RESOURCES_PATH = process.resourcesPath;
       }
 
-      const msg = `[Electron Server] Loaded environment from: ${envPath} (MONGODB_URI set: ${!!process.env.MONGODB_URI})`;
-      console.log(msg);
-      logToFile(msg);
+      console.log(
+        `[Electron Server] Loaded environment from: ${envPath} (MONGODB_URI set: ${!!process.env.MONGODB_URI})`
+      );
       return;
     }
   }
-  const warnMsg = '[Electron Server] No .env.local found in standard paths, relying on system env.';
-  console.warn(warnMsg);
-  logToFile(warnMsg);
+  console.warn('[Electron Server] No .env.local found in standard paths, relying on system env.');
 }
 
-// Find an available port, preferring defaultPort (3000)
 function checkPortAvailable(port, host = '127.0.0.1') {
   return new Promise((resolve) => {
-    const tester = http.createServer()
-      .once('error', (err) => {
-        if (err.code === 'EADDRINUSE') {
-          resolve(false);
-        } else {
-          resolve(false);
-        }
+    const tester = http
+      .createServer()
+      .once('error', () => {
+        resolve(false);
       })
       .once('listening', () => {
         tester.once('close', () => resolve(true)).close();
@@ -113,46 +128,46 @@ async function findAvailablePort(preferredPort = 3000) {
     if (isAvail) return port;
     port++;
   }
-  return 0; // system will pick random port
+  return 0; // OS assigns an ephemeral port
 }
 
 async function startNextServer({ appDir, preferredPort = 3000 }) {
   loadEnvironment(appDir);
 
-  const port = await findAvailablePort(preferredPort);
-  console.log(`[Electron Server] Preparing Next.js on port ${port}...`);
+  const requestedPort = await findAvailablePort(preferredPort);
+  console.log(`[Electron Server] Preparing Next.js on port ${requestedPort || 'ephemeral'}...`);
 
   const app = next({
     dev: false,
     dir: appDir,
     hostname: '127.0.0.1',
-    port
+    port: requestedPort || preferredPort,
   });
 
   const handle = app.getRequestHandler();
   await app.prepare();
 
   const server = http.createServer((req, res) => {
-    logToFile(`${req.method} ${req.url}`);
+    const cleanPath = (req.url || '/').split('?')[0];
+    logToFile(`${req.method} ${cleanPath}`);
     handle(req, res);
   });
 
   return new Promise((resolve, reject) => {
     server.on('error', (err) => {
-      const errStr = `[Electron Server] Server error: ${err.message || err}`;
-      console.error(errStr);
-      logToFile(errStr);
+      console.error(`[Electron Server] Server error: ${err.message || err}`);
       reject(err);
     });
 
-    server.listen(port, '127.0.0.1', () => {
-      const listenMsg = `[Electron Server] Next.js ready and listening at http://127.0.0.1:${port}`;
-      console.log(listenMsg);
-      logToFile(listenMsg);
+    server.listen(requestedPort, '127.0.0.1', () => {
+      const addr = server.address();
+      const actualPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
+      const url = `http://127.0.0.1:${actualPort}`;
+      console.log(`[Electron Server] Next.js ready and listening at ${url}`);
       resolve({
         server,
-        port,
-        url: `http://127.0.0.1:${port}`
+        port: actualPort,
+        url,
       });
     });
   });
@@ -162,5 +177,5 @@ module.exports = {
   startNextServer,
   checkPortAvailable,
   loadEnvironment,
-  logToFile
+  logToFile,
 };

@@ -13,16 +13,20 @@ export interface IExpense {
   updatedAt?: Date;
 }
 
-const ExpenseSchema = new Schema<IExpense>({
-  description: { type: String, required: true },
-  amount: { type: Number, required: true },
-  category: { type: String, required: true },
-  expenseDate: { type: String, required: true },
-  paymentMethod: { type: String, required: true },
-  addedBy: { type: String, required: true },
-  notes: { type: String }
-}, { timestamps: true });
+const ExpenseSchema = new Schema<IExpense>(
+  {
+    description: { type: String, required: true, trim: true },
+    amount: { type: Number, required: true, min: 0 },
+    category: { type: String, required: true, trim: true, index: true },
+    expenseDate: { type: String, required: true, index: true },
+    paymentMethod: { type: String, required: true, trim: true },
+    addedBy: { type: String, required: true, trim: true },
+    notes: { type: String },
+  },
+  { timestamps: true }
+);
 
-const Expense: Model<IExpense> = mongoose.models.Expense || mongoose.model<IExpense>('Expense', ExpenseSchema);
+const Expense: Model<IExpense> =
+  mongoose.models.Expense || mongoose.model<IExpense>('Expense', ExpenseSchema);
 
 export default Expense;

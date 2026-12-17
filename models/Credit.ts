@@ -20,23 +20,29 @@ export interface ICredit {
   updatedAt?: Date;
 }
 
-const CreditSchema = new Schema<ICredit>({
-  customerId: { type: String, required: true },
-  customerName: { type: String, required: true },
-  saleId: { type: String, required: true },
-  amount: { type: Number, required: true },
-  amountPaid: { type: Number, default: 0 },
-  amountRemaining: { type: Number, required: true },
-  status: { type: String, enum: ['pending', 'partial', 'paid'], default: 'pending' },
-  saleDate: { type: String, required: true },
-  dueDate: { type: String },
-  payments: [{
-    amount: { type: Number, required: true },
-    paymentDate: { type: String, required: true },
-    paymentMethod: { type: String, required: true }
-  }]
-}, { timestamps: true });
+const CreditSchema = new Schema<ICredit>(
+  {
+    customerId: { type: String, required: true, index: true },
+    customerName: { type: String, required: true, index: true },
+    saleId: { type: String, required: true, index: true },
+    amount: { type: Number, required: true, min: 0 },
+    amountPaid: { type: Number, default: 0, min: 0 },
+    amountRemaining: { type: Number, required: true, min: 0 },
+    status: { type: String, enum: ['pending', 'partial', 'paid'], default: 'pending', index: true },
+    saleDate: { type: String, required: true, index: true },
+    dueDate: { type: String },
+    payments: [
+      {
+        amount: { type: Number, required: true, min: 0 },
+        paymentDate: { type: String, required: true },
+        paymentMethod: { type: String, required: true },
+      },
+    ],
+  },
+  { timestamps: true }
+);
 
-const Credit: Model<ICredit> = mongoose.models.Credit || mongoose.model<ICredit>('Credit', CreditSchema);
+const Credit: Model<ICredit> =
+  mongoose.models.Credit || mongoose.model<ICredit>('Credit', CreditSchema);
 
 export default Credit;

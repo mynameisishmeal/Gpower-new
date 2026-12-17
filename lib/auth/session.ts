@@ -1,7 +1,6 @@
 import { cookies } from 'next/headers';
-
-// Simple session storage using cookies (no JWT needed)
-// Stores user data directly in encrypted cookie
+import { SignJWT, jwtVerify } from 'jose';
+import crypto from 'crypto';
 
 export interface SessionData {
   userId: string;
@@ -12,14 +11,94 @@ export interface SessionData {
   permissions?: Record<string, boolean>;
 }
 
+const SESSION_COOKIE_NAME = 'session';
+const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24; // 24 hours
+
+declare global {
+  var __gpowerEphemeralSessionSecret: Uint8Array | undefined;
+}
+
+function getSessionSecret(): Uint8Array {
+  const configured = process.env.SESSION_SECRET || process.env.NEXTAUTH_SECRET;
+  if (configured && configured.trim().length >= 16) {
+    return new TextEncoder().encode(configured.trim());
+  }
+
+  if (!global.__gpowerEphemeralSessionSecret) {
+    console.warn(
+      '[Auth] SESSION_SECRET / NEXTAUTH_SECRET is not configured (or < 16 chars). ' +
+        'Using an ephemeral per-process secret; sessions will reset on restart.'
+    );
+    global.__gpowerEphemeralSessionSecret = new Uint8Array(crypto.randomBytes(32));
+  }
+  return global.__gpowerEphemeralSessionSecret;
+}
+
+export function shouldUseSecureCookie(request?: Request): boolean {
+  if (process.env.COOKIE_SECURE === 'true') return true;
+  if (process.env.COOKIE_SECURE === 'false') return false;
+
+  if (request) {
+    const forwardedProto = request.headers.get('x-forwarded-proto');
+    if (forwardedProto) {
+      return forwardedProto.split(',')[0].trim() === 'https';
+    }
+    try {
+      const url = new URL(request.url);
+      if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') {
+        return false;
+      }
+      return url.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
+}
+
 export async function createSession(data: SessionData): Promise<string> {
-  // Just return the data as JSON string - cookie encryption handles security
-  return JSON.stringify(data);
+  const secret = getSessionSecret();
+  return new SignJWT({
+    userId: data.userId,
+    email: data.email,
+    role: data.role,
+    firstname: data.firstname,
+    lastname: data.lastname,
+  })
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuedAt()
+    .setExpirationTime(`${SESSION_MAX_AGE_SECONDS}s`)
+    .sign(secret);
 }
 
 export async function verifySession(token: string): Promise<SessionData | null> {
+  if (!token || typeof token !== 'string') return null;
+
   try {
-    return JSON.parse(token) as SessionData;
+    const secret = getSessionSecret();
+    const { payload } = await jwtVerify(token, secret, {
+      algorithms: ['HS256'],
+    });
+
+    if (
+      typeof payload.userId !== 'string' ||
+      !payload.userId ||
+      typeof payload.email !== 'string' ||
+      !payload.email ||
+      typeof payload.role !== 'string' ||
+      !payload.role
+    ) {
+      return null;
+    }
+
+    return {
+      userId: payload.userId,
+      email: payload.email,
+      role: payload.role,
+      firstname: typeof payload.firstname === 'string' ? payload.firstname : undefined,
+      lastname: typeof payload.lastname === 'string' ? payload.lastname : undefined,
+    };
   } catch {
     return null;
   }
@@ -27,24 +106,41 @@ export async function verifySession(token: string): Promise<SessionData | null> 
 
 export async function getSession(): Promise<SessionData | null> {
   const cookieStore = await cookies();
-  const token = cookieStore.get('session')?.value;
-  
+  const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+
   if (!token) return null;
-  
+
   return verifySession(token);
 }
 
-export async function setSessionCookie(token: string) {
-  const cookieStore = await cookies();
-  cookieStore.set('session', token, {
+export function getSessionCookieOptions(request?: Request) {
+  return {
     httpOnly: true,
-    secure: false, // Desktop app runs locally over http://127.0.0.1
-    sameSite: 'lax',
-    maxAge: 60 * 60 * 24
-  });
+    secure: shouldUseSecureCookie(request),
+    sameSite: 'lax' as const,
+    maxAge: SESSION_MAX_AGE_SECONDS,
+    path: '/',
+  };
+}
+
+export async function setSessionCookie(token: string, request?: Request) {
+  const cookieStore = await cookies();
+  cookieStore.set(SESSION_COOKIE_NAME, token, getSessionCookieOptions(request));
 }
 
 export async function clearSession() {
   const cookieStore = await cookies();
-  cookieStore.delete('session');
+  cookieStore.set(SESSION_COOKIE_NAME, '', {
+    httpOnly: true,
+    sameSite: 'lax',
+    maxAge: 0,
+    path: '/',
+  });
+  // Also clear legacy userId cookie if present
+  cookieStore.set('userId', '', {
+    httpOnly: true,
+    sameSite: 'lax',
+    maxAge: 0,
+    path: '/',
+  });
 }

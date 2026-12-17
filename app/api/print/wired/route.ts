@@ -2,21 +2,45 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { printFile } from '@/lib/printer';
+import crypto from 'crypto';
+import { printFile, sanitizePrinterName } from '@/lib/printer';
 import dbConnect from '@/lib/mongodb';
 import Settings from '@/models/Settings';
+import { checkAnyServerPermission } from '@/lib/auth/serverAuth';
 
 export async function POST(request: NextRequest) {
+  let txtPath: string | null = null;
+
   try {
-    const { text, printerName: requestPrinterName } = await request.json();
-    
-    if (!text) {
-      return NextResponse.json({ success: false, error: 'No text provided' }, { status: 400 });
+    const auth = await checkAnyServerPermission(request, [
+      'canSell',
+      'canManagePrinters',
+      'canViewSettings',
+    ]);
+    if (!auth.authorized) {
+      return auth.response!;
     }
 
-    // Fetch receipt settings from database
+    const body = await request.json().catch(() => null);
+    const text = body?.text;
+    const requestPrinterName = body?.printerName;
+
+    if (typeof text !== 'string' || text.trim().length === 0) {
+      return NextResponse.json(
+        { success: false, error: 'Valid receipt text is required' },
+        { status: 400 }
+      );
+    }
+
+    if (text.length > 50000) {
+      return NextResponse.json(
+        { success: false, error: 'Receipt text exceeds maximum allowed length' },
+        { status: 400 }
+      );
+    }
+
     await dbConnect();
-    const settingsDoc = await Settings.findOne();
+    const settingsDoc = await Settings.findOne().lean();
     const receiptSettings = {
       storeNameSize: settingsDoc?.storeNameSize ?? 3,
       addressSize: settingsDoc?.addressSize ?? 0,
@@ -24,70 +48,57 @@ export async function POST(request: NextRequest) {
       priceSize: settingsDoc?.priceSize ?? 0,
       totalSize: settingsDoc?.totalSize ?? 2,
       footerSize: settingsDoc?.footerSize ?? 0,
-      autoCut: settingsDoc?.autoCut ?? true
+      autoCut: settingsDoc?.autoCut ?? true,
     };
 
-    // Use printer from request, or try to get from settings
-    let printerName = requestPrinterName;
-    
     const platform = os.platform();
-    
-    // For Windows, save raw text and print directly
+
     if (platform === 'win32') {
-      try {
-        const uploadsDir = path.join(process.cwd(), 'public', 'uploads');
-        if (!fs.existsSync(uploadsDir)) {
-          fs.mkdirSync(uploadsDir, { recursive: true });
-        }
-
-        const txtPath = path.join(uploadsDir, 'receipt_print.txt');
-        fs.writeFileSync(txtPath, text, 'utf8');
-
-        // Print using custom printer utility with settings
-        try {
-          await printFile(txtPath, printerName, receiptSettings);
-          
-          return NextResponse.json({
-            success: true,
-            printed: true,
-            message: 'Printed successfully'
-          });
-        } catch (printError: any) {
-          return NextResponse.json({
-            success: false,
-            error: printError.message
-          }, { status: 500 });
-        }
-      } catch (error: any) {
-        return NextResponse.json({
-          success: false,
-          error: 'File generation failed: ' + error.message
-        }, { status: 500 });
+      const printerName = sanitizePrinterName(requestPrinterName);
+      if (!printerName) {
+        return NextResponse.json(
+          { success: false, error: 'Valid printer name is required' },
+          { status: 400 }
+        );
       }
-    } else {
-      // For Linux/Mac, return formatted text for Web Serial API
-      const lines = text.split(/\r?\n/);
-      const formattedLines = lines.map((line: string) => {
-        if (line.length > 32) {
-          return line.substring(0, 32);
-        }
-        return line;
-      });
 
-      const thermalText = formattedLines.join('\n');
+      // Use unique per-job file inside OS temp dir (never web-accessible public/uploads/)
+      txtPath = path.join(os.tmpdir(), `gpower_raw_${crypto.randomUUID()}.txt`);
+      fs.writeFileSync(txtPath, text, 'utf8');
+
+      await printFile(txtPath, printerName, receiptSettings);
 
       return NextResponse.json({
         success: true,
-        webSerial: true,
-        formattedText: thermalText,
-        message: 'Ready for direct thermal printing via Web Serial API',
-        printed: false
+        printed: true,
+        message: 'Printed successfully',
       });
     }
-  } catch (error: any) {
+
+    // For Linux/Mac, return formatted text for Web Serial API
+    const maxCols = settingsDoc?.paperWidth === 80 ? 48 : 32;
+    const lines = text.split(/\r?\n/);
+    const formattedLines = lines.map((line) =>
+      line.length > maxCols ? line.substring(0, maxCols) : line
+    );
+
     return NextResponse.json({
-      success: false,
-      error: error.message
-    }, { status: 500 });
+      success: true,
+      webSerial: true,
+      formattedText: formattedLines.join('\n'),
+      message: 'Ready for direct thermal printing via Web Serial API',
+      printed: false,
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : 'Print failed';
+    return NextResponse.json({ success: false, error: message }, { status: 500 });
+  } finally {
+    if (txtPath) {
+      try {
+        if (fs.existsSync(txtPath)) fs.unlinkSync(txtPath);
+      } catch {
+        // ignore cleanup errors
+      }
+    }
   }
 }

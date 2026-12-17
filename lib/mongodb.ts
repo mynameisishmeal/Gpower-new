@@ -8,14 +8,15 @@ function resolveMongoUri(): string {
   if (process.env.ONLINE_URI) return process.env.ONLINE_URI;
 
   try {
+    const processWithResources = process as NodeJS.Process & { resourcesPath?: string };
     const candidates = [
-      typeof process !== 'undefined' && (process as any).resourcesPath
-        ? path.join((process as any).resourcesPath, '.env.local')
+      typeof process !== 'undefined' && processWithResources.resourcesPath
+        ? path.join(processWithResources.resourcesPath, '.env.local')
         : null,
       path.join(process.cwd(), 'resources', '.env.local'),
       path.join(process.cwd(), '.env.local'),
       path.join(__dirname, '..', '.env.local'),
-    ].filter(Boolean) as string[];
+    ].filter((p): p is string => Boolean(p));
 
     for (const envPath of candidates) {
       if (fs.existsSync(envPath)) {
@@ -27,8 +28,8 @@ function resolveMongoUri(): string {
         }
       }
     }
-  } catch (e) {
-    // fallback
+  } catch {
+    // fallback to system environment
   }
 
   return process.env.MONGODB_URI || process.env.ONLINE_URI || '';
@@ -43,15 +44,24 @@ declare global {
   var mongoose: MongooseCache | undefined;
 }
 
-let cached: MongooseCache = global.mongoose || { conn: null, promise: null };
+const cached: MongooseCache = global.mongoose || { conn: null, promise: null };
 
 if (!global.mongoose) {
   global.mongoose = cached;
 }
 
 async function dbConnect(): Promise<typeof mongoose> {
-  if (cached.conn) {
+  // Verify the cached connection is still live (readyState === 1 means connected)
+  if (cached.conn && mongoose.connection.readyState === 1) {
     return cached.conn;
+  }
+
+  // If connection dropped or disconnected, reset cache before reconnecting
+  if (mongoose.connection.readyState === 0 || mongoose.connection.readyState === 3) {
+    cached.conn = null;
+    if (mongoose.connection.readyState === 0) {
+      cached.promise = null;
+    }
   }
 
   if (!cached.promise) {
@@ -66,22 +76,27 @@ async function dbConnect(): Promise<typeof mongoose> {
       serverSelectionTimeoutMS: 10000,
     };
 
-    cached.promise = mongoose.connect(mongoUri, opts).then((mongoose) => {
-      console.log('✅ MongoDB Connected Successfully');
-      return mongoose;
-    }).catch((error) => {
-      console.error('❌ MongoDB Connection Error:', error.message);
-      throw error;
-    });
+    const connectPromise = mongoose
+      .connect(mongoUri, opts)
+      .then((mongooseInstance) => {
+        console.log('✅ MongoDB Connected Successfully');
+        return mongooseInstance;
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error('❌ MongoDB Connection Error:', message);
+        // Only clear if this promise is still the active one
+        if (cached.promise === connectPromise) {
+          cached.promise = null;
+          cached.conn = null;
+        }
+        throw error;
+      });
+
+    cached.promise = connectPromise;
   }
 
-  try {
-    cached.conn = await cached.promise;
-  } catch (e) {
-    cached.promise = null;
-    throw e;
-  }
-
+  cached.conn = await cached.promise;
   return cached.conn;
 }
 

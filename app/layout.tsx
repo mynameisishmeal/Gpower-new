@@ -18,9 +18,11 @@ export default function RootLayout({
     <html lang="en" className="h-full antialiased">
       <body className="min-h-full flex flex-col">
         <main className="flex-1">{children}</main>
-        <DbStatusIndicator />
-        <UpdateChecker />
-        <BluetoothChooserModal />
+        <div className="print:hidden">
+          <DbStatusIndicator />
+          <UpdateChecker />
+          <BluetoothChooserModal />
+        </div>
       </body>
     </html>
   );

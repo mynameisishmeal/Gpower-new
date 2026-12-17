@@ -1,68 +1,117 @@
 import { NextResponse } from 'next/server';
+import mongoose from 'mongoose';
 import { getSession } from '@/lib/auth/session';
 import dbConnect from '@/lib/mongodb';
 import User from '@/models/User';
+import { IUser } from '@/types';
 
-export async function checkServerPermission(
-  req: Request,
-  requiredPermission: string
-): Promise<{ authorized: boolean; response?: NextResponse; user?: any }> {
+export interface AuthResult {
+  authorized: boolean;
+  response?: NextResponse;
+  user?: IUser & { _id: mongoose.Types.ObjectId | string };
+}
+
+function normalizeRole(role?: string): string {
+  return (role || '').trim().toLowerCase();
+}
+
+export function isSuperAdminRole(role?: string): boolean {
+  const r = normalizeRole(role);
+  return r === 'sadmin' || r === 'super admin';
+}
+
+/**
+ * Verifies the cryptographically signed session cookie and loads the current user from MongoDB.
+ * Never trusts spoofable headers (`x-user-email`) or client-supplied body/query params.
+ */
+export async function requireAuth(): Promise<AuthResult> {
   try {
-    await dbConnect();
     const session = await getSession();
-
-    let user = null;
-
-    // 1. Session cookie lookup
-    if (session?.userId) {
-      user = await User.findById(session.userId);
-    } else if (session?.email) {
-      user = await User.findOne({ email: session.email });
+    if (!session?.userId || !mongoose.Types.ObjectId.isValid(session.userId)) {
+      return {
+        authorized: false,
+        response: NextResponse.json(
+          { success: false, error: 'Unauthorized: Please log in.' },
+          { status: 401 }
+        ),
+      };
     }
 
-    // 2. Fallback header lookup (e.g. x-user-email)
-    if (!user) {
-      const emailHeader = req.headers.get('x-user-email');
-      if (emailHeader) {
-        user = await User.findOne({ email: emailHeader });
-      }
-    }
-
+    await dbConnect();
+    const user = await User.findById(session.userId).select('-password');
     if (!user) {
       return {
         authorized: false,
         response: NextResponse.json(
-          { error: 'Unauthorized: Session not found. Please log in.' },
+          { success: false, error: 'Unauthorized: Account no longer exists.' },
           { status: 401 }
-        )
+        ),
       };
     }
 
-    // Super Admin bypasses all checks
-    if (user.role === 'sadmin') {
-      return { authorized: true, user };
-    }
-
-    // Granular permission check
-    const userPerms = user.permissions as Record<string, boolean> | undefined;
-    if (userPerms && userPerms[requiredPermission] === true) {
-      return { authorized: true, user };
-    }
-
+    return { authorized: true, user: user as AuthResult['user'] };
+  } catch {
     return {
       authorized: false,
       response: NextResponse.json(
-        { error: `Forbidden: You do not have permission (${requiredPermission}) to perform this action.` },
-        { status: 403 }
-      )
-    };
-  } catch (error: any) {
-    return {
-      authorized: false,
-      response: NextResponse.json(
-        { error: error?.message || 'Server authorization error' },
+        { success: false, error: 'Server authorization error' },
         { status: 500 }
-      )
+      ),
     };
   }
+}
+
+export async function requireSuperAdmin(): Promise<AuthResult> {
+  const auth = await requireAuth();
+  if (!auth.authorized || !auth.user) return auth;
+
+  if (!isSuperAdminRole(auth.user.role)) {
+    return {
+      authorized: false,
+      response: NextResponse.json(
+        { success: false, error: 'Forbidden: Super Admin access required.' },
+        { status: 403 }
+      ),
+    };
+  }
+
+  return auth;
+}
+
+export async function checkServerPermission(
+  _req: Request,
+  requiredPermission: string
+): Promise<AuthResult> {
+  return checkAnyServerPermission(_req, [requiredPermission]);
+}
+
+export async function checkAnyServerPermission(
+  _req: Request,
+  requiredPermissions: string[]
+): Promise<AuthResult> {
+  const auth = await requireAuth();
+  if (!auth.authorized || !auth.user) return auth;
+
+  // Super Admin bypasses granular permission checks
+  if (isSuperAdminRole(auth.user.role)) {
+    return auth;
+  }
+
+  const userPerms = (auth.user.permissions || {}) as Record<string, boolean | undefined>;
+  const hasAny = requiredPermissions.some((perm) => userPerms[perm] === true);
+
+  if (hasAny) {
+    return auth;
+  }
+
+  return {
+    authorized: false,
+    response: NextResponse.json(
+      {
+        success: false,
+        error: `Forbidden: You do not have permission (${requiredPermissions.join(' or ')}) to perform this action.`,
+      },
+      { status: 403 }
+    ),
+  };
 }

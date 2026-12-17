@@ -12,39 +12,35 @@ export default function AddStockPage() {
   const router = useRouter();
   const { showToast, ToastContainer } = useToast();
 
-  const { isAuthorized, loading: authLoading, currentUser } = usePageGuard({
+  const { isAuthorized, loading: authLoading } = usePageGuard({
     requiredPermission: 'canManageInventory',
-    redirectTo: '/stock'
+    redirectTo: '/stock',
   });
 
   const [formData, setFormData] = useState({
     stockname: '',
     stockprice: '',
     stockquantity: '',
-    stockweight: ''
+    stockweight: '',
   });
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAuthorized) {
-      showToast('Access denied: You do not have permission to add stock.', 'error');
-      return;
-    }
+    if (!isAuthorized || submitting) return;
 
     setSubmitting(true);
+    let succeeded = false;
     try {
       const res = await fetch('/api/stock/create', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-email': currentUser?.email || ''
-        },
-        body: JSON.stringify(formData)
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(formData),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
+        succeeded = true;
         showToast('Stock added successfully!', 'success');
         setTimeout(() => {
           router.push('/stock');
@@ -55,7 +51,9 @@ export default function AddStockPage() {
     } catch {
       showToast('Network error creating stock', 'error');
     } finally {
-      setSubmitting(false);
+      if (!succeeded) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -64,7 +62,9 @@ export default function AddStockPage() {
       <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
         <div className="text-center">
           <Loader2 className="h-10 w-10 text-blue-600 animate-spin mx-auto mb-3" />
-          <p className="text-sm font-semibold text-gray-700">Verifying stock management permissions...</p>
+          <p className="text-sm font-semibold text-gray-700">
+            Verifying stock management permissions...
+          </p>
         </div>
       </div>
     );
@@ -85,8 +85,12 @@ export default function AddStockPage() {
                 <ArrowLeft className="h-5 w-5" />
               </Link>
               <div>
-                <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">Add New Stock (Cartons)</h1>
-                <p className="text-xs sm:text-sm text-gray-500 mt-0.5">Register new carton inventory into system</p>
+                <h1 className="text-2xl sm:text-3xl font-bold text-gray-900">
+                  Add New Stock (Cartons)
+                </h1>
+                <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
+                  Register new carton inventory into system
+                </p>
               </div>
             </div>
 
@@ -104,7 +108,9 @@ export default function AddStockPage() {
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Price per Carton (₦)</label>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Price per Carton (₦)
+                </label>
                 <input
                   type="number"
                   required
@@ -118,10 +124,13 @@ export default function AddStockPage() {
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Quantity (Cartons)</label>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Quantity (Cartons)
+                </label>
                 <input
                   type="number"
                   required
+                  step="0.5"
                   min="0"
                   placeholder="0"
                   className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
@@ -131,7 +140,9 @@ export default function AddStockPage() {
               </div>
 
               <div>
-                <label className="block text-sm font-semibold text-gray-700 mb-2">Weight per Carton (KG)</label>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Weight per Carton (KG)
+                </label>
                 <input
                   type="number"
                   required
@@ -150,7 +161,11 @@ export default function AddStockPage() {
                   disabled={submitting}
                   className="flex-1 bg-blue-600 text-white px-6 py-3.5 rounded-lg font-bold hover:bg-blue-700 shadow-sm hover:shadow flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
                 >
-                  {submitting ? <Loader2 className="h-5 w-5 animate-spin" /> : <Plus className="h-5 w-5" />}
+                  {submitting ? (
+                    <Loader2 className="h-5 w-5 animate-spin" />
+                  ) : (
+                    <Plus className="h-5 w-5" />
+                  )}
                   <span>{submitting ? 'Adding Stock...' : 'Save Stock'}</span>
                 </button>
                 <Link

@@ -7,8 +7,19 @@ export default function Home() {
   const router = useRouter();
 
   useEffect(() => {
-    // Redirect to login page
-    router.push('/login');
+    let active = true;
+    fetch('/api/auth/me')
+      .then((res) => {
+        if (!active) return;
+        router.replace(res.ok ? '/dashboard' : '/login');
+      })
+      .catch(() => {
+        if (active) router.replace('/login');
+      });
+
+    return () => {
+      active = false;
+    };
   }, [router]);
 
   return (

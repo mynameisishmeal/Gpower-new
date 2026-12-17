@@ -2,37 +2,60 @@ import { NextRequest, NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import User from '@/models/User';
 import { ApiResponse } from '@/types';
-import { createSession, setSessionCookie } from '@/lib/auth/session';
+import { createSession, getSessionCookieOptions } from '@/lib/auth/session';
+import { hashPassword, verifyPassword } from '@/lib/auth/password';
+import { escapeRegex } from '@/lib/dateUtils';
 
 export async function POST(request: NextRequest) {
   try {
     await dbConnect();
-    
-    const { email, password } = await request.json();
-    console.log(`[Auth API] Login request received for: ${email}`);
 
-    if (!email || !password) {
-      return NextResponse.json<ApiResponse>({
-        success: false,
-        message: 'Email and password are required'
-      }, { status: 400 });
+    const body = await request.json().catch(() => null);
+    const rawEmail = body?.email;
+    const password = body?.password;
+
+    if (typeof rawEmail !== 'string' || typeof password !== 'string') {
+      return NextResponse.json<ApiResponse>(
+        { success: false, message: 'Email and password must be valid strings' },
+        { status: 400 }
+      );
     }
 
-    const user = await User.findOne({ email });
+    const email = rawEmail.trim().toLowerCase();
+    if (!email || !password) {
+      return NextResponse.json<ApiResponse>(
+        { success: false, message: 'Email and password are required' },
+        { status: 400 }
+      );
+    }
+
+    const user = await User.findOne({
+      email: { $regex: new RegExp(`^${escapeRegex(email)}$`, 'i') },
+    }).select('+password');
 
     if (!user) {
-      return NextResponse.json<ApiResponse>({
-        success: false,
-        message: 'Email does not exist'
-      }, { status: 401 });
+      return NextResponse.json<ApiResponse>(
+        { success: false, message: 'Invalid email or password' },
+        { status: 401 }
+      );
     }
 
-    // Plain text password comparison (matching old system)
-    if (user.password !== password) {
-      return NextResponse.json<ApiResponse>({
-        success: false,
-        message: 'Passwords do not match'
-      }, { status: 401 });
+    const { valid, needsRehash } = await verifyPassword(password, user.password);
+    if (!valid) {
+      return NextResponse.json<ApiResponse>(
+        { success: false, message: 'Invalid email or password' },
+        { status: 401 }
+      );
+    }
+
+    // Transparently upgrade legacy plaintext passwords to bcrypt on successful login
+    if (needsRehash) {
+      try {
+        const hashed = await hashPassword(password);
+        await User.updateOne({ _id: user._id }, { $set: { password: hashed, email } });
+      } catch (rehashErr) {
+        console.warn('[Auth API] Password migration failed:', rehashErr);
+      }
     }
 
     const token = await createSession({
@@ -41,38 +64,34 @@ export async function POST(request: NextRequest) {
       role: user.role,
       firstname: user.firstname,
       lastname: user.lastname,
-      permissions: user.permissions
+      permissions: user.permissions as Record<string, boolean> | undefined,
     });
 
+    const userIdStr = user._id.toString();
     const response = NextResponse.json<ApiResponse>({
       success: true,
       message: 'Login successful',
       data: {
-        id: user._id,
+        id: userIdStr,
+        _id: userIdStr,
         email: user.email,
         role: user.role,
         firstname: user.firstname,
         lastname: user.lastname,
-        permissions: user.permissions
-      }
+        permissions: user.permissions,
+      },
     });
 
-    response.cookies.set('session', token, {
-      httpOnly: true,
-      secure: false,
-      sameSite: 'lax',
-      maxAge: 60 * 60 * 24,
-      path: '/'
-    });
+    response.cookies.set('session', token, getSessionCookieOptions(request));
+    // Clear any legacy raw userId cookie
+    response.cookies.set('userId', '', { httpOnly: true, sameSite: 'lax', maxAge: 0, path: '/' });
 
     return response;
-
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Login error:', error);
-    return NextResponse.json<ApiResponse>({
-      success: false,
-      message: 'Internal server error',
-      error: error.message
-    }, { status: 500 });
+    return NextResponse.json<ApiResponse>(
+      { success: false, message: 'Internal server error' },
+      { status: 500 }
+    );
   }
 }
