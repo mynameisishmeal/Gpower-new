@@ -30,5 +30,5 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "junk"]
+  "exclude": ["node_modules", "junk", "android-pos"]
 }

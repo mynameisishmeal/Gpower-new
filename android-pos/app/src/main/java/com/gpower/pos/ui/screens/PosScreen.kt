@@ -1,0 +1,645 @@
+package com.gpower.pos.ui.screens
+
+import android.app.Activity
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Contactless
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.gpower.pos.data.model.CartItem
+import com.gpower.pos.data.model.CatalogItem
+import com.gpower.pos.data.model.PaymentEntry
+import com.gpower.pos.data.model.ReceiptData
+import com.gpower.pos.data.model.formatNaira
+import com.gpower.pos.data.model.formatQty
+import com.gpower.pos.data.model.roundCurrency
+import com.gpower.pos.ui.PosController
+import com.gpower.pos.ui.theme.GpowerAmber
+import com.gpower.pos.ui.theme.GpowerBlue
+import com.gpower.pos.ui.theme.GpowerEmerald
+import com.gpower.pos.ui.theme.GpowerNavy
+import com.gpower.pos.ui.theme.GpowerRed
+
+@Composable
+fun PosScreen(
+    controller: PosController,
+    onOpenCameraScanner: () -> Unit,
+) {
+    val catalog by controller.catalog.collectAsState()
+    val customers by controller.customers.collectAsState()
+    val cart by controller.cart.collectAsState()
+    val discount by controller.discount.collectAsState()
+    val selectedCustomer by controller.selectedCustomer.collectAsState()
+    val busy by controller.busy.collectAsState()
+
+    var searchQuery by remember { mutableStateOf("") }
+    var typeFilter by remember { mutableStateOf("All") } // All | Cartons | Kilos
+    var showCheckoutDialog by remember { mutableStateOf(false) }
+    var completedReceipt by remember { mutableStateOf<ReceiptData?>(null) }
+
+    val filteredCatalog = remember(catalog, searchQuery, typeFilter) {
+        val q = searchQuery.trim().lowercase()
+        catalog.filter { item ->
+            val typeOk = typeFilter == "All" || item.type == typeFilter
+            val searchOk = q.isEmpty() ||
+                item.name.lowercase().contains(q) ||
+                item.barcode.lowercase().contains(q)
+            typeOk && searchOk
+        }
+    }
+
+    val subtotal = controller.cartSubtotal()
+    val total = controller.cartTotal()
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Search + Camera Scan + Filter Bar
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.White)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search product or barcode...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                Button(
+                    onClick = onOpenCameraScanner,
+                    modifier = Modifier.height(54.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = GpowerNavy),
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                ) {
+                    Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan")
+                }
+                IconButton(onClick = { controller.refreshAllData() }) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Sync Catalog")
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("All", "Cartons", "Kilos").forEach { tab ->
+                    FilterChip(
+                        selected = typeFilter == tab,
+                        onClick = { typeFilter = tab },
+                        label = { Text(tab) },
+                    )
+                }
+            }
+        }
+
+        // Catalog Grid
+        Box(modifier = Modifier.weight(1f)) {
+            if (filteredCatalog.isEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("No products found", color = Color.Gray, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = { controller.refreshAllData() }) {
+                        Text("Refresh Catalog")
+                    }
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    contentPadding = PaddingValues(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(filteredCatalog, key = { it.uniqueKey }) { item ->
+                        val inCartQty = cart.firstOrNull { it.item.uniqueKey == item.uniqueKey }?.quantity ?: 0.0
+                        CatalogItemCard(
+                            item = item,
+                            inCartQty = inCartQty,
+                            onTap = { controller.addToCart(item, 1.0) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Sticky Bottom Checkout Bar
+        Surface(
+            shadowElevation = 10.dp,
+            color = GpowerNavy,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column {
+                    Text(
+                        text = "${cart.size} line(s) • Subtotal ${formatNaira(subtotal)}",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 12.sp,
+                    )
+                    Text(
+                        text = formatNaira(total),
+                        color = Color(0xFF34D399),
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (cart.isNotEmpty()) {
+                        IconButton(onClick = { controller.clearCart() }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Clear cart", tint = Color(0xFFF87171))
+                        }
+                    }
+                    Button(
+                        onClick = { showCheckoutDialog = true },
+                        enabled = cart.isNotEmpty() && !busy,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = GpowerEmerald),
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Icon(Icons.Default.ShoppingCart, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Checkout (${cart.size})", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCheckoutDialog && cart.isNotEmpty()) {
+        CheckoutModal(
+            controller = controller,
+            cart = cart,
+            customers = customers.map { it.name },
+            subtotal = subtotal,
+            discount = discount,
+            total = total,
+            selectedCustomer = selectedCustomer,
+            busy = busy,
+            onDismiss = { showCheckoutDialog = false },
+            onComplete = { payments ->
+                controller.completeSale(payments) { receipt ->
+                    showCheckoutDialog = false
+                    completedReceipt = receipt
+                }
+            },
+        )
+    }
+
+    if (completedReceipt != null) {
+        val r = completedReceipt!!
+        AlertDialog(
+            onDismissRequest = { completedReceipt = null },
+            title = {
+                Text(
+                    text = if (r.isOfflineQueued) "Saved Offline (Queued)" else "Sale #${r.saleNo ?: ""} Complete!",
+                    fontWeight = FontWeight.Bold,
+                    color = if (r.isOfflineQueued) GpowerAmber else GpowerEmerald,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Total Paid: ${formatNaira(r.total)}", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Text("Items: ${r.items.size}")
+                    if (r.customerName.isNotBlank()) Text("Customer: ${r.customerName}")
+                    Text("Payments: ${r.payments.joinToString { "${it.method.uppercase()} ${formatNaira(it.amount)}" }}")
+                    if (r.isOfflineQueued) {
+                        Text(
+                            "Stored safely on Z108. Will auto-sync to your server as soon as LAN or internet reconnects.",
+                            fontSize = 12.sp,
+                            color = GpowerAmber,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { controller.printReceipt(r) }) {
+                    Icon(Icons.Default.Print, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Reprint")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { completedReceipt = null }) {
+                    Text("New Sale")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CatalogItemCard(
+    item: CatalogItem,
+    inCartQty: Double,
+    onTap: () -> Unit,
+) {
+    val outOfStock = item.isCarton && (item.availableQuantity ?: 0.0) <= 0.0
+    val borderColor = if (inCartQty > 0) GpowerBlue else Color(0xFFE2E8F0)
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !outOfStock, onClick = onTap),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(if (inCartQty > 0) 2.dp else 1.dp, borderColor),
+        colors = CardDefaults.cardColors(
+            containerColor = if (outOfStock) Color(0xFFF1F5F9) else Color.White
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (item.isCarton) Color(0xFFDBEAFE) else Color(0xFFFEF3C7),
+                ) {
+                    Text(
+                        text = if (item.isCarton) "CARTON" else "KILO",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (item.isCarton) GpowerBlue else GpowerAmber,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+
+                if (inCartQty > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(GpowerBlue)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = formatQty(inCartQty),
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = item.name,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                color = GpowerNavy,
+            )
+
+            Text(
+                text = formatNaira(item.price),
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 16.sp,
+                color = GpowerEmerald,
+            )
+
+            val stockLabel = if (item.isCarton) {
+                val qty = item.availableQuantity ?: 0.0
+                if (qty <= 0.0) "Out of stock" else "${formatQty(qty)} in stock"
+            } else {
+                "Per KG"
+            }
+            Text(
+                text = stockLabel,
+                fontSize = 11.sp,
+                color = if (outOfStock) GpowerRed else Color(0xFF64748B),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CheckoutModal(
+    controller: PosController,
+    cart: List<CartItem>,
+    customers: List<String>,
+    subtotal: Double,
+    discount: Double,
+    total: Double,
+    selectedCustomer: String,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onComplete: (List<PaymentEntry>) -> Unit,
+) {
+    val activity = LocalContext.current as? Activity
+    val nfcState by controller.nfcStatus.collectAsState()
+
+    var discountText by remember(discount) {
+        mutableStateOf(if (discount > 0) formatQty(discount) else "")
+    }
+    var customerSearch by remember { mutableStateOf(selectedCustomer) }
+    var splitMode by remember { mutableStateOf(false) }
+    var primaryMethod by remember { mutableStateOf("cash") }
+    val splitEntries = remember {
+        mutableStateListOf(
+            "cash" to formatQty(total),
+            "transfer" to "0",
+        )
+    }
+    var nfcTapPromptOpen by remember { mutableStateOf(false) }
+    var tappedCardSummary by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(nfcTapPromptOpen) {
+        if (nfcTapPromptOpen && activity != null) {
+            controller.startNfcTap(activity) { uid, tech ->
+                tappedCardSummary = "$tech detected (UID: $uid)"
+            }
+        }
+        onDispose {
+            if (activity != null) controller.stopNfcTap(activity)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Checkout & Payment", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Cart items editor (supports decimal quantities like 0.5 cartons or 1.25 kg)
+                cart.forEach { ci ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(ci.item.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${formatNaira(ci.item.price)} • ${ci.item.type}", fontSize = 11.sp, color = Color.Gray)
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { controller.updateCartQuantity(ci.item.uniqueKey, ci.quantity - 0.5) },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(Icons.Default.Remove, contentDescription = "-0.5", modifier = Modifier.size(16.dp))
+                            }
+                            Text(
+                                text = formatQty(ci.quantity),
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                            IconButton(
+                                onClick = { controller.updateCartQuantity(ci.item.uniqueKey, ci.quantity + 0.5) },
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "+0.5", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                OutlinedTextField(
+                    value = discountText,
+                    onValueChange = { txt ->
+                        discountText = txt
+                        controller.setDiscount(txt.toDoubleOrNull() ?: 0.0)
+                    },
+                    label = { Text("Discount (₦)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                OutlinedTextField(
+                    value = customerSearch,
+                    onValueChange = {
+                        customerSearch = it
+                        controller.setSelectedCustomer(it)
+                    },
+                    label = { Text("Customer Name (required for Credit)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                if (customerSearch.isNotBlank()) {
+                    val matches = customers.filter { it.contains(customerSearch, ignoreCase = true) }.take(4)
+                    if (matches.isNotEmpty() && !matches.contains(customerSearch)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            matches.forEach { name ->
+                                Surface(
+                                    color = Color(0xFFF1F5F9),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            customerSearch = name
+                                            controller.setSelectedCustomer(name)
+                                        },
+                                ) {
+                                    Text(name, modifier = Modifier.padding(8.dp), fontSize = 13.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("TOTAL DUE", fontWeight = FontWeight.Bold, color = Color.Gray)
+                    Text(formatNaira(total), fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = GpowerEmerald)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !splitMode,
+                        onClick = { splitMode = false },
+                        label = { Text("Single Payment") },
+                    )
+                    FilterChip(
+                        selected = splitMode,
+                        onClick = {
+                            splitMode = true
+                            splitEntries.clear()
+                            splitEntries.add("cash" to formatQty(total))
+                            splitEntries.add("transfer" to "0")
+                        },
+                        label = { Text("Split Payment") },
+                    )
+                }
+
+                if (!splitMode) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("cash", "transfer", "card", "credit").forEach { m ->
+                            FilterChip(
+                                selected = primaryMethod == m,
+                                onClick = { primaryMethod = m },
+                                label = { Text(m.uppercase(), fontSize = 11.sp) },
+                            )
+                        }
+                    }
+                    if (primaryMethod == "card") {
+                        OutlinedButton(
+                            onClick = { nfcTapPromptOpen = !nfcTapPromptOpen },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Contactless, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (nfcTapPromptOpen) "Listening for NFC Tap..." else "Tap Card (Z108 NFC Reader)")
+                        }
+                        if (tappedCardSummary != null) {
+                            Text(tappedCardSummary!!, color = GpowerEmerald, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        } else if (nfcTapPromptOpen && !nfcState.enabled) {
+                            Text("Enable NFC in Z108 Android Settings to detect contactless cards.", color = GpowerAmber, fontSize = 12.sp)
+                        }
+                    }
+                } else {
+                    splitEntries.forEachIndexed { idx, (method, amtStr) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val cycle = listOf("cash", "transfer", "card", "credit")
+                                    val next = cycle[(cycle.indexOf(method) + 1) % cycle.size]
+                                    splitEntries[idx] = next to amtStr
+                                },
+                                modifier = Modifier.width(108.dp),
+                            ) {
+                                Text(method.uppercase(), fontSize = 11.sp)
+                            }
+                            OutlinedTextField(
+                                value = amtStr,
+                                onValueChange = { splitEntries[idx] = method to it },
+                                label = { Text("Amount") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val payments = if (!splitMode) {
+                        listOf(PaymentEntry(primaryMethod, total))
+                    } else {
+                        splitEntries.mapNotNull { (m, str) ->
+                            val v = roundCurrency(str.toDoubleOrNull() ?: 0.0)
+                            if (v > 0) PaymentEntry(m, v) else null
+                        }
+                    }
+                    onComplete(payments)
+                },
+                enabled = !busy && total > 0,
+                colors = ButtonDefaults.buttonColors(containerColor = GpowerEmerald),
+            ) {
+                Text("Complete & Print", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}

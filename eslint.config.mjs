@@ -16,6 +16,7 @@ const eslintConfig = defineConfig([
     "*.js",
     "scripts/**",
     "junk/**",
+    "android-pos/**",
     "next-env.d.ts",
   ]),
 ]);

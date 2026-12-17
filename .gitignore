@@ -49,6 +49,16 @@ electron_err.log
 /db_backup/
 /junk/
 
+# android-pos build artifacts & local secrets
+/android-pos/local.properties
+/android-pos/.gradle/
+/android-pos/.idea/
+/android-pos/build/
+/android-pos/app/build/
+/android-pos/*.iml
+/android-pos/**/*.jks
+/android-pos/**/*.keystore
+
 # vercel
 .vercel
 

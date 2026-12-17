@@ -1,0 +1,167 @@
+package com.gpower.pos.data.local
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.gpower.pos.BuildConfig
+import com.gpower.pos.data.model.StoreSettings
+import com.gpower.pos.data.model.UserSession
+import org.json.JSONObject
+
+class SessionStore(context: Context) {
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("gpower_pos_prefs", Context.MODE_PRIVATE)
+
+    fun saveSession(session: UserSession) {
+        val permsJson = JSONObject()
+        session.permissions.forEach { (k, v) -> permsJson.put(k, v) }
+        prefs.edit()
+            .putString(KEY_USER_ID, session.id)
+            .putString(KEY_EMAIL, session.email)
+            .putString(KEY_ROLE, session.role)
+            .putString(KEY_FIRSTNAME, session.firstname)
+            .putString(KEY_LASTNAME, session.lastname)
+            .putString(KEY_TOKEN, session.token)
+            .putString(KEY_PERMISSIONS, permsJson.toString())
+            .apply()
+    }
+
+    fun getSession(): UserSession? {
+        val token = prefs.getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() } ?: return null
+        val email = prefs.getString(KEY_EMAIL, null)?.takeIf { it.isNotBlank() } ?: return null
+        val perms = mutableMapOf<String, Boolean>()
+        val rawPerms = prefs.getString(KEY_PERMISSIONS, null)
+        if (!rawPerms.isNullOrBlank()) {
+            runCatching {
+                val obj = JSONObject(rawPerms)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    perms[k] = obj.optBoolean(k, false)
+                }
+            }
+        }
+        return UserSession(
+            id = prefs.getString(KEY_USER_ID, "") ?: "",
+            email = email,
+            role = prefs.getString(KEY_ROLE, "worker") ?: "worker",
+            firstname = prefs.getString(KEY_FIRSTNAME, "") ?: "",
+            lastname = prefs.getString(KEY_LASTNAME, "") ?: "",
+            token = token,
+            permissions = perms,
+        )
+    }
+
+    fun clearSession() {
+        prefs.edit()
+            .remove(KEY_USER_ID)
+            .remove(KEY_EMAIL)
+            .remove(KEY_ROLE)
+            .remove(KEY_FIRSTNAME)
+            .remove(KEY_LASTNAME)
+            .remove(KEY_TOKEN)
+            .remove(KEY_PERMISSIONS)
+            .apply()
+    }
+
+    var activeServerUrl: String
+        get() = prefs.getString(KEY_ACTIVE_SERVER, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_ACTIVE_SERVER, value.trim().trimEnd('/')).apply()
+
+    // Defaults pre-configured for the physical ZCS Z108 built-in Bluetooth thermal printer
+    var printerMac: String
+        get() = prefs.getString(KEY_PRINTER_MAC, BuildConfig.DEFAULT_PRINTER_MAC)
+            ?: BuildConfig.DEFAULT_PRINTER_MAC
+        set(value) = prefs.edit().putString(KEY_PRINTER_MAC, value.trim()).apply()
+
+    var printerName: String
+        get() = prefs.getString(KEY_PRINTER_NAME, BuildConfig.DEFAULT_PRINTER_NAME)
+            ?: BuildConfig.DEFAULT_PRINTER_NAME
+        set(value) = prefs.edit().putString(KEY_PRINTER_NAME, value.trim()).apply()
+
+    var autoPrintReceipts: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_PRINT, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_PRINT, value).apply()
+
+    var paperWidthMm: Int
+        get() = prefs.getInt(KEY_PAPER_WIDTH, 58)
+        set(value) = prefs.edit().putInt(KEY_PAPER_WIDTH, if (value == 80) 80 else 58).apply()
+
+    fun saveStoreSettings(settings: StoreSettings) {
+        prefs.edit()
+            .putString(KEY_STORE_NAME, settings.storeName)
+            .putString(KEY_STORE_ADDRESS, settings.storeAddress)
+            .putString(KEY_RECEIPT_FOOTER, settings.receiptFooter)
+            .putString(KEY_RECEIPT_DISCLAIMER, settings.receiptDisclaimer)
+            .putInt(KEY_PAPER_WIDTH, if (settings.paperWidth == 80) 80 else 58)
+            .putInt(KEY_HEADER_SIZE, settings.headerTextSize)
+            .putInt(KEY_STORE_NAME_SIZE, settings.storeNameSize)
+            .putInt(KEY_ADDRESS_SIZE, settings.addressSize)
+            .putInt(KEY_ITEMS_SIZE, settings.itemsSize)
+            .putInt(KEY_PRICE_SIZE, settings.priceSize)
+            .putInt(KEY_TOTAL_SIZE, settings.totalSize)
+            .putInt(KEY_FOOTER_SIZE, settings.footerSize)
+            .putBoolean(KEY_SHOW_DATETIME, settings.showDateTime)
+            .putBoolean(KEY_SHOW_SELLER, settings.showSeller)
+            .putBoolean(KEY_SHOW_CUSTOMER, settings.showCustomer)
+            .putBoolean(KEY_SHOW_DISCOUNT, settings.showDiscount)
+            .putBoolean(KEY_SHOW_PAYMENT, settings.showPaymentMethod)
+            .putBoolean(KEY_AUTO_CUT, settings.autoCut)
+            .apply()
+    }
+
+    fun getStoreSettings(): StoreSettings {
+        return StoreSettings(
+            storeName = prefs.getString(KEY_STORE_NAME, "GPOWER CRM") ?: "GPOWER CRM",
+            storeAddress = prefs.getString(KEY_STORE_ADDRESS, "") ?: "",
+            receiptFooter = prefs.getString(KEY_RECEIPT_FOOTER, "Thank you for your patronage!")
+                ?: "Thank you for your patronage!",
+            receiptDisclaimer = prefs.getString(KEY_RECEIPT_DISCLAIMER, "") ?: "",
+            paperWidth = prefs.getInt(KEY_PAPER_WIDTH, 58),
+            headerTextSize = prefs.getInt(KEY_HEADER_SIZE, 1),
+            storeNameSize = prefs.getInt(KEY_STORE_NAME_SIZE, 3),
+            addressSize = prefs.getInt(KEY_ADDRESS_SIZE, 0),
+            itemsSize = prefs.getInt(KEY_ITEMS_SIZE, 0),
+            priceSize = prefs.getInt(KEY_PRICE_SIZE, 0),
+            totalSize = prefs.getInt(KEY_TOTAL_SIZE, 2),
+            footerSize = prefs.getInt(KEY_FOOTER_SIZE, 0),
+            showDateTime = prefs.getBoolean(KEY_SHOW_DATETIME, true),
+            showSeller = prefs.getBoolean(KEY_SHOW_SELLER, true),
+            showCustomer = prefs.getBoolean(KEY_SHOW_CUSTOMER, true),
+            showDiscount = prefs.getBoolean(KEY_SHOW_DISCOUNT, true),
+            showPaymentMethod = prefs.getBoolean(KEY_SHOW_PAYMENT, true),
+            autoCut = prefs.getBoolean(KEY_AUTO_CUT, true),
+        )
+    }
+
+    companion object {
+        private const val KEY_USER_ID = "user_id"
+        private const val KEY_EMAIL = "user_email"
+        private const val KEY_ROLE = "user_role"
+        private const val KEY_FIRSTNAME = "user_firstname"
+        private const val KEY_LASTNAME = "user_lastname"
+        private const val KEY_TOKEN = "jwt_token"
+        private const val KEY_PERMISSIONS = "user_permissions"
+        private const val KEY_ACTIVE_SERVER = "active_server_url"
+        private const val KEY_PRINTER_MAC = "printer_mac"
+        private const val KEY_PRINTER_NAME = "printer_name"
+        private const val KEY_AUTO_PRINT = "auto_print_receipts"
+        private const val KEY_PAPER_WIDTH = "paper_width_mm"
+        private const val KEY_STORE_NAME = "store_name"
+        private const val KEY_STORE_ADDRESS = "store_address"
+        private const val KEY_RECEIPT_FOOTER = "receipt_footer"
+        private const val KEY_RECEIPT_DISCLAIMER = "receipt_disclaimer"
+        private const val KEY_HEADER_SIZE = "header_text_size"
+        private const val KEY_STORE_NAME_SIZE = "store_name_size"
+        private const val KEY_ADDRESS_SIZE = "address_size"
+        private const val KEY_ITEMS_SIZE = "items_size"
+        private const val KEY_PRICE_SIZE = "price_size"
+        private const val KEY_TOTAL_SIZE = "total_size"
+        private const val KEY_FOOTER_SIZE = "footer_size"
+        private const val KEY_SHOW_DATETIME = "show_datetime"
+        private const val KEY_SHOW_SELLER = "show_seller"
+        private const val KEY_SHOW_CUSTOMER = "show_customer"
+        private const val KEY_SHOW_DISCOUNT = "show_discount"
+        private const val KEY_SHOW_PAYMENT = "show_payment"
+        private const val KEY_AUTO_CUT = "auto_cut"
+    }
+}

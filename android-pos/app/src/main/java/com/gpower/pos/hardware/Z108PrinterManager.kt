@@ -1,0 +1,401 @@
+package com.gpower.pos.hardware
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothSocket
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import com.gpower.pos.data.local.SessionStore
+import com.gpower.pos.data.model.CatalogItem
+import com.gpower.pos.data.model.ReceiptData
+import com.gpower.pos.data.model.StoreSettings
+import com.gpower.pos.data.model.currentDateTimeDisplay
+import com.gpower.pos.data.model.formatNaira
+import com.gpower.pos.data.model.formatQty
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.nio.charset.Charset
+import java.util.UUID
+
+data class PairedPrinterInfo(
+    val name: String,
+    val address: String,
+)
+
+sealed class PrintResult {
+    data object Success : PrintResult()
+    data class Error(val message: String) : PrintResult()
+}
+
+/**
+ * Silent ESC/POS Classic Bluetooth SPP thermal printer driver for the ZCS Z108 built-in printer.
+ * Works directly with the Z108's pre-paired internal printer ("BluetoothPrint", MAC 66:11:22:33:44:55)
+ * as well as any external paired Bluetooth thermal printer — no proprietary ZCS SDK required.
+ */
+class Z108PrinterManager(
+    private val context: Context,
+    private val sessionStore: SessionStore,
+) {
+    private val printMutex = Mutex()
+    private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+
+    fun hasBluetoothPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun getBluetoothAdapter(): BluetoothAdapter? {
+        val manager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        return manager?.adapter
+    }
+
+    @SuppressLint("MissingPermission")
+    fun listPairedPrinters(): List<PairedPrinterInfo> {
+        if (!hasBluetoothPermission()) return emptyList()
+        val adapter = getBluetoothAdapter() ?: return emptyList()
+        return try {
+            adapter.bondedDevices
+                .orEmpty()
+                .map { dev ->
+                    PairedPrinterInfo(
+                        name = dev.name?.takeIf { it.isNotBlank() } ?: "Bluetooth Device",
+                        address = dev.address ?: "",
+                    )
+                }
+                .filter { it.address.isNotBlank() }
+                .sortedByDescending { it.address.equals(sessionStore.printerMac, ignoreCase = true) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun printReceipt(receipt: ReceiptData, settings: StoreSettings = sessionStore.getStoreSettings()): PrintResult {
+        val bytes = buildReceiptEscPos(receipt, settings)
+        return sendRawBytes(bytes)
+    }
+
+    suspend fun printTestReceipt(settings: StoreSettings = sessionStore.getStoreSettings()): PrintResult {
+        val cols = if (settings.paperWidth == 80) 48 else 32
+        val sep = "-".repeat(cols)
+        val out = ByteArrayOutputStream()
+        out.write(ESC_INIT)
+        out.write(ALIGN_CENTER)
+        out.write(sizeCommand(settings.storeNameSize))
+        out.write(BOLD_ON)
+        out.writeLine(asciiSafe(settings.storeName))
+        out.write(BOLD_OFF)
+        out.write(sizeCommand(0))
+        out.writeLine("Z108 PRINTER TEST OK")
+        out.writeLine(sep)
+        out.write(ALIGN_LEFT)
+        out.writeLine("Printer: ${asciiSafe(sessionStore.printerName)}")
+        out.writeLine("MAC: ${sessionStore.printerMac}")
+        out.writeLine("Paper: ${settings.paperWidth}mm ($cols cols)")
+        out.writeLine("Time: ${currentDateTimeDisplay()}")
+        out.writeLine(sep)
+        out.write(ALIGN_CENTER)
+        out.writeLine("Ready for Gpower POS sales!")
+        out.write("\n\n\n".toByteArray(Charsets.US_ASCII))
+        if (settings.autoCut) out.write(PAPER_CUT)
+        return sendRawBytes(out.toByteArray())
+    }
+
+    /**
+     * Prints a physical thermal barcode label (EAN-13 or CODE-128) with item name & Naira price
+     * straight from the Z108 thermal printer.
+     */
+    suspend fun printBarcodeLabel(item: CatalogItem, settings: StoreSettings = sessionStore.getStoreSettings()): PrintResult {
+        val code = item.barcode.trim()
+        if (code.isBlank()) {
+            return PrintResult.Error("Item has no barcode assigned yet")
+        }
+        val out = ByteArrayOutputStream()
+        out.write(ESC_INIT)
+        out.write(ALIGN_CENTER)
+        out.write(BOLD_ON)
+        out.write(sizeCommand(1))
+        out.writeLine(asciiSafe(item.name).take(28))
+        out.write(sizeCommand(0))
+        out.writeLine("${formatNaira(item.price, asciiSafe = true)} (${item.type})")
+        out.write(BOLD_OFF)
+        out.write("\n".toByteArray(Charsets.US_ASCII))
+
+        // Configure ESC/POS barcode: HRI below (GS H 2), height 64 dots (GS h 64), width 2 (GS w 2)
+        out.write(byteArrayOf(0x1D, 0x48, 0x02))
+        out.write(byteArrayOf(0x1D, 0x68, 0x40))
+        out.write(byteArrayOf(0x1D, 0x77, 0x02))
+
+        val isEan13 = code.length == 13 && code.all { it.isDigit() }
+        if (isEan13) {
+            // GS k 67 n d1..dn (EAN-13)
+            val dataBytes = code.toByteArray(Charsets.US_ASCII)
+            out.write(byteArrayOf(0x1D, 0x6B, 67, dataBytes.size.toByte()))
+            out.write(dataBytes)
+        } else {
+            // GS k 73 n {B + data (CODE-128 subset B)
+            val dataBytes = ("{B" + asciiSafe(code)).toByteArray(Charsets.US_ASCII)
+            out.write(byteArrayOf(0x1D, 0x6B, 73, dataBytes.size.toByte()))
+            out.write(dataBytes)
+        }
+
+        out.write("\n\n\n".toByteArray(Charsets.US_ASCII))
+        if (settings.autoCut) out.write(PAPER_CUT)
+        return sendRawBytes(out.toByteArray())
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun sendRawBytes(data: ByteArray): PrintResult = printMutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (!hasBluetoothPermission()) {
+                return@withContext PrintResult.Error("Bluetooth Connect permission required")
+            }
+            val adapter = getBluetoothAdapter()
+                ?: return@withContext PrintResult.Error("Bluetooth is not available on this device")
+            if (!adapter.isEnabled) {
+                return@withContext PrintResult.Error("Please enable Bluetooth to print on Z108")
+            }
+
+            val targetMac = sessionStore.printerMac
+            val device: BluetoothDevice = try {
+                adapter.bondedDevices
+                    ?.firstOrNull { it.address.equals(targetMac, ignoreCase = true) }
+                    ?: adapter.bondedDevices
+                        ?.firstOrNull { (it.name ?: "").contains("BluetoothPrint", ignoreCase = true) }
+                    ?: adapter.getRemoteDevice(targetMac)
+            } catch (e: Exception) {
+                return@withContext PrintResult.Error("Invalid printer address ($targetMac): ${e.message}")
+            }
+
+            var socket: BluetoothSocket? = null
+            try {
+                socket = openSppSocket(device)
+                val out = socket.outputStream
+                // Chunk writes for thermal printer buffer stability
+                val chunkSize = 512
+                var offset = 0
+                while (offset < data.size) {
+                    val len = minOf(chunkSize, data.size - offset)
+                    out.write(data, offset, len)
+                    out.flush()
+                    offset += len
+                    if (offset < data.size) Thread.sleep(15)
+                }
+                Thread.sleep(120)
+                PrintResult.Success
+            } catch (e: IOException) {
+                PrintResult.Error("Printer error (${device.name ?: targetMac}): ${e.message ?: "connection failed"}")
+            } catch (e: Exception) {
+                PrintResult.Error("Print failed: ${e.message}")
+            } finally {
+                runCatching { socket?.close() }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openSppSocket(device: BluetoothDevice): BluetoothSocket {
+        // Primary: standard insecure RFCOMM SPP (best compatibility with Z108 internal BluetoothPrint)
+        return try {
+            device.createInsecureRfcommSocketToServiceRecord(sppUuid).apply { connect() }
+        } catch (_: IOException) {
+            // Fallback: standard secure RFCOMM SPP
+            try {
+                device.createRfcommSocketToServiceRecord(sppUuid).apply { connect() }
+            } catch (_: IOException) {
+                // Final fallback: direct RFCOMM channel 1 reflection (handles quirky POS stacks)
+                val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
+                (m.invoke(device, 1) as BluetoothSocket).apply { connect() }
+            }
+        }
+    }
+
+    private fun buildReceiptEscPos(receipt: ReceiptData, settings: StoreSettings): ByteArray {
+        val cols = if (settings.paperWidth == 80) 48 else 32
+        val sep = "-".repeat(cols)
+        val doubleSep = "=".repeat(cols)
+        val out = ByteArrayOutputStream()
+
+        out.write(ESC_INIT)
+        out.write(ALIGN_CENTER)
+
+        // Store name
+        out.write(BOLD_ON)
+        out.write(sizeCommand(settings.storeNameSize))
+        out.writeLine(asciiSafe(settings.storeName))
+        out.write(BOLD_OFF)
+
+        // Store address
+        if (settings.storeAddress.isNotBlank()) {
+            out.write(sizeCommand(settings.addressSize))
+            for (line in wrapText(asciiSafe(settings.storeAddress), cols)) {
+                out.writeLine(line)
+            }
+        }
+
+        out.write(sizeCommand(0))
+        out.writeLine(doubleSep)
+
+        // Receipt metadata
+        out.write(ALIGN_LEFT)
+        val receiptLabel = when {
+            receipt.saleNo != null && receipt.saleNo > 0 -> "Receipt #: ${receipt.saleNo}"
+            receipt.isOfflineQueued -> "Receipt #: OFFLINE-PENDING"
+            else -> "Receipt #: ${receipt.sharedId.take(8)}"
+        }
+        out.write(BOLD_ON)
+        out.writeLine(receiptLabel)
+        out.write(BOLD_OFF)
+
+        if (settings.showDateTime) {
+            out.writeLine("Date: ${asciiSafe(receipt.dateTime)}")
+        }
+        if (settings.showSeller && receipt.seller.isNotBlank()) {
+            out.writeLine("Cashier: ${asciiSafe(receipt.seller)}")
+        }
+        if (settings.showCustomer && receipt.customerName.isNotBlank()) {
+            out.writeLine("Customer: ${asciiSafe(receipt.customerName)}")
+        }
+        out.writeLine(sep)
+
+        // Items
+        out.write(sizeCommand(settings.itemsSize))
+        for (item in receipt.items) {
+            val unitTag = if (item.saleType == "Kilos") "kg" else "ctn"
+            out.write(BOLD_ON)
+            out.writeLine(asciiSafe(item.name))
+            out.write(BOLD_OFF)
+            val left = "  ${formatQty(item.quantity)} $unitTag x ${formatNaira(item.price, asciiSafe = true)}"
+            val right = formatNaira(item.total, asciiSafe = true)
+            out.writeLine(padColumns(left, right, cols))
+        }
+
+        out.write(sizeCommand(0))
+        out.writeLine(sep)
+
+        // Totals
+        if (settings.showDiscount && receipt.discount > 0.0) {
+            out.writeLine(padColumns("Subtotal:", formatNaira(receipt.subtotal, asciiSafe = true), cols))
+            out.writeLine(padColumns("Discount:", "-${formatNaira(receipt.discount, asciiSafe = true)}", cols))
+        }
+
+        out.write(BOLD_ON)
+        out.write(sizeCommand(settings.totalSize))
+        val totalCols = if (settings.totalSize == 2 || settings.totalSize == 3) cols / 2 else cols
+        out.writeLine(padColumns("TOTAL:", formatNaira(receipt.total, asciiSafe = true), totalCols))
+        out.write(BOLD_OFF)
+        out.write(sizeCommand(0))
+
+        // Payment breakdown
+        if (settings.showPaymentMethod && receipt.payments.isNotEmpty()) {
+            out.writeLine(sep)
+            for (p in receipt.payments) {
+                val methodLabel = p.method.uppercase()
+                out.writeLine(padColumns("Paid ($methodLabel):", formatNaira(p.amount, asciiSafe = true), cols))
+            }
+        }
+
+        if (receipt.isOfflineQueued) {
+            out.writeLine(sep)
+            out.write(ALIGN_CENTER)
+            out.writeLine("[OFFLINE COPY - WILL SYNC]")
+            out.write(ALIGN_LEFT)
+        }
+
+        out.writeLine(doubleSep)
+
+        // Footer & disclaimer
+        out.write(ALIGN_CENTER)
+        out.write(sizeCommand(settings.footerSize))
+        if (settings.receiptFooter.isNotBlank()) {
+            for (line in wrapText(asciiSafe(settings.receiptFooter), cols)) {
+                out.writeLine(line)
+            }
+        }
+        if (settings.receiptDisclaimer.isNotBlank()) {
+            out.write(sizeCommand(0))
+            for (line in wrapText(asciiSafe(settings.receiptDisclaimer), cols)) {
+                out.writeLine(line)
+            }
+        }
+
+        out.write("\n\n\n".toByteArray(Charsets.US_ASCII))
+        if (settings.autoCut) {
+            out.write(PAPER_CUT)
+        }
+        return out.toByteArray()
+    }
+
+    /**
+     * ESC/POS GS ! n size codes aligned with lib/receiptFormatter.ts (AGENTS.md §4):
+     * 0 = Normal, 1 = Double Height, 2 = Double Width, 3 = Double Width + Height.
+     */
+    private fun sizeCommand(code: Int): ByteArray {
+        val n: Byte = when (code) {
+            1 -> 0x01 // Double height
+            2 -> 0x10 // Double width
+            3 -> 0x11 // Double width + height
+            else -> 0x00 // Normal
+        }
+        return byteArrayOf(0x1D, 0x21, n)
+    }
+
+    private fun asciiSafe(text: String): String {
+        return text
+            .replace("\u20A6", "N") // Convert Naira symbol to ASCII 'N' for thermal printer compatibility
+            .replace("\u2014", "-")
+            .replace("\u2013", "-")
+    }
+
+    private fun padColumns(left: String, right: String, width: Int): String {
+        val spaces = width - left.length - right.length
+        return if (spaces >= 1) {
+            left + " ".repeat(spaces) + right
+        } else {
+            val maxLeft = (width - right.length - 1).coerceAtLeast(1)
+            left.take(maxLeft) + " " + right
+        }
+    }
+
+    private fun wrapText(text: String, width: Int): List<String> {
+        val lines = mutableListOf<String>()
+        for (rawLine in text.split("\n")) {
+            var remaining = rawLine.trim()
+            while (remaining.length > width) {
+                var breakIdx = remaining.lastIndexOf(' ', width)
+                if (breakIdx <= 0) breakIdx = width
+                lines.add(remaining.substring(0, breakIdx).trim())
+                remaining = remaining.substring(breakIdx).trim()
+            }
+            if (remaining.isNotEmpty()) lines.add(remaining)
+        }
+        return lines
+    }
+
+    private fun ByteArrayOutputStream.writeLine(text: String) {
+        write((text + "\n").toByteArray(Charset.forName("ISO-8859-1")))
+    }
+
+    companion object {
+        private val ESC_INIT = byteArrayOf(0x1B, 0x40)
+        private val ALIGN_LEFT = byteArrayOf(0x1B, 0x61, 0x00)
+        private val ALIGN_CENTER = byteArrayOf(0x1B, 0x61, 0x01)
+        private val BOLD_ON = byteArrayOf(0x1B, 0x45, 0x01)
+        private val BOLD_OFF = byteArrayOf(0x1B, 0x45, 0x00)
+        private val PAPER_CUT = byteArrayOf(0x1D, 0x56, 0x42, 0x00)
+    }
+}
