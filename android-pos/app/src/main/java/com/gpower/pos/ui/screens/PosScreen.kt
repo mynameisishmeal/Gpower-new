@@ -100,8 +100,10 @@ fun PosScreen(
     val discount by controller.discount.collectAsState()
     val selectedCustomer by controller.selectedCustomer.collectAsState()
     val busy by controller.busy.collectAsState()
+    val isPrinting by controller.isPrinting.collectAsState()
     val activeServer by controller.activeServer.collectAsState()
     val session by controller.session.collectAsState()
+    val canReprint = session?.hasPermission("canReprint") == true
     val offlineApproval by controller.offlineApproval.collectAsState()
     val pendingOfflineApproval by controller.pendingOfflineApproval.collectAsState()
 
@@ -485,15 +487,26 @@ fun PosScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = { controller.printReceipt(r) }) {
-                    Icon(Icons.Default.Print, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Reprint")
+                if (canReprint) {
+                    Button(
+                        enabled = !isPrinting,
+                        onClick = { controller.reprintReceipt(r) },
+                    ) {
+                        Icon(Icons.Default.Print, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isPrinting) "Printing..." else "Reprint")
+                    }
+                } else {
+                    Button(onClick = { completedReceipt = null }) {
+                        Text("Done")
+                    }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { completedReceipt = null }) {
-                    Text("New Sale")
+                if (canReprint) {
+                    TextButton(onClick = { completedReceipt = null }) {
+                        Text("New Sale")
+                    }
                 }
             },
         )

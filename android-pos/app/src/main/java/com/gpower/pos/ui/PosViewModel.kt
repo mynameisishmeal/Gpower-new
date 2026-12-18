@@ -87,6 +87,7 @@ class PosController(
     val secondaryDisplayInfo: StateFlow<SecondaryDisplayInfo> = customerDisplay.displayInfo
     val nfcStatus: StateFlow<NfcHardwareStatus> = nfc.status
     val updateState: StateFlow<AppUpdateState> = updater.state
+    val isPrinting: StateFlow<Boolean> = printer.isPrinting
 
     private val _session = MutableStateFlow<UserSession?>(sessionStore.getSession())
     val session: StateFlow<UserSession?> = _session.asStateFlow()
@@ -896,6 +897,14 @@ class PosController(
         }
     }
 
+    fun reprintReceipt(receipt: ReceiptData) {
+        if (_session.value?.hasPermission("canReprint") != true) {
+            showToast("Reprinting receipts requires Super Admin permission")
+            return
+        }
+        printReceipt(receipt)
+    }
+
     fun printTestReceipt() {
         scope.launch {
             when (val res = printer.printTestReceipt(_storeSettings.value)) {
@@ -1050,6 +1059,10 @@ class PosController(
     }
 
     fun reprintHistoryReceipt(sharedId: String) {
+        if (_session.value?.hasPermission("canReprint") != true) {
+            showToast("Reprinting receipts requires Super Admin permission")
+            return
+        }
         val rows = _salesHistory.value.filter { it.sharedId == sharedId }
         if (rows.isEmpty()) return
         val first = rows.first()
@@ -1510,10 +1523,11 @@ class PosController(
             onDone(false, "Only a Super Admin can create Super Admin accounts")
             return
         }
+        val safePerms = if (actor.isSuperAdmin) permissions else permissions.toMutableMap().apply { put("canReprint", false) }
         scope.launch {
             _busy.value = true
             try {
-                when (val res = api.crmOps.createUser(email, password, firstname, lastname, phone, role, permissions)) {
+                when (val res = api.crmOps.createUser(email, password, firstname, lastname, phone, role, safePerms)) {
                     is ApiResult.Success -> {
                         showToast("User created")
                         loadUsers()
@@ -1568,15 +1582,23 @@ class PosController(
     }
 
     fun saveStaffPermissions(userId: String, permissions: Map<String, Boolean>, onDone: (Boolean) -> Unit) {
-        if (_session.value?.hasPermission("canManageUsers") != true) {
+        val actor = _session.value
+        if (actor?.hasPermission("canManageUsers") != true) {
             showToast("Permission required to update permissions")
             onDone(false)
             return
         }
+        val safePerms = if (actor.isSuperAdmin) {
+            permissions
+        } else {
+            // Only Super Admins can grant or modify Reprint Receipts permission
+            val existingReprint = _staffUsers.value.firstOrNull { it.id == userId }?.permissions?.get("canReprint") == true
+            permissions.toMutableMap().apply { put("canReprint", existingReprint) }
+        }
         scope.launch {
             _busy.value = true
             try {
-                when (val res = api.crmOps.updateUserPermissions(userId, permissions)) {
+                when (val res = api.crmOps.updateUserPermissions(userId, safePerms)) {
                     is ApiResult.Success -> {
                         showToast("Permissions saved")
                         loadUsers()

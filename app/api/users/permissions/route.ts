@@ -8,6 +8,7 @@ const ALLOWED_PERMISSION_KEYS = [
   'canViewDashboard',
   'canSell',
   'canViewSales',
+  'canReprint',
   'canManageReceipts',
   'canViewInventory',
   'canManageInventory',

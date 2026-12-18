@@ -18,6 +18,9 @@ import com.gpower.pos.data.model.currentDateTimeDisplay
 import com.gpower.pos.data.model.formatNaira
 import com.gpower.pos.data.model.formatQty
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -47,6 +50,21 @@ class Z108PrinterManager(
 ) {
     private val printMutex = Mutex()
     private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+    private val _isPrinting = MutableStateFlow(false)
+    val isPrinting: StateFlow<Boolean> = _isPrinting.asStateFlow()
+
+    @Volatile
+    private var lastPrintFinishedAtMs: Long = 0L
+
+    private fun shouldSendAutoCut(settings: StoreSettings): Boolean {
+        if (!settings.autoCut) return false
+        // Z108 built-in 58mm thermal printer (66:11:22:33:44:55) has a manual tear-bar and no cutter blade;
+        // sending GS V auto-cut bytes causes ZCSPrintService to display "Unknown error, please try again".
+        val mac = sessionStore.printerMac.trim()
+        val isZ108BuiltIn = mac.equals("66:11:22:33:44:55", ignoreCase = true) ||
+            sessionStore.printerName.contains("BluetoothPrint", ignoreCase = true)
+        return settings.paperWidth == 80 && !isZ108BuiltIn
+    }
 
     fun hasBluetoothPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -110,8 +128,8 @@ class Z108PrinterManager(
         out.writeLine(sep)
         out.write(ALIGN_CENTER)
         out.writeLine("Ready for Gpower POS sales!")
-        out.write("\n\n\n".toByteArray(Charsets.US_ASCII))
-        if (settings.autoCut) out.write(PAPER_CUT)
+        out.write("\n\n\n\n".toByteArray(Charsets.US_ASCII))
+        if (shouldSendAutoCut(settings)) out.write(PAPER_CUT)
         return sendRawBytes(out.toByteArray())
     }
 
@@ -153,62 +171,76 @@ class Z108PrinterManager(
             out.write(dataBytes)
         }
 
-        out.write("\n\n\n".toByteArray(Charsets.US_ASCII))
-        if (settings.autoCut) out.write(PAPER_CUT)
+        out.write("\n\n\n\n".toByteArray(Charsets.US_ASCII))
+        if (shouldSendAutoCut(settings)) out.write(PAPER_CUT)
         return sendRawBytes(out.toByteArray())
     }
 
     @SuppressLint("MissingPermission")
     suspend fun sendRawBytes(data: ByteArray): PrintResult = printMutex.withLock {
-        withContext(Dispatchers.IO) {
-            if (!hasBluetoothPermission()) {
-                return@withContext PrintResult.Error("Bluetooth Connect permission required")
-            }
-            val adapter = getBluetoothAdapter()
-                ?: return@withContext PrintResult.Error("Bluetooth is not available on this device")
-            if (!adapter.isEnabled) {
-                return@withContext PrintResult.Error("Please enable Bluetooth to print on Z108")
-            }
+        _isPrinting.value = true
+        try {
+            withContext(Dispatchers.IO) {
+                if (!hasBluetoothPermission()) {
+                    return@withContext PrintResult.Error("Bluetooth Connect permission required")
+                }
+                val adapter = getBluetoothAdapter()
+                    ?: return@withContext PrintResult.Error("Bluetooth is not available on this device")
+                if (!adapter.isEnabled) {
+                    return@withContext PrintResult.Error("Please enable Bluetooth to print on Z108")
+                }
 
-            val targetMac = sessionStore.printerMac
-            val device: BluetoothDevice = try {
-                adapter.bondedDevices
-                    ?.firstOrNull { it.address.equals(targetMac, ignoreCase = true) }
-                    ?: adapter.bondedDevices
-                        ?.firstOrNull { (it.name ?: "").contains("BluetoothPrint", ignoreCase = true) }
-                    ?: adapter.getRemoteDevice(targetMac)
-            } catch (e: Exception) {
-                return@withContext PrintResult.Error("Invalid printer address ($targetMac): ${e.message}")
-            }
+                // Wait briefly after a previous print job so ZCSPrintService cleanly resets its SPP socket
+                val sinceLast = System.currentTimeMillis() - lastPrintFinishedAtMs
+                if (lastPrintFinishedAtMs > 0L && sinceLast in 0L..699L) {
+                    Thread.sleep(700L - sinceLast)
+                }
 
-            var socket: BluetoothSocket? = null
-            try {
-                // Close failed sockets cleanly before retrying next RFCOMM channel
+                val targetMac = sessionStore.printerMac
+                val device: BluetoothDevice = try {
+                    adapter.bondedDevices
+                        ?.firstOrNull { it.address.equals(targetMac, ignoreCase = true) }
+                        ?: adapter.bondedDevices
+                            ?.firstOrNull { (it.name ?: "").contains("BluetoothPrint", ignoreCase = true) }
+                        ?: adapter.getRemoteDevice(targetMac)
+                } catch (e: Exception) {
+                    return@withContext PrintResult.Error("Invalid printer address ($targetMac): ${e.message}")
+                }
+
+                var socket: BluetoothSocket? = null
                 try {
-                    adapter.cancelDiscovery()
-                } catch (_: Exception) {
+                    // Close failed sockets cleanly before retrying next RFCOMM channel
+                    try {
+                        adapter.cancelDiscovery()
+                    } catch (_: Exception) {
+                    }
+                    socket = openSppSocket(device)
+                    val out = socket.outputStream
+                    // Chunk writes for thermal printer buffer stability
+                    val chunkSize = 512
+                    var offset = 0
+                    while (offset < data.size) {
+                        val len = minOf(chunkSize, data.size - offset)
+                        out.write(data, offset, len)
+                        out.flush()
+                        offset += len
+                        if (offset < data.size) Thread.sleep(20)
+                    }
+                    // Allow thermal printer buffer & ZCSPrintService to finish draining cleanly before socket close
+                    val drainDelayMs = (450L + (data.size / 4L)).coerceIn(450L, 1000L)
+                    Thread.sleep(drainDelayMs)
+                    PrintResult.Success
+                } catch (e: IOException) {
+                    PrintResult.Error("Printer error (${device.name ?: targetMac}): ${e.message ?: "connection failed"}")
+                } catch (e: Exception) {
+                    PrintResult.Error("Print failed: ${e.message}")
+                } finally {
+                    runCatching { socket?.close() }
+                    lastPrintFinishedAtMs = System.currentTimeMillis()
                 }
-                socket = openSppSocket(device)
-                val out = socket.outputStream
-                // Chunk writes for thermal printer buffer stability
-                val chunkSize = 512
-                var offset = 0
-                while (offset < data.size) {
-                    val len = minOf(chunkSize, data.size - offset)
-                    out.write(data, offset, len)
-                    out.flush()
-                    offset += len
-                    if (offset < data.size) Thread.sleep(15)
-                }
-                Thread.sleep(120)
-                PrintResult.Success
-            } catch (e: IOException) {
-                PrintResult.Error("Printer error (${device.name ?: targetMac}): ${e.message ?: "connection failed"}")
-            } catch (e: Exception) {
-                PrintResult.Error("Print failed: ${e.message}")
-            } finally {
-                runCatching { socket?.close() }
             }
+        } finally {
+            _isPrinting.value = false
         }
     }
 
@@ -350,8 +382,8 @@ class Z108PrinterManager(
             }
         }
 
-        out.write("\n\n\n".toByteArray(Charsets.US_ASCII))
-        if (settings.autoCut) {
+        out.write("\n\n\n\n".toByteArray(Charsets.US_ASCII))
+        if (shouldSendAutoCut(settings)) {
             out.write(PAPER_CUT)
         }
         return out.toByteArray()

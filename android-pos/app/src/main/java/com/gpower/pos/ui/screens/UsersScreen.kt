@@ -78,7 +78,7 @@ private fun defaultPermissionsForRole(role: String): Map<String, Boolean> {
     }
     if (norm == "admin") {
         return ALL_PERMISSIONS_META.associate { (k, _) ->
-            k to (k != "canManageUsers" && k != "canViewSettings")
+            k to (k != "canManageUsers" && k != "canViewSettings" && k != "canReprint")
         }
     }
     return ALL_PERMISSIONS_META.associate { (k, _) ->
@@ -445,18 +445,28 @@ fun UsersScreen(controller: PosController) {
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     ALL_PERMISSIONS_META.forEach { (key, label) ->
+                        val isSuperAdminOnlyFlag = key == "canReprint"
+                        if (isSuperAdminOnlyFlag && !actorIsSuperAdmin) return@forEach
                         val checked = permDraft[key] == true
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = label,
-                                fontSize = 13.sp,
-                                color = GpowerNavy,
-                                modifier = Modifier.weight(1f),
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = label,
+                                    fontSize = 13.sp,
+                                    color = GpowerNavy,
+                                )
+                                if (isSuperAdminOnlyFlag) {
+                                    Text(
+                                        text = "Hidden by default • Super Admin controlled",
+                                        fontSize = 10.sp,
+                                        color = Color(0xFF64748B),
+                                    )
+                                }
+                            }
                             Switch(
                                 checked = checked,
                                 onCheckedChange = { next ->

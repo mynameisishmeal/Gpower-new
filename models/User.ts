@@ -22,6 +22,7 @@ const UserSchema = new Schema<IUser>({
     canViewDashboard: { type: Boolean, default: true },
     canSell: { type: Boolean, default: true },
     canViewSales: { type: Boolean, default: true },
+    canReprint: { type: Boolean, default: false },
     canManageReceipts: { type: Boolean, default: false },
     canViewInventory: { type: Boolean, default: false },
     canManageInventory: { type: Boolean, default: false },

@@ -26,6 +26,7 @@ interface UserPermissions {
   canViewDashboard?: boolean;
   canSell?: boolean;
   canViewSales?: boolean;
+  canReprint?: boolean;
   canManageReceipts?: boolean;
   canViewInventory?: boolean;
   canManageInventory?: boolean;
@@ -52,6 +53,7 @@ const DEFAULT_PERMISSIONS: UserPermissions = {
   canViewDashboard: true,
   canSell: true,
   canViewSales: true,
+  canReprint: false,
   canManageReceipts: false,
   canViewInventory: false,
   canManageInventory: false,
@@ -141,6 +143,7 @@ export default function PermissionsPage() {
         canViewDashboard: true,
         canSell: true,
         canViewSales: true,
+        canReprint: false,
         canManageReceipts: true,
         canViewInventory: true,
         canManageInventory: true,
@@ -159,6 +162,7 @@ export default function PermissionsPage() {
         canViewDashboard: true,
         canSell: true,
         canViewSales: true,
+        canReprint: true,
         canManageReceipts: true,
         canViewInventory: true,
         canManageInventory: true,
@@ -177,6 +181,7 @@ export default function PermissionsPage() {
         canViewDashboard: false,
         canSell: false,
         canViewSales: false,
+        canReprint: false,
         canManageReceipts: false,
         canViewInventory: false,
         canManageInventory: false,
@@ -441,6 +446,12 @@ export default function PermissionsPage() {
                           desc="Search past sales and cashier performance"
                           checked={permissions.canViewSales !== false}
                           onChange={() => togglePermission('canViewSales')}
+                        />
+                        <ToggleItem
+                          title="Reprint Receipts"
+                          desc="Allow reprinting completed receipts (hidden by default)"
+                          checked={!!permissions.canReprint}
+                          onChange={() => togglePermission('canReprint')}
                         />
                         <ToggleItem
                           title="Receipt Management (/receipt/manage)"

@@ -12,6 +12,7 @@ export interface IUser {
     canViewDashboard?: boolean;
     canSell?: boolean;
     canViewSales?: boolean;
+    canReprint?: boolean;
     canManageReceipts?: boolean;
     canViewInventory?: boolean;
     canManageInventory?: boolean;

@@ -88,6 +88,7 @@ fun SalesHistoryScreen(controller: PosController) {
     val syncStatus by controller.syncStatus.collectAsState()
     val session by controller.session.collectAsState()
     val storeSettings by controller.storeSettings.collectAsState()
+    val isPrinting by controller.isPrinting.collectAsState()
 
     var activeTab by remember { mutableStateOf("sales") } // sales | offline
     var datePreset by remember { mutableStateOf("today") } // today | yesterday | 7d | 30d | month | custom
@@ -103,6 +104,7 @@ fun SalesHistoryScreen(controller: PosController) {
     var deleteConfirmSharedId by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
     val canManageReceipts = session?.hasPermission("canManageReceipts") == true
+    val canReprint = session?.hasPermission("canReprint") == true
 
     fun buildDateList(): List<String> {
         val cal = Calendar.getInstance()
@@ -423,14 +425,17 @@ fun SalesHistoryScreen(controller: PosController) {
                                         Spacer(Modifier.width(4.dp))
                                         Text("Preview", fontSize = 12.sp)
                                     }
-                                    Spacer(Modifier.width(6.dp))
-                                    OutlinedButton(
-                                        onClick = { controller.reprintHistoryReceipt(sharedId) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Print", fontSize = 12.sp)
+                                    if (canReprint) {
+                                        Spacer(Modifier.width(6.dp))
+                                        OutlinedButton(
+                                            enabled = !isPrinting,
+                                            onClick = { controller.reprintHistoryReceipt(sharedId) },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        ) {
+                                            Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (isPrinting) "Printing..." else "Reprint", fontSize = 12.sp)
+                                        }
                                     }
                                     if (canManageReceipts && !isOfflineRow) {
                                         Spacer(Modifier.width(6.dp))
@@ -544,10 +549,15 @@ fun SalesHistoryScreen(controller: PosController) {
                         Spacer(Modifier.width(4.dp))
                         Text("Share")
                     }
-                    Button(onClick = { controller.reprintHistoryReceipt(sharedId) }) {
-                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Print")
+                    if (canReprint) {
+                        Button(
+                            enabled = !isPrinting,
+                            onClick = { controller.reprintHistoryReceipt(sharedId) },
+                        ) {
+                            Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isPrinting) "Printing..." else "Reprint")
+                        }
                     }
                 }
             },

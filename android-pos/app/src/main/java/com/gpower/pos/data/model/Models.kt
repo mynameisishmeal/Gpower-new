@@ -263,6 +263,7 @@ val ALL_PERMISSIONS_META: List<Pair<String, String>> = listOf(
     "canViewDashboard" to "View Dashboard",
     "canSell" to "Sell POS",
     "canViewSales" to "View Sales History",
+    "canReprint" to "Reprint Receipts",
     "canManageReceipts" to "Delete & Manage Receipts",
     "canViewInventory" to "View Stock & Products",
     "canManageInventory" to "Add / Edit / Delete Stock & Products",

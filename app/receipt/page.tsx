@@ -3,7 +3,7 @@
 import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 
 interface SaleRow {
   _id?: string;
@@ -39,10 +39,11 @@ interface ReceiptMeta {
 }
 
 function ReceiptContent() {
-  const { isAuthorized, loading: authLoading } = usePageGuard({
+  const { isAuthorized, loading: authLoading, role, permissions } = usePageGuard({
     requiredPermission: 'canViewSales',
     redirectTo: '/dashboard',
   });
+  const canReprint = isSuperAdminRole(role) || permissions.canReprint === true;
   const searchParams = useSearchParams();
   const [receipt, setReceipt] = useState<ReceiptMeta | null>(null);
   const [sales, setSales] = useState<SaleRow[]>([]);
@@ -184,13 +185,15 @@ function ReceiptContent() {
   return (
     <div className="p-6 max-w-4xl mx-auto">
       <div className="mb-4 flex gap-3 print:hidden">
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700"
-        >
-          Print Receipt
-        </button>
+        {canReprint && (
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700"
+          >
+            Print Receipt
+          </button>
+        )}
         <Link
           href="/sales/history"
           className="bg-gray-200 text-gray-800 px-4 py-2 rounded hover:bg-gray-300"
