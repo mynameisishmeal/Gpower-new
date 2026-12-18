@@ -11,15 +11,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Contactless
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Button
@@ -36,8 +39,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.BuildConfig
@@ -61,12 +67,47 @@ import java.util.UUID
 @Composable
 fun SettingsScreen(controller: PosController) {
     val session by controller.session.collectAsState()
+    val storeSettings by controller.storeSettings.collectAsState()
     val servers by controller.servers.collectAsState()
     val activeServer by controller.activeServer.collectAsState()
     val displayInfo by controller.secondaryDisplayInfo.collectAsState()
     val nfcStatus by controller.nfcStatus.collectAsState()
     val pairedPrinters by controller.pairedPrinters.collectAsState()
     val updateState by controller.updateState.collectAsState()
+    val busy by controller.busy.collectAsState()
+
+    // Store & Receipt editor states (Super Admin)
+    var sStoreName by remember { mutableStateOf(storeSettings.storeName) }
+    var sStoreAddress by remember { mutableStateOf(storeSettings.storeAddress) }
+    var sReceiptFooter by remember { mutableStateOf(storeSettings.receiptFooter) }
+    var sReceiptDisclaimer by remember { mutableStateOf(storeSettings.receiptDisclaimer) }
+    var sLowStockThreshold by remember { mutableStateOf(storeSettings.lowStockThreshold.toString()) }
+    var sPaperWidth by remember { mutableIntStateOf(storeSettings.paperWidth) }
+    var sStoreNameSize by remember { mutableIntStateOf(storeSettings.storeNameSize) }
+    var sTotalSize by remember { mutableIntStateOf(storeSettings.totalSize) }
+    var sShowDateTime by remember { mutableStateOf(storeSettings.showDateTime) }
+    var sShowSeller by remember { mutableStateOf(storeSettings.showSeller) }
+    var sShowCustomer by remember { mutableStateOf(storeSettings.showCustomer) }
+    var sShowDiscount by remember { mutableStateOf(storeSettings.showDiscount) }
+    var sShowPaymentMethod by remember { mutableStateOf(storeSettings.showPaymentMethod) }
+    var sAutoCut by remember { mutableStateOf(storeSettings.autoCut) }
+
+    LaunchedEffect(storeSettings) {
+        sStoreName = storeSettings.storeName
+        sStoreAddress = storeSettings.storeAddress
+        sReceiptFooter = storeSettings.receiptFooter
+        sReceiptDisclaimer = storeSettings.receiptDisclaimer
+        sLowStockThreshold = storeSettings.lowStockThreshold.toString()
+        sPaperWidth = storeSettings.paperWidth
+        sStoreNameSize = storeSettings.storeNameSize
+        sTotalSize = storeSettings.totalSize
+        sShowDateTime = storeSettings.showDateTime
+        sShowSeller = storeSettings.showSeller
+        sShowCustomer = storeSettings.showCustomer
+        sShowDiscount = storeSettings.showDiscount
+        sShowPaymentMethod = storeSettings.showPaymentMethod
+        sAutoCut = storeSettings.autoCut
+    }
 
     var newServerName by remember { mutableStateOf("") }
     var newServerUrl by remember { mutableStateOf("") }
@@ -77,7 +118,7 @@ fun SettingsScreen(controller: PosController) {
 
     var printerMac by remember { mutableStateOf(controller.sessionStore.printerMac) }
     var autoPrint by remember { mutableStateOf(controller.sessionStore.autoPrintReceipts) }
-    var paperWidth by remember { mutableStateOf(controller.sessionStore.paperWidthMm) }
+    var paperWidth by remember { mutableIntStateOf(controller.sessionStore.paperWidthMm) }
 
     Column(
         modifier = Modifier
@@ -86,8 +127,119 @@ fun SettingsScreen(controller: PosController) {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // ---- Standalone Direct Database & Backup Servers (SUPER ADMIN ONLY) ----
+        // ---- Store & Receipt Settings (SUPER ADMIN ONLY) ----
         if (session?.isSuperAdmin == true) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null, tint = GpowerBlue)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Store & Receipt Settings", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = GpowerNavy)
+                    }
+                    Text(
+                        text = "Synced across Desktop, Web, and this Android terminal.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF64748B),
+                    )
+
+                    OutlinedTextField(
+                        value = sStoreName,
+                        onValueChange = { sStoreName = it },
+                        label = { Text("Store Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = sStoreAddress,
+                        onValueChange = { sStoreAddress = it },
+                        label = { Text("Store Address / Phone") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = sReceiptFooter,
+                        onValueChange = { sReceiptFooter = it },
+                        label = { Text("Receipt Footer Message") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = sReceiptDisclaimer,
+                        onValueChange = { sReceiptDisclaimer = it },
+                        label = { Text("Receipt Disclaimer (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = sLowStockThreshold,
+                        onValueChange = { sLowStockThreshold = it },
+                        label = { Text("Low Stock Alert Threshold (cartons)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Text("Store Name Size (Receipt)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    SizeChipRow(selected = sStoreNameSize, onSelect = { sStoreNameSize = it })
+
+                    Text("Grand Total Size (Receipt)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    SizeChipRow(selected = sTotalSize, onSelect = { sTotalSize = it })
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Receipt Paper:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        FilterChip(selected = sPaperWidth == 58, onClick = { sPaperWidth = 58 }, label = { Text("58mm") })
+                        FilterChip(selected = sPaperWidth == 80, onClick = { sPaperWidth = 80 }, label = { Text("80mm") })
+                    }
+
+                    HorizontalDivider(color = Color(0xFFF1F5F9))
+
+                    ToggleRow("Show Date & Time", sShowDateTime) { sShowDateTime = it }
+                    ToggleRow("Show Cashier / Seller", sShowSeller) { sShowSeller = it }
+                    ToggleRow("Show Customer Name", sShowCustomer) { sShowCustomer = it }
+                    ToggleRow("Show Discount Line", sShowDiscount) { sShowDiscount = it }
+                    ToggleRow("Show Payment Breakdown", sShowPaymentMethod) { sShowPaymentMethod = it }
+                    ToggleRow("Auto-Cut Paper After Print", sAutoCut) { sAutoCut = it }
+
+                    Button(
+                        enabled = !busy,
+                        onClick = {
+                            val threshold = sLowStockThreshold.trim().toIntOrNull()?.coerceAtLeast(1) ?: 10
+                            controller.saveStoreSettings(
+                                storeSettings.copy(
+                                    storeName = sStoreName.trim().ifBlank { "GPOWER CRM" },
+                                    storeAddress = sStoreAddress.trim(),
+                                    receiptFooter = sReceiptFooter.trim(),
+                                    receiptDisclaimer = sReceiptDisclaimer.trim(),
+                                    lowStockThreshold = threshold,
+                                    paperWidth = sPaperWidth,
+                                    storeNameSize = sStoreNameSize,
+                                    totalSize = sTotalSize,
+                                    showDateTime = sShowDateTime,
+                                    showSeller = sShowSeller,
+                                    showCustomer = sShowCustomer,
+                                    showDiscount = sShowDiscount,
+                                    showPaymentMethod = sShowPaymentMethod,
+                                    autoCut = sAutoCut,
+                                )
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = GpowerBlue),
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (busy) "Saving..." else "Save Store & Receipt Settings")
+                    }
+                }
+            }
+
+            // ---- Standalone Direct Database ----
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -118,9 +270,9 @@ fun SettingsScreen(controller: PosController) {
 
                     Text(
                         text = if (controller.isDirectDbConfigured()) {
-                            "Connected directly to your shared MongoDB database — works even when your Shop PC and web server are completely off."
+                            "Connected directly to your shared database — works even when your Shop PC and web server are completely off."
                         } else {
-                            "Not configured yet. Paste your MongoDB connection string below to run fully standalone."
+                            "Not configured yet. Paste your database link below to run fully standalone."
                         },
                         fontSize = 12.sp,
                         color = Color(0xFF475569),
@@ -139,9 +291,9 @@ fun SettingsScreen(controller: PosController) {
                         label = {
                             Text(
                                 if (controller.isDirectDbConfigured()) {
-                                    "Replace DB Connection String (leave blank to keep current)"
+                                    "Replace DB Link (leave blank to keep current)"
                                 } else {
-                                    "MongoDB Connection String"
+                                    "Database Connection Link"
                                 }
                             )
                         },
@@ -180,6 +332,7 @@ fun SettingsScreen(controller: PosController) {
                 }
             }
 
+            // ---- Optional Backup Connections ----
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -197,7 +350,7 @@ fun SettingsScreen(controller: PosController) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Dns, contentDescription = null, tint = GpowerBlue)
                             Spacer(Modifier.width(8.dp))
-                            Text("Optional Backup Servers", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("Optional Backup Connections", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
                         OutlinedButton(onClick = { controller.testAllServers() }) {
                             Icon(Icons.Default.Refresh, contentDescription = null)
@@ -220,7 +373,7 @@ fun SettingsScreen(controller: PosController) {
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "#${idx + 1} ${ep.name} [${ep.type}]",
+                                    text = "#${idx + 1} ${ep.name}",
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 13.sp,
                                 )
@@ -248,13 +401,13 @@ fun SettingsScreen(controller: PosController) {
                         HorizontalDivider()
                     }
 
-                    Text("Add Failover Server", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Add Backup Connection", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
-                            "local-pc" to "PC LAN",
-                            "cloudflare" to "Cloudflare",
-                            "vps" to "VPS",
-                            "vercel" to "Vercel",
+                            "local-pc" to "Shop PC",
+                            "cloudflare" to "Remote PC",
+                            "vps" to "Cloud Server",
+                            "vercel" to "Web Backup",
                         ).forEach { (k, label) ->
                             FilterChip(
                                 selected = newServerType == k,
@@ -266,14 +419,14 @@ fun SettingsScreen(controller: PosController) {
                     OutlinedTextField(
                         value = newServerName,
                         onValueChange = { newServerName = it },
-                        label = { Text("Label (e.g. Cloudflare Tunnel or Vercel Cloud)") },
+                        label = { Text("Label (e.g. Shop PC or Web Backup)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
                         value = newServerUrl,
                         onValueChange = { newServerUrl = it },
-                        label = { Text("URL (e.g. https://pos.yourdomain.com or https://...vercel.app)") },
+                        label = { Text("Web Address (https://... or http://192.168...)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -291,14 +444,14 @@ fun SettingsScreen(controller: PosController) {
                                 controller.saveServers(nextList)
                                 newServerName = ""
                                 newServerUrl = ""
-                                controller.showToast("Failover server added — tap Sync to All Devices to publish")
+                                controller.showToast("Backup connection added")
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Add Server to Failover Chain")
+                        Text("Add Backup Connection")
                     }
 
                     Row(
@@ -309,7 +462,7 @@ fun SettingsScreen(controller: PosController) {
                             onClick = { controller.syncServersFromCloud() },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("Pull Latest URLs", fontSize = 12.sp)
+                            Text("Pull Saved List", fontSize = 12.sp)
                         }
                         Button(
                             onClick = { controller.pushServersToCloud() },
@@ -368,19 +521,9 @@ fun SettingsScreen(controller: PosController) {
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Auto-Print After Checkout", fontSize = 14.sp)
-                    Switch(
-                        checked = autoPrint,
-                        onCheckedChange = {
-                            autoPrint = it
-                            controller.sessionStore.autoPrintReceipts = it
-                        },
-                    )
+                ToggleRow("Auto-Print After Checkout", autoPrint) {
+                    autoPrint = it
+                    controller.sessionStore.autoPrintReceipts = it
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -466,7 +609,7 @@ fun SettingsScreen(controller: PosController) {
             }
         }
 
-        // ---- GitHub Releases APK Auto-Updater & Account ----
+        // ---- App Updates & Account ----
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -524,6 +667,31 @@ fun SettingsScreen(controller: PosController) {
                     Text("Sign Out")
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(label: String, checked: Boolean, onToggle: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 13.sp, color = GpowerNavy)
+        Switch(checked = checked, onCheckedChange = onToggle)
+    }
+}
+
+@Composable
+private fun SizeChipRow(selected: Int, onSelect: (Int) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(0 to "Normal", 1 to "Tall", 2 to "Wide", 3 to "Large").forEach { (code, label) ->
+            FilterChip(
+                selected = selected == code,
+                onClick = { onSelect(code) },
+                label = { Text(label, fontSize = 11.sp) },
+            )
         }
     }
 }

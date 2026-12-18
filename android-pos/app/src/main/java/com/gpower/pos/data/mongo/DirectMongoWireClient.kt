@@ -2,6 +2,7 @@ package com.gpower.pos.data.mongo
 
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.bson.BsonArray
 import org.bson.BsonBinary
 import org.bson.BsonBinaryReader
 import org.bson.BsonBinaryWriter
@@ -195,9 +196,10 @@ class DirectMongoWireClient(
         limit: Int = 0,
         collation: BsonDocument? = null,
     ): List<BsonDocument> {
+        val batch = if (limit in 1..5000) limit else 5000
         val cmd = BsonDocument("find", BsonString(collection))
             .append("filter", filter)
-            .append("batchSize", BsonInt32(if (limit in 1..500) limit else 500))
+            .append("batchSize", BsonInt32(batch))
         if (projection != null) cmd.append("projection", projection)
         if (sort != null) cmd.append("sort", sort)
         if (limit > 0) cmd.append("limit", BsonInt32(limit))
@@ -221,7 +223,7 @@ class DirectMongoWireClient(
         while (cursorId != 0L && (limit <= 0 || results.size < limit)) {
             val getMore = BsonDocument("getMore", BsonInt64(cursorId))
                 .append("collection", BsonString(collection))
-                .append("batchSize", BsonInt32(500))
+                .append("batchSize", BsonInt32(5000))
             val moreResp = runCommand(getMore)
             val moreCursor = moreResp.getDocument("cursor", BsonDocument())
             appendBatch(moreCursor["nextBatch"])
@@ -229,6 +231,56 @@ class DirectMongoWireClient(
         }
 
         return if (limit > 0 && results.size > limit) results.take(limit) else results
+    }
+
+    /**
+     * Runs a server-side MongoDB aggregation pipeline and drains cursor batches.
+     * Essential for fast, low-bandwidth Dashboard & Analytics queries across large sales collections.
+     */
+    fun aggregate(
+        collection: String,
+        pipeline: List<BsonDocument>,
+    ): List<BsonDocument> {
+        val cmd = BsonDocument("aggregate", BsonString(collection))
+            .append("pipeline", BsonArray(pipeline))
+            .append("cursor", BsonDocument("batchSize", BsonInt32(5000)))
+
+        val resp = runCommand(cmd)
+        val cursor = resp.getDocument("cursor", BsonDocument())
+        val results = mutableListOf<BsonDocument>()
+
+        fun appendBatch(batchVal: BsonValue?) {
+            if (batchVal != null && batchVal.isArray) {
+                for (item in batchVal.asArray()) {
+                    if (item.isDocument) results.add(item.asDocument())
+                }
+            }
+        }
+
+        appendBatch(cursor["firstBatch"])
+        var cursorId = cursor.getNumber("id", BsonInt64(0L)).longValue()
+
+        while (cursorId != 0L) {
+            val getMore = BsonDocument("getMore", BsonInt64(cursorId))
+                .append("collection", BsonString(collection))
+                .append("batchSize", BsonInt32(5000))
+            val moreResp = runCommand(getMore)
+            val moreCursor = moreResp.getDocument("cursor", BsonDocument())
+            appendBatch(moreCursor["nextBatch"])
+            cursorId = moreCursor.getNumber("id", BsonInt64(0L)).longValue()
+        }
+        return results
+    }
+
+    fun countDocuments(
+        collection: String,
+        filter: BsonDocument = BsonDocument(),
+    ): Int {
+        val resp = runCommand(
+            BsonDocument("count", BsonString(collection))
+                .append("query", filter)
+        )
+        return resp.getNumber("n", BsonInt32(0)).intValue()
     }
 
     fun findOne(

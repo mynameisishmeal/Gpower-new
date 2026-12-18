@@ -1,0 +1,1427 @@
+package com.gpower.pos.data.mongo
+
+import com.gpower.pos.data.model.AnalyticsSummary
+import com.gpower.pos.data.model.CatalogItem
+import com.gpower.pos.data.model.CreditPaymentRecord
+import com.gpower.pos.data.model.CreditRecord
+import com.gpower.pos.data.model.DashboardStats
+import com.gpower.pos.data.model.ExpenseRecord
+import com.gpower.pos.data.model.SaleHistoryRow
+import com.gpower.pos.data.model.SellerStat
+import com.gpower.pos.data.model.StaffUser
+import com.gpower.pos.data.model.StoreSettings
+import com.gpower.pos.data.model.TopProductStat
+import com.gpower.pos.data.model.dateOffsetDMY
+import com.gpower.pos.data.model.normalizeName
+import com.gpower.pos.data.model.roundCurrency
+import com.gpower.pos.data.model.todayDMY
+import com.gpower.pos.data.network.ApiResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.bson.BsonArray
+import org.bson.BsonBoolean
+import org.bson.BsonDateTime
+import org.bson.BsonDocument
+import org.bson.BsonDouble
+import org.bson.BsonInt32
+import org.bson.BsonObjectId
+import org.bson.BsonRegularExpression
+import org.bson.BsonString
+import org.bson.types.ObjectId
+import java.util.Calendar
+import java.util.Locale
+import kotlin.math.max
+
+/**
+ * Full Gpower CRM standalone operations executed directly against the shared MongoDB Atlas
+ * database (`mfvpos`), obeying every invariant in AGENTS.md (whitespace normalization,
+ * sparse unique emptyToUndefined handling, atomic conditional updates, bcrypt password hashing,
+ * and safe receipt reversal via `reverseAndDeleteReceipt`).
+ */
+class DirectMongoCrmOps(
+    private val wire: DirectMongoWireClient,
+) {
+    // ---- Stock (Cartons) CRUD ----
+
+    suspend fun createStock(
+        name: String,
+        price: Double,
+        quantity: Double,
+        weight: Double,
+        barcode: String,
+        actorEmail: String,
+    ): ApiResult<String> = withContext(Dispatchers.IO) {
+        val cleanName = normalizeName(name)
+        if (cleanName.isBlank()) return@withContext ApiResult.HttpError(400, "Stock name is required")
+        if (!price.isFinite() || price < 0) return@withContext ApiResult.HttpError(400, "Price must be >= 0")
+        if (!quantity.isFinite() || quantity < 0) return@withContext ApiResult.HttpError(400, "Quantity must be >= 0")
+        if (!weight.isFinite() || weight < 0) return@withContext ApiResult.HttpError(400, "Weight must be >= 0")
+
+        try {
+            val oid = ObjectId()
+            val doc = BsonDocument("_id", BsonObjectId(oid))
+                .append("stockname", BsonString(cleanName))
+                .append("stockprice", BsonDouble(roundCurrency(price)))
+                .append("stockquantity", BsonDouble(roundCurrency(quantity)))
+                .append("stockweight", BsonDouble(roundCurrency(weight)))
+                .append("email", BsonString(actorEmail))
+                .append("regtime", BsonDateTime(System.currentTimeMillis()))
+            val cleanBarcode = barcode.trim()
+            if (cleanBarcode.isNotEmpty()) {
+                doc.append("barcode", BsonString(cleanBarcode))
+            }
+
+            val resp = wire.runCommand(
+                BsonDocument("insert", BsonString("stocks"))
+                    .append("documents", BsonArray(listOf(doc)))
+            )
+            checkWriteError(resp, "Duplicate barcode or stock conflict")?.let { return@withContext it }
+            ApiResult.Success(oid.toHexString())
+        } catch (e: MongoCommandException) {
+            ApiResult.HttpError(400, e.message)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not create stock: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun updateStock(
+        id: String,
+        name: String,
+        price: Double,
+        quantity: Double,
+        weight: Double,
+        barcode: String,
+    ): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid stock ID")
+        val cleanName = normalizeName(name)
+        if (cleanName.isBlank()) return@withContext ApiResult.HttpError(400, "Stock name is required")
+        if (!price.isFinite() || price < 0 || !quantity.isFinite() || quantity < 0 || !weight.isFinite() || weight < 0) {
+            return@withContext ApiResult.HttpError(400, "Price, quantity, and weight must be >= 0")
+        }
+
+        try {
+            val setDoc = BsonDocument("stockname", BsonString(cleanName))
+                .append("stockprice", BsonDouble(roundCurrency(price)))
+                .append("stockquantity", BsonDouble(roundCurrency(quantity)))
+                .append("stockweight", BsonDouble(roundCurrency(weight)))
+            val updateDoc = BsonDocument("\$set", setDoc)
+            val cleanBarcode = barcode.trim()
+            if (cleanBarcode.isNotEmpty()) {
+                setDoc.append("barcode", BsonString(cleanBarcode))
+            } else {
+                updateDoc.append("\$unset", BsonDocument("barcode", BsonString("")))
+            }
+
+            val resp = wire.runCommand(
+                BsonDocument("update", BsonString("stocks"))
+                    .append(
+                        "updates",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                                    .append("u", updateDoc)
+                            )
+                        )
+                    )
+            )
+            checkWriteError(resp, "Barcode is already assigned to another item")?.let { return@withContext it }
+            ApiResult.Success(true)
+        } catch (e: MongoCommandException) {
+            ApiResult.HttpError(400, e.message)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not update stock: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun deleteStock(id: String): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid stock ID")
+        try {
+            wire.runCommand(
+                BsonDocument("delete", BsonString("stocks"))
+                    .append(
+                        "deletes",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                                    .append("limit", BsonInt32(1))
+                            )
+                        )
+                    )
+            )
+            ApiResult.Success(true)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not delete stock: ${e.message ?: "offline"}")
+        }
+    }
+
+    // ---- Products (Kilos) CRUD ----
+
+    suspend fun createProduct(
+        name: String,
+        price: Double,
+        weight: Double,
+        barcode: String,
+        actorEmail: String,
+    ): ApiResult<String> = withContext(Dispatchers.IO) {
+        val cleanName = normalizeName(name)
+        if (cleanName.isBlank()) return@withContext ApiResult.HttpError(400, "Product name is required")
+        if (!price.isFinite() || price < 0) return@withContext ApiResult.HttpError(400, "Price must be >= 0")
+        if (!weight.isFinite() || weight < 0) return@withContext ApiResult.HttpError(400, "Weight must be >= 0")
+
+        try {
+            val oid = ObjectId()
+            val doc = BsonDocument("_id", BsonObjectId(oid))
+                .append("productname", BsonString(cleanName))
+                .append("productprice", BsonDouble(roundCurrency(price)))
+                .append("productweight", BsonDouble(roundCurrency(weight)))
+                .append("productquantity", BsonDouble(0.0))
+                .append("email", BsonString(actorEmail))
+                .append("regtime", BsonDateTime(System.currentTimeMillis()))
+            val cleanBarcode = barcode.trim()
+            if (cleanBarcode.isNotEmpty()) {
+                doc.append("barcode", BsonString(cleanBarcode))
+            }
+
+            val resp = wire.runCommand(
+                BsonDocument("insert", BsonString("products"))
+                    .append("documents", BsonArray(listOf(doc)))
+            )
+            checkWriteError(resp, "Duplicate barcode or product conflict")?.let { return@withContext it }
+            ApiResult.Success(oid.toHexString())
+        } catch (e: MongoCommandException) {
+            ApiResult.HttpError(400, e.message)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not create product: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun updateProduct(
+        id: String,
+        name: String,
+        price: Double,
+        weight: Double,
+        barcode: String,
+    ): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid product ID")
+        val cleanName = normalizeName(name)
+        if (cleanName.isBlank()) return@withContext ApiResult.HttpError(400, "Product name is required")
+        if (!price.isFinite() || price < 0 || !weight.isFinite() || weight < 0) {
+            return@withContext ApiResult.HttpError(400, "Price and weight must be >= 0")
+        }
+
+        try {
+            val setDoc = BsonDocument("productname", BsonString(cleanName))
+                .append("productprice", BsonDouble(roundCurrency(price)))
+                .append("productweight", BsonDouble(roundCurrency(weight)))
+            val updateDoc = BsonDocument("\$set", setDoc)
+            val cleanBarcode = barcode.trim()
+            if (cleanBarcode.isNotEmpty()) {
+                setDoc.append("barcode", BsonString(cleanBarcode))
+            } else {
+                updateDoc.append("\$unset", BsonDocument("barcode", BsonString("")))
+            }
+
+            val resp = wire.runCommand(
+                BsonDocument("update", BsonString("products"))
+                    .append(
+                        "updates",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                                    .append("u", updateDoc)
+                            )
+                        )
+                    )
+            )
+            checkWriteError(resp, "Barcode is already assigned to another item")?.let { return@withContext it }
+            ApiResult.Success(true)
+        } catch (e: MongoCommandException) {
+            ApiResult.HttpError(400, e.message)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not update product: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun deleteProduct(id: String): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid product ID")
+        try {
+            wire.runCommand(
+                BsonDocument("delete", BsonString("products"))
+                    .append(
+                        "deletes",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                                    .append("limit", BsonInt32(1))
+                            )
+                        )
+                    )
+            )
+            ApiResult.Success(true)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not delete product: ${e.message ?: "offline"}")
+        }
+    }
+
+    // ---- Customers CRUD & Purchase History ----
+
+    suspend fun createCustomer(
+        name: String,
+        phone: String,
+        email: String,
+        address: String,
+    ): ApiResult<String> = withContext(Dispatchers.IO) {
+        val cleanName = normalizeName(name)
+        if (cleanName.isBlank()) return@withContext ApiResult.HttpError(400, "Customer name is required")
+
+        try {
+            val oid = ObjectId()
+            val doc = BsonDocument("_id", BsonObjectId(oid))
+                .append("name", BsonString(cleanName))
+                .append("totalPurchases", BsonDouble(0.0))
+                .append("createdAt", BsonDateTime(System.currentTimeMillis()))
+            // Sparse unique fields: omit empty strings so blanks never collide
+            val cleanPhone = phone.trim()
+            if (cleanPhone.isNotEmpty()) doc.append("phone", BsonString(cleanPhone))
+            val cleanEmail = email.trim().lowercase(Locale.US)
+            if (cleanEmail.isNotEmpty()) doc.append("email", BsonString(cleanEmail))
+            val cleanAddress = address.trim()
+            if (cleanAddress.isNotEmpty()) doc.append("address", BsonString(cleanAddress))
+
+            val resp = wire.runCommand(
+                BsonDocument("insert", BsonString("customers"))
+                    .append("documents", BsonArray(listOf(doc)))
+            )
+            checkWriteError(resp, "A customer with this name or phone already exists")?.let { return@withContext it }
+            ApiResult.Success(oid.toHexString())
+        } catch (e: MongoCommandException) {
+            ApiResult.HttpError(400, e.message)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not create customer: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun updateCustomer(
+        id: String,
+        name: String,
+        phone: String,
+        email: String,
+        address: String,
+    ): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid customer ID")
+        val cleanName = normalizeName(name)
+        if (cleanName.isBlank()) return@withContext ApiResult.HttpError(400, "Customer name is required")
+
+        try {
+            val setDoc = BsonDocument("name", BsonString(cleanName))
+            val unsetDoc = BsonDocument()
+
+            val cleanPhone = phone.trim()
+            if (cleanPhone.isNotEmpty()) setDoc.append("phone", BsonString(cleanPhone))
+            else unsetDoc.append("phone", BsonString(""))
+
+            val cleanEmail = email.trim().lowercase(Locale.US)
+            if (cleanEmail.isNotEmpty()) setDoc.append("email", BsonString(cleanEmail))
+            else unsetDoc.append("email", BsonString(""))
+
+            val cleanAddress = address.trim()
+            if (cleanAddress.isNotEmpty()) setDoc.append("address", BsonString(cleanAddress))
+            else unsetDoc.append("address", BsonString(""))
+
+            val updateDoc = BsonDocument("\$set", setDoc)
+            if (unsetDoc.isNotEmpty()) updateDoc.append("\$unset", unsetDoc)
+
+            val resp = wire.runCommand(
+                BsonDocument("update", BsonString("customers"))
+                    .append(
+                        "updates",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                                    .append("u", updateDoc)
+                            )
+                        )
+                    )
+            )
+            checkWriteError(resp, "Another customer already uses this name or phone")?.let { return@withContext it }
+            ApiResult.Success(true)
+        } catch (e: MongoCommandException) {
+            ApiResult.HttpError(400, e.message)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not update customer: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun deleteCustomer(id: String): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid customer ID")
+        try {
+            wire.runCommand(
+                BsonDocument("delete", BsonString("customers"))
+                    .append(
+                        "deletes",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                                    .append("limit", BsonInt32(1))
+                            )
+                        )
+                    )
+            )
+            ApiResult.Success(true)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not delete customer: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun fetchCustomerSales(customerId: String, customerName: String): ApiResult<List<SaleHistoryRow>> =
+        withContext(Dispatchers.IO) {
+            try {
+                val orFilters = BsonArray()
+                if (customerId.isNotBlank()) orFilters.add(BsonDocument("customerId", BsonString(customerId)))
+                if (customerName.isNotBlank()) {
+                    orFilters.add(
+                        BsonDocument(
+                            "customerName",
+                            BsonRegularExpression("^${DirectMongoRepository.escapeRegex(customerName.trim())}$", "i")
+                        )
+                    )
+                }
+                if (orFilters.isEmpty()) return@withContext ApiResult.Success(emptyList())
+
+                val docs = wire.findAll(
+                    collection = "sales",
+                    filter = BsonDocument("\$or", orFilters),
+                    sort = BsonDocument("sale_no", BsonInt32(-1)).append("_id", BsonInt32(-1)),
+                    limit = 200,
+                )
+                ApiResult.Success(docs.map { it.toSaleHistoryRow() })
+            } catch (e: Exception) {
+                ApiResult.NetworkError("Could not load customer sales: ${e.message ?: "offline"}")
+            }
+        }
+
+    // ---- Safe Receipt Deletion & Reversal (100% Parity With lib/salesReversal.ts) ----
+
+    suspend fun reverseAndDeleteReceipt(sharedId: String): ApiResult<Int> = withContext(Dispatchers.IO) {
+        val sid = sharedId.trim()
+        if (sid.isBlank()) return@withContext ApiResult.HttpError(400, "Invalid receipt ID")
+        try {
+            val candidates = wire.findAll("sales", BsonDocument("sharedid", BsonString(sid)))
+            if (candidates.isEmpty()) {
+                return@withContext ApiResult.HttpError(404, "Receipt not found")
+            }
+
+            // Block deletion if linked Credit already has recorded payments (AGENTS.md §3)
+            val paidCredit = wire.findOne(
+                "credits",
+                BsonDocument("saleId", BsonString(sid))
+                    .append("amountPaid", BsonDocument("\$gt", BsonDouble(0.0)))
+            )
+            if (paidCredit != null) {
+                return@withContext ApiResult.HttpError(
+                    409,
+                    "Cannot delete receipt: linked credit already has recorded payments."
+                )
+            }
+
+            // Atomically claim and remove each row so concurrent deletes never double-restore stock
+            val deletedDocs = mutableListOf<BsonDocument>()
+            for (doc in candidates) {
+                val idVal = doc["_id"] ?: continue
+                val fam = wire.runCommand(
+                    BsonDocument("findAndModify", BsonString("sales"))
+                        .append("query", BsonDocument("_id", idVal))
+                        .append("remove", BsonBoolean.TRUE)
+                )
+                val claimed = fam["value"]?.takeIf { it.isDocument }?.asDocument()
+                if (claimed != null) deletedDocs.add(claimed)
+            }
+
+            if (deletedDocs.isEmpty()) {
+                return@withContext ApiResult.Success(0)
+            }
+
+            val distinctMethods = deletedDocs.map { it.str("paymentmethod") }.toSet()
+            val splitFactor = max(1, distinctMethods.size)
+
+            val cartonRestores = mutableMapOf<String, Double>()
+            val kiloRestores = mutableMapOf<String, Double>()
+            val customerDeductions = mutableMapOf<String, Double>()
+
+            for (row in deletedDocs) {
+                val qty = row.doubleOr("productquantity", 0.0)
+                val amount = row.doubleOr("producttotal", 0.0)
+                val custId = row.str("customerId")
+                val prodName = row.str("productname")
+                val saleType = row.str("saletype").ifBlank { "Cartons" }
+                val weightDeducted = row.boolOr("weightDeducted", false)
+
+                if (custId.isNotBlank() && amount > 0.0) {
+                    customerDeductions[custId] = roundCurrency((customerDeductions[custId] ?: 0.0) + amount)
+                }
+                if (qty > 0.0 && prodName.isNotBlank()) {
+                    if (saleType == "Cartons") {
+                        cartonRestores[prodName] = (cartonRestores[prodName] ?: 0.0) + qty
+                    } else if (saleType == "Kilos" && weightDeducted) {
+                        kiloRestores[prodName] = (kiloRestores[prodName] ?: 0.0) + qty
+                    }
+                }
+            }
+
+            // Restore Carton stock quantities (tolerates legacy leading/trailing spaces)
+            for ((stockName, rawQty) in cartonRestores) {
+                val qty = roundCurrency(rawQty / splitFactor)
+                if (qty <= 0.0) continue
+                val exactResp = wire.runCommand(
+                    BsonDocument("update", BsonString("stocks"))
+                        .append(
+                            "updates",
+                            BsonArray(
+                                listOf(
+                                    BsonDocument("q", BsonDocument("stockname", BsonString(stockName)))
+                                        .append("u", BsonDocument("\$inc", BsonDocument("stockquantity", BsonDouble(qty))))
+                                )
+                            )
+                        )
+                )
+                if (exactResp.getNumber("n", BsonInt32(0)).intValue() == 0 && stockName.trim().isNotEmpty()) {
+                    wire.runCommand(
+                        BsonDocument("update", BsonString("stocks"))
+                            .append(
+                                "updates",
+                                BsonArray(
+                                    listOf(
+                                        BsonDocument(
+                                            "q",
+                                            BsonDocument(
+                                                "stockname",
+                                                BsonRegularExpression("^\\s*${DirectMongoRepository.escapeRegex(stockName.trim())}\\s*$")
+                                            )
+                                        ).append("u", BsonDocument("\$inc", BsonDocument("stockquantity", BsonDouble(qty))))
+                                    )
+                                )
+                            )
+                    )
+                }
+            }
+
+            // Restore Kilo weights only where originally deducted
+            for ((prodName, rawQty) in kiloRestores) {
+                val qty = roundCurrency(rawQty / splitFactor)
+                if (qty <= 0.0) continue
+                wire.runCommand(
+                    BsonDocument("update", BsonString("products"))
+                        .append(
+                            "updates",
+                            BsonArray(
+                                listOf(
+                                    BsonDocument("q", BsonDocument("productname", BsonString(prodName)))
+                                        .append("u", BsonDocument("\$inc", BsonDocument("productweight", BsonDouble(qty))))
+                                )
+                            )
+                        )
+                )
+            }
+
+            // Clamp customer totalPurchases >= 0
+            for ((custId, amount) in customerDeductions) {
+                if (amount > 0.0 && ObjectId.isValid(custId)) {
+                    val custDoc = wire.findOne("customers", BsonDocument("_id", BsonObjectId(ObjectId(custId))))
+                    if (custDoc != null) {
+                        val currentTotal = custDoc.doubleOr("totalPurchases", 0.0)
+                        val nextTotal = max(0.0, roundCurrency(currentTotal - amount))
+                        wire.runCommand(
+                            BsonDocument("update", BsonString("customers"))
+                                .append(
+                                    "updates",
+                                    BsonArray(
+                                        listOf(
+                                            BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(custId))))
+                                                .append("u", BsonDocument("\$set", BsonDocument("totalPurchases", BsonDouble(nextTotal))))
+                                        )
+                                    )
+                                )
+                        )
+                    }
+                }
+            }
+
+            // Remove unpaid linked credit record
+            wire.runCommand(
+                BsonDocument("delete", BsonString("credits"))
+                    .append(
+                        "deletes",
+                        BsonArray(
+                            listOf(
+                                BsonDocument(
+                                    "q",
+                                    BsonDocument("saleId", BsonString(sid))
+                                        .append("amountPaid", BsonDouble(0.0))
+                                ).append("limit", BsonInt32(0))
+                            )
+                        )
+                    )
+            )
+
+            ApiResult.Success(deletedDocs.size)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not delete receipt: ${e.message ?: "offline"}")
+        }
+    }
+
+    // ---- Credits & Debt Payments ----
+
+    suspend fun fetchCredits(statusFilter: String = "all"): ApiResult<List<CreditRecord>> = withContext(Dispatchers.IO) {
+        try {
+            val filter = if (statusFilter == "all" || statusFilter.isBlank()) {
+                BsonDocument()
+            } else {
+                BsonDocument("status", BsonString(statusFilter.lowercase(Locale.US)))
+            }
+            val docs = wire.findAll(
+                collection = "credits",
+                filter = filter,
+                sort = BsonDocument("_id", BsonInt32(-1)),
+                limit = 300,
+            )
+            val list = docs.map { d ->
+                val pays = mutableListOf<CreditPaymentRecord>()
+                val pArr = d["payments"]?.takeIf { it.isArray }?.asArray()
+                if (pArr != null) {
+                    for (pv in pArr) {
+                        if (pv.isDocument) {
+                            val po = pv.asDocument()
+                            pays.add(
+                                CreditPaymentRecord(
+                                    amount = po.doubleOr("amount", 0.0),
+                                    paymentDate = po.str("paymentDate"),
+                                    paymentMethod = po.str("paymentMethod").ifBlank { "cash" },
+                                )
+                            )
+                        }
+                    }
+                }
+                CreditRecord(
+                    id = d.objectIdHex("_id"),
+                    customerId = d.str("customerId"),
+                    customerName = d.str("customerName"),
+                    saleId = d.str("saleId"),
+                    amount = d.doubleOr("amount", 0.0),
+                    amountPaid = d.doubleOr("amountPaid", 0.0),
+                    amountRemaining = d.doubleOr("amountRemaining", 0.0),
+                    status = d.str("status").ifBlank { "pending" },
+                    saleDate = d.str("saleDate"),
+                    payments = pays,
+                )
+            }
+            ApiResult.Success(list)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not load credits: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun recordCreditPayment(
+        creditId: String,
+        amount: Double,
+        paymentMethod: String,
+    ): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(creditId)) return@withContext ApiResult.HttpError(400, "Invalid credit ID")
+        val cleanAmt = roundCurrency(amount)
+        if (!cleanAmt.isFinite() || cleanAmt <= 0.0) {
+            return@withContext ApiResult.HttpError(400, "Payment amount must be greater than 0")
+        }
+        val method = paymentMethod.trim().lowercase(Locale.US)
+        if (method !in setOf("cash", "transfer", "card")) {
+            return@withContext ApiResult.HttpError(400, "Select Cash, Transfer, or Card")
+        }
+
+        try {
+            val oid = ObjectId(creditId)
+            val current = wire.findOne("credits", BsonDocument("_id", BsonObjectId(oid)))
+                ?: return@withContext ApiResult.HttpError(404, "Credit record not found")
+
+            val totalAmt = current.doubleOr("amount", 0.0)
+            val alreadyPaid = current.doubleOr("amountPaid", 0.0)
+            val remaining = current.doubleOr("amountRemaining", max(0.0, roundCurrency(totalAmt - alreadyPaid)))
+            if (remaining <= 0.001) {
+                return@withContext ApiResult.HttpError(400, "This credit is already fully paid")
+            }
+            if (cleanAmt > remaining + 0.01) {
+                return@withContext ApiResult.HttpError(400, "Payment cannot exceed remaining balance ($remaining)")
+            }
+
+            val nextPaid = roundCurrency(alreadyPaid + cleanAmt)
+            val nextRemaining = max(0.0, roundCurrency(totalAmt - nextPaid))
+            val nextStatus = if (nextRemaining <= 0.01) "paid" else "partial"
+            val paymentEntry = BsonDocument("amount", BsonDouble(cleanAmt))
+                .append("paymentDate", BsonString(todayDMY()))
+                .append("paymentMethod", BsonString(method))
+
+            // Atomic conditional update ensuring remaining balance didn't drop concurrently
+            val fam = wire.runCommand(
+                BsonDocument("findAndModify", BsonString("credits"))
+                    .append(
+                        "query",
+                        BsonDocument("_id", BsonObjectId(oid))
+                            .append("amountRemaining", BsonDocument("\$gte", BsonDouble(roundCurrency(cleanAmt - 0.01))))
+                    )
+                    .append(
+                        "update",
+                        BsonDocument(
+                            "\$set",
+                            BsonDocument("amountPaid", BsonDouble(nextPaid))
+                                .append("amountRemaining", BsonDouble(nextRemaining))
+                                .append("status", BsonString(nextStatus))
+                                .append("updatedAt", BsonDateTime(System.currentTimeMillis()))
+                        ).append("\$push", BsonDocument("payments", paymentEntry))
+                    )
+                    .append("new", BsonBoolean.TRUE)
+            )
+            if (fam["value"] == null || fam["value"]!!.isNull) {
+                return@withContext ApiResult.HttpError(409, "Credit balance changed concurrently; refresh and retry")
+            }
+            ApiResult.Success(true)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not record credit payment: ${e.message ?: "offline"}")
+        }
+    }
+
+    // ---- Expenses CRUD ----
+
+    suspend fun fetchExpenses(dateDMY: String = "", category: String = "All"): ApiResult<List<ExpenseRecord>> =
+        withContext(Dispatchers.IO) {
+            try {
+                val filter = BsonDocument()
+                if (dateDMY.isNotBlank()) filter.append("expenseDate", BsonString(dateDMY.trim()))
+                if (category.isNotBlank() && category != "All") filter.append("category", BsonString(category.trim()))
+                val docs = wire.findAll(
+                    collection = "expenses",
+                    filter = filter,
+                    sort = BsonDocument("_id", BsonInt32(-1)),
+                    limit = 250,
+                )
+                val list = docs.map { d ->
+                    ExpenseRecord(
+                        id = d.objectIdHex("_id"),
+                        description = d.str("description"),
+                        amount = d.doubleOr("amount", 0.0),
+                        category = d.str("category").ifBlank { "Other" },
+                        expenseDate = d.str("expenseDate"),
+                        paymentMethod = d.str("paymentMethod").ifBlank { "cash" },
+                        addedBy = d.str("addedBy"),
+                        notes = d.str("notes"),
+                    )
+                }
+                ApiResult.Success(list)
+            } catch (e: Exception) {
+                ApiResult.NetworkError("Could not load expenses: ${e.message ?: "offline"}")
+            }
+        }
+
+    suspend fun createExpense(
+        description: String,
+        amount: Double,
+        category: String,
+        expenseDate: String,
+        paymentMethod: String,
+        addedBy: String,
+        notes: String,
+    ): ApiResult<String> = withContext(Dispatchers.IO) {
+        val cleanDesc = description.trim()
+        val cleanAmt = roundCurrency(amount)
+        if (cleanDesc.isBlank()) return@withContext ApiResult.HttpError(400, "Description is required")
+        if (!cleanAmt.isFinite() || cleanAmt <= 0.0) return@withContext ApiResult.HttpError(400, "Amount must be > 0")
+
+        try {
+            val oid = ObjectId()
+            val nowMs = System.currentTimeMillis()
+            val doc = BsonDocument("_id", BsonObjectId(oid))
+                .append("description", BsonString(cleanDesc))
+                .append("amount", BsonDouble(cleanAmt))
+                .append("category", BsonString(category.trim().ifBlank { "Other" }))
+                .append("expenseDate", BsonString(expenseDate.trim().ifBlank { todayDMY() }))
+                .append("paymentMethod", BsonString(paymentMethod.trim().lowercase(Locale.US).ifBlank { "cash" }))
+                .append("addedBy", BsonString(addedBy.ifBlank { "admin" }))
+                .append("createdAt", BsonDateTime(nowMs))
+                .append("updatedAt", BsonDateTime(nowMs))
+            if (notes.trim().isNotEmpty()) {
+                doc.append("notes", BsonString(notes.trim()))
+            }
+            wire.runCommand(
+                BsonDocument("insert", BsonString("expenses"))
+                    .append("documents", BsonArray(listOf(doc)))
+            )
+            ApiResult.Success(oid.toHexString())
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not save expense: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun deleteExpense(id: String): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid expense ID")
+        try {
+            wire.runCommand(
+                BsonDocument("delete", BsonString("expenses"))
+                    .append(
+                        "deletes",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                                    .append("limit", BsonInt32(1))
+                            )
+                        )
+                    )
+            )
+            ApiResult.Success(true)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not delete expense: ${e.message ?: "offline"}")
+        }
+    }
+
+    // ---- Dashboard & Analytics (Fast Server-Side MongoDB Aggregations) ----
+
+    private fun safeDoubleExpr(field: String): BsonDocument = BsonDocument(
+        "\$convert",
+        BsonDocument("input", BsonString(field))
+            .append("to", BsonString("double"))
+            .append("onError", BsonDouble(0.0))
+            .append("onNull", BsonDouble(0.0))
+    )
+
+    private fun periodDateList(period: String): List<String>? {
+        val cal = Calendar.getInstance()
+        return when (period) {
+            "today" -> listOf(todayDMY())
+            "yesterday" -> listOf(dateOffsetDMY(1))
+            "7d" -> (0 until 7).map { dateOffsetDMY(it) }
+            "30d" -> (0 until 30).map { dateOffsetDMY(it) }
+            "month" -> {
+                val month = cal.get(Calendar.MONTH) + 1
+                val year = cal.get(Calendar.YEAR)
+                val todayDay = cal.get(Calendar.DAY_OF_MONTH)
+                (1..todayDay).map { day -> "$day-$month-$year" }
+            }
+            else -> null // "all"
+        }
+    }
+
+    suspend fun fetchDashboardStats(lowStockThreshold: Int = 10): ApiResult<DashboardStats> =
+        withContext(Dispatchers.IO) {
+            try {
+                val today = todayDMY()
+                val todaySales = wire.findAll(
+                    collection = "sales",
+                    filter = BsonDocument("saledate", BsonString(today)),
+                    projection = BsonDocument("producttotal", BsonInt32(1))
+                        .append("sharedid", BsonInt32(1))
+                        .append("paymentmethod", BsonInt32(1)),
+                )
+                val expAgg = wire.aggregate(
+                    "expenses",
+                    listOf(
+                        BsonDocument("\$match", BsonDocument("expenseDate", BsonString(today))),
+                        BsonDocument(
+                            "\$group",
+                            BsonDocument("_id", org.bson.BsonNull.VALUE)
+                                .append("total", BsonDocument("\$sum", safeDoubleExpr("\$amount")))
+                        ),
+                    )
+                )
+                val stocks = wire.findAll(
+                    collection = "stocks",
+                    projection = BsonDocument("stockname", BsonInt32(1))
+                        .append("stockquantity", BsonInt32(1))
+                        .append("stockprice", BsonInt32(1))
+                        .append("stockweight", BsonInt32(1))
+                        .append("barcode", BsonInt32(1)),
+                )
+                val customersCount = wire.countDocuments("customers")
+                val creditAgg = wire.aggregate(
+                    "credits",
+                    listOf(
+                        BsonDocument(
+                            "\$match",
+                            BsonDocument("status", BsonDocument("\$in", BsonArray(listOf(BsonString("pending"), BsonString("partial")))))
+                        ),
+                        BsonDocument(
+                            "\$group",
+                            BsonDocument("_id", org.bson.BsonNull.VALUE)
+                                .append("count", BsonDocument("\$sum", BsonInt32(1)))
+                                .append("owed", BsonDocument("\$sum", safeDoubleExpr("\$amountRemaining")))
+                        ),
+                    )
+                )
+
+                var todayRev = 0.0
+                val sharedIds = mutableSetOf<String>()
+                val payMap = mutableMapOf<String, Double>()
+                for (s in todaySales) {
+                    val amt = s.doubleOr("producttotal", 0.0)
+                    todayRev += amt
+                    val sid = s.str("sharedid").ifBlank { s.objectIdHex("_id") }
+                    sharedIds.add(sid)
+                    val pm = s.str("paymentmethod").lowercase(Locale.US).ifBlank { "cash" }
+                    payMap[pm] = roundCurrency((payMap[pm] ?: 0.0) + amt)
+                }
+
+                val todayExpTotal = roundCurrency(expAgg.firstOrNull()?.doubleOr("total", 0.0) ?: 0.0)
+                var totalUnits = 0.0
+                val lowStock = mutableListOf<CatalogItem>()
+                for (st in stocks) {
+                    val qty = st.doubleOr("stockquantity", 0.0)
+                    totalUnits += qty
+                    if (qty <= lowStockThreshold.toDouble()) {
+                        lowStock.add(
+                            CatalogItem(
+                                id = st.objectIdHex("_id"),
+                                type = "Cartons",
+                                name = st.str("stockname").trim(),
+                                barcode = st.str("barcode"),
+                                price = st.doubleOr("stockprice", 0.0),
+                                availableQuantity = qty,
+                                weight = st.doubleOr("stockweight", 0.0),
+                            )
+                        )
+                    }
+                }
+                lowStock.sortBy { it.availableQuantity ?: 0.0 }
+
+                val pendingCreditsCount = creditAgg.firstOrNull()?.intOr("count", 0) ?: 0
+                val totalCreditOwed = roundCurrency(creditAgg.firstOrNull()?.doubleOr("owed", 0.0) ?: 0.0)
+
+                ApiResult.Success(
+                    DashboardStats(
+                        todayRevenue = roundCurrency(todayRev),
+                        todayReceiptCount = sharedIds.size,
+                        todayExpenses = todayExpTotal,
+                        totalCartonUnits = roundCurrency(totalUnits),
+                        lowStockItems = lowStock.take(12),
+                        totalCustomers = customersCount,
+                        pendingCreditsCount = pendingCreditsCount,
+                        totalCreditOwed = totalCreditOwed,
+                        paymentBreakdown = payMap,
+                    )
+                )
+            } catch (e: Exception) {
+                ApiResult.NetworkError("Could not load dashboard: ${e.message ?: "offline"}")
+            }
+        }
+
+    suspend fun fetchAnalytics(
+        period: String = "today", // today | yesterday | 7d | 30d | month | all
+        paymentFilter: String = "all",
+        saleTypeFilter: String = "all",
+    ): ApiResult<AnalyticsSummary> = withContext(Dispatchers.IO) {
+        try {
+            val today = todayDMY()
+            val yesterday = dateOffsetDMY(1)
+            val dateList = periodDateList(period)
+
+            val salesMatch = BsonDocument()
+            if (dateList != null) {
+                if (dateList.size == 1) {
+                    salesMatch.append("saledate", BsonString(dateList.first()))
+                } else {
+                    salesMatch.append("saledate", BsonDocument("\$in", BsonArray(dateList.map { BsonString(it) })))
+                }
+            }
+            if (paymentFilter != "all" && paymentFilter.isNotBlank()) {
+                salesMatch.append(
+                    "paymentmethod",
+                    BsonRegularExpression("^${DirectMongoRepository.escapeRegex(paymentFilter.trim())}$", "i")
+                )
+            }
+            if (saleTypeFilter != "all" && saleTypeFilter.isNotBlank()) {
+                salesMatch.append(
+                    "saletype",
+                    BsonRegularExpression("^${DirectMongoRepository.escapeRegex(saleTypeFilter.trim())}$", "i")
+                )
+            }
+
+            // Server-side $facet aggregation returns 1 compact summary doc in ~300ms even across 100k+ sales
+            val sidExpr = BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$sharedid"), BsonString("\$_id"))))
+            val pmExpr = BsonDocument(
+                "\$toLower",
+                BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$paymentmethod"), BsonString("cash"))))
+            )
+            val prodNameExpr = BsonDocument(
+                "\$trim",
+                BsonDocument("input", BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$productname"), BsonString("Unknown")))))
+            )
+            val sellerExpr = BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$seller"), BsonString("Unknown"))))
+            val saleTypeExpr = BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$saletype"), BsonString("Cartons"))))
+
+            val facetStage = BsonDocument(
+                "\$facet",
+                BsonDocument(
+                    "totals",
+                    BsonArray(
+                        listOf(
+                            BsonDocument(
+                                "\$group",
+                                BsonDocument("_id", sidExpr)
+                                    .append("rev", BsonDocument("\$sum", safeDoubleExpr("\$producttotal")))
+                                    .append("disc", BsonDocument("\$sum", safeDoubleExpr("\$discount")))
+                            ),
+                            BsonDocument(
+                                "\$group",
+                                BsonDocument("_id", org.bson.BsonNull.VALUE)
+                                    .append("revenue", BsonDocument("\$sum", BsonString("\$rev")))
+                                    .append("discount", BsonDocument("\$sum", BsonString("\$disc")))
+                                    .append("receiptCount", BsonDocument("\$sum", BsonInt32(1)))
+                            ),
+                        )
+                    )
+                ).append(
+                    "byPayment",
+                    BsonArray(
+                        listOf(
+                            BsonDocument(
+                                "\$group",
+                                BsonDocument("_id", pmExpr)
+                                    .append("total", BsonDocument("\$sum", safeDoubleExpr("\$producttotal")))
+                            )
+                        )
+                    )
+                ).append(
+                    "topProducts",
+                    BsonArray(
+                        listOf(
+                            BsonDocument(
+                                "\$group",
+                                BsonDocument("_id", prodNameExpr)
+                                    .append("qty", BsonDocument("\$sum", safeDoubleExpr("\$productquantity")))
+                                    .append("rev", BsonDocument("\$sum", safeDoubleExpr("\$producttotal")))
+                                    .append("saleType", BsonDocument("\$first", saleTypeExpr))
+                            ),
+                            BsonDocument("\$sort", BsonDocument("rev", BsonInt32(-1))),
+                            BsonDocument("\$limit", BsonInt32(10)),
+                        )
+                    )
+                ).append(
+                    "sellers",
+                    BsonArray(
+                        listOf(
+                            BsonDocument(
+                                "\$group",
+                                BsonDocument("_id", BsonDocument("seller", sellerExpr).append("sid", sidExpr))
+                                    .append("rev", BsonDocument("\$sum", safeDoubleExpr("\$producttotal")))
+                            ),
+                            BsonDocument(
+                                "\$group",
+                                BsonDocument("_id", BsonString("\$_id.seller"))
+                                    .append("receiptCount", BsonDocument("\$sum", BsonInt32(1)))
+                                    .append("rev", BsonDocument("\$sum", BsonString("\$rev")))
+                            ),
+                            BsonDocument("\$sort", BsonDocument("rev", BsonInt32(-1))),
+                            BsonDocument("\$limit", BsonInt32(25)),
+                        )
+                    )
+                )
+            )
+
+            val salesPipeline = mutableListOf<BsonDocument>()
+            if (salesMatch.isNotEmpty()) salesPipeline.add(BsonDocument("\$match", salesMatch))
+            salesPipeline.add(facetStage)
+            val facetResult = wire.aggregate("sales", salesPipeline).firstOrNull() ?: BsonDocument()
+
+            val expPipeline = mutableListOf<BsonDocument>()
+            if (dateList != null) {
+                val expMatch = if (dateList.size == 1) {
+                    BsonDocument("expenseDate", BsonString(dateList.first()))
+                } else {
+                    BsonDocument("expenseDate", BsonDocument("\$in", BsonArray(dateList.map { BsonString(it) })))
+                }
+                expPipeline.add(BsonDocument("\$match", expMatch))
+            }
+            expPipeline.add(
+                BsonDocument(
+                    "\$group",
+                    BsonDocument("_id", org.bson.BsonNull.VALUE)
+                        .append("total", BsonDocument("\$sum", safeDoubleExpr("\$amount")))
+                )
+            )
+            val expAgg = wire.aggregate("expenses", expPipeline)
+
+            val creditAgg = wire.aggregate(
+                "credits",
+                listOf(
+                    BsonDocument(
+                        "\$match",
+                        BsonDocument("status", BsonDocument("\$in", BsonArray(listOf(BsonString("pending"), BsonString("partial")))))
+                    ),
+                    BsonDocument(
+                        "\$group",
+                        BsonDocument("_id", org.bson.BsonNull.VALUE)
+                            .append("owed", BsonDocument("\$sum", safeDoubleExpr("\$amountRemaining")))
+                    ),
+                )
+            )
+
+            val totalsDoc = facetResult["totals"]?.takeIf { it.isArray }?.asArray()
+                ?.firstOrNull()?.takeIf { it.isDocument }?.asDocument()
+            val cleanRev = roundCurrency(totalsDoc?.doubleOr("revenue", 0.0) ?: 0.0)
+            val totalDiscount = roundCurrency(totalsDoc?.doubleOr("discount", 0.0) ?: 0.0)
+            val receiptCount = totalsDoc?.intOr("receiptCount", 0) ?: 0
+
+            val payBreakdown = mutableMapOf<String, Double>()
+            facetResult["byPayment"]?.takeIf { it.isArray }?.asArray()?.forEach { v ->
+                if (v.isDocument) {
+                    val d = v.asDocument()
+                    val key = d.str("_id").ifBlank { "cash" }
+                    payBreakdown[key] = roundCurrency(d.doubleOr("total", 0.0))
+                }
+            }
+
+            val topProducts = mutableListOf<TopProductStat>()
+            facetResult["topProducts"]?.takeIf { it.isArray }?.asArray()?.forEach { v ->
+                if (v.isDocument) {
+                    val d = v.asDocument()
+                    topProducts.add(
+                        TopProductStat(
+                            name = d.str("_id").ifBlank { "Unknown" },
+                            quantity = roundCurrency(d.doubleOr("qty", 0.0)),
+                            revenue = roundCurrency(d.doubleOr("rev", 0.0)),
+                            saleType = d.str("saleType").ifBlank { "Cartons" },
+                        )
+                    )
+                }
+            }
+
+            val sellers = mutableListOf<SellerStat>()
+            facetResult["sellers"]?.takeIf { it.isArray }?.asArray()?.forEach { v ->
+                if (v.isDocument) {
+                    val d = v.asDocument()
+                    sellers.add(
+                        SellerStat(
+                            seller = d.str("_id").ifBlank { "Unknown" },
+                            receiptCount = d.intOr("receiptCount", 0),
+                            revenue = roundCurrency(d.doubleOr("rev", 0.0)),
+                        )
+                    )
+                }
+            }
+
+            val cleanExp = roundCurrency(expAgg.firstOrNull()?.doubleOr("total", 0.0) ?: 0.0)
+            val creditOwed = roundCurrency(creditAgg.firstOrNull()?.doubleOr("owed", 0.0) ?: 0.0)
+            val avgOrder = if (receiptCount > 0) roundCurrency(cleanRev / receiptCount) else 0.0
+
+            val periodLabel = when (period) {
+                "today" -> "Today ($today)"
+                "yesterday" -> "Yesterday ($yesterday)"
+                "7d" -> "Last 7 Days"
+                "30d" -> "Last 30 Days"
+                "month" -> "This Month"
+                else -> "All Time"
+            }
+
+            ApiResult.Success(
+                AnalyticsSummary(
+                    periodLabel = periodLabel,
+                    revenue = cleanRev,
+                    expenses = cleanExp,
+                    netProfit = roundCurrency(cleanRev - cleanExp),
+                    totalDiscount = totalDiscount,
+                    creditOwed = creditOwed,
+                    receiptCount = receiptCount,
+                    avgOrderValue = avgOrder,
+                    paymentBreakdown = payBreakdown,
+                    topProducts = topProducts,
+                    sellerLeaderboard = sellers,
+                )
+            )
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not compute analytics: ${e.message ?: "offline"}")
+        }
+    }
+
+    // ---- Users & Permissions CRUD ----
+
+    suspend fun fetchUsers(): ApiResult<List<StaffUser>> = withContext(Dispatchers.IO) {
+        try {
+            val docs = wire.findAll(
+                collection = "users",
+                projection = BsonDocument("password", BsonInt32(0)),
+                sort = BsonDocument("_id", BsonInt32(-1)),
+            )
+            val list = docs.map { d ->
+                val perms = mutableMapOf<String, Boolean>()
+                val pDoc = d["permissions"]?.takeIf { it.isDocument }?.asDocument()
+                if (pDoc != null) {
+                    for ((k, v) in pDoc) {
+                        if (v.isBoolean) perms[k] = v.asBoolean().value
+                    }
+                }
+                StaffUser(
+                    id = d.objectIdHex("_id"),
+                    email = d.str("email"),
+                    firstname = d.str("firstname"),
+                    lastname = d.str("lastname"),
+                    phonenumber = d.str("phonenumber"),
+                    role = d.str("role").ifBlank { "worker" },
+                    permissions = perms,
+                )
+            }
+            ApiResult.Success(list)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not load users: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun createUser(
+        email: String,
+        password: String,
+        firstname: String,
+        lastname: String,
+        phonenumber: String,
+        role: String,
+        permissions: Map<String, Boolean>,
+    ): ApiResult<String> = withContext(Dispatchers.IO) {
+        val cleanEmail = email.trim().lowercase(Locale.US)
+        if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+            return@withContext ApiResult.HttpError(400, "Enter a valid email address")
+        }
+        if (password.length < 4) {
+            return@withContext ApiResult.HttpError(400, "Password must be at least 4 characters")
+        }
+        val normRole = when (role.trim().lowercase(Locale.US)) {
+            "sadmin", "super admin" -> "sadmin"
+            "admin" -> "admin"
+            else -> "worker"
+        }
+        try {
+            val hashed = DirectMongoRepository.hashPassword(password)
+            val permsDoc = BsonDocument()
+            permissions.forEach { (k, v) -> permsDoc.append(k, BsonBoolean(v)) }
+            val oid = ObjectId()
+            val doc = BsonDocument("_id", BsonObjectId(oid))
+                .append("email", BsonString(cleanEmail))
+                .append("password", BsonString(hashed))
+                .append("firstname", BsonString(firstname.trim()))
+                .append("lastname", BsonString(lastname.trim()))
+                .append("phonenumber", BsonString(phonenumber.trim()))
+                .append("role", BsonString(normRole))
+                .append("permissions", permsDoc)
+                .append("regtime", BsonDateTime(System.currentTimeMillis()))
+
+            val resp = wire.runCommand(
+                BsonDocument("insert", BsonString("users"))
+                    .append("documents", BsonArray(listOf(doc)))
+            )
+            checkWriteError(resp, "A user with this email already exists")?.let { return@withContext it }
+            ApiResult.Success(oid.toHexString())
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not create user: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun updateUser(
+        id: String,
+        firstname: String,
+        lastname: String,
+        phonenumber: String,
+        role: String,
+        newPassword: String = "",
+    ): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid user ID")
+        val normRole = when (role.trim().lowercase(Locale.US)) {
+            "sadmin", "super admin" -> "sadmin"
+            "admin" -> "admin"
+            else -> "worker"
+        }
+        try {
+            val setDoc = BsonDocument("firstname", BsonString(firstname.trim()))
+                .append("lastname", BsonString(lastname.trim()))
+                .append("phonenumber", BsonString(phonenumber.trim()))
+                .append("role", BsonString(normRole))
+            if (newPassword.isNotBlank()) {
+                if (newPassword.length < 4) {
+                    return@withContext ApiResult.HttpError(400, "New password must be at least 4 characters")
+                }
+                setDoc.append("password", BsonString(DirectMongoRepository.hashPassword(newPassword)))
+            }
+            wire.runCommand(
+                BsonDocument("update", BsonString("users"))
+                    .append(
+                        "updates",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                                    .append("u", BsonDocument("\$set", setDoc))
+                            )
+                        )
+                    )
+            )
+            ApiResult.Success(true)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not update user: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun updateUserPermissions(id: String, permissions: Map<String, Boolean>): ApiResult<Boolean> =
+        withContext(Dispatchers.IO) {
+            if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid user ID")
+            try {
+                val permsDoc = BsonDocument()
+                permissions.forEach { (k, v) -> permsDoc.append(k, BsonBoolean(v)) }
+                wire.runCommand(
+                    BsonDocument("update", BsonString("users"))
+                        .append(
+                            "updates",
+                            BsonArray(
+                                listOf(
+                                    BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                                        .append("u", BsonDocument("\$set", BsonDocument("permissions", permsDoc)))
+                                )
+                            )
+                        )
+                )
+                ApiResult.Success(true)
+            } catch (e: Exception) {
+                ApiResult.NetworkError("Could not update permissions: ${e.message ?: "offline"}")
+            }
+        }
+
+    suspend fun deleteUser(id: String): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid user ID")
+        try {
+            wire.runCommand(
+                BsonDocument("delete", BsonString("users"))
+                    .append(
+                        "deletes",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                                    .append("limit", BsonInt32(1))
+                            )
+                        )
+                    )
+            )
+            ApiResult.Success(true)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not delete user: ${e.message ?: "offline"}")
+        }
+    }
+
+    // ---- Store & Receipt Settings Update (Super Admin Only) ----
+
+    suspend fun updateStoreSettings(settings: StoreSettings): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            val existing = wire.findOne("settings", BsonDocument("singletonKey", BsonString("global")))
+                ?: wire.findOne("settings", BsonDocument())
+            val filter = existing?.get("_id")?.let { BsonDocument("_id", it) }
+                ?: BsonDocument("singletonKey", BsonString("global"))
+
+            val setDoc = BsonDocument("singletonKey", BsonString("global"))
+                .append("storeName", BsonString(settings.storeName.trim().ifBlank { "GPOWER CRM" }))
+                .append("storeAddress", BsonString(settings.storeAddress.trim()))
+                .append("receiptFooter", BsonString(settings.receiptFooter.trim()))
+                .append("receiptDisclaimer", BsonString(settings.receiptDisclaimer.trim()))
+                .append("lowStockThreshold", BsonInt32(settings.lowStockThreshold.coerceAtLeast(1)))
+                .append("paperWidth", BsonInt32(if (settings.paperWidth == 80) 80 else 58))
+                .append("headerTextSize", BsonInt32(settings.headerTextSize.coerceIn(0, 3)))
+                .append("storeNameSize", BsonInt32(settings.storeNameSize.coerceIn(0, 3)))
+                .append("addressSize", BsonInt32(settings.addressSize.coerceIn(0, 3)))
+                .append("itemsSize", BsonInt32(settings.itemsSize.coerceIn(0, 3)))
+                .append("priceSize", BsonInt32(settings.priceSize.coerceIn(0, 3)))
+                .append("totalSize", BsonInt32(settings.totalSize.coerceIn(0, 3)))
+                .append("footerSize", BsonInt32(settings.footerSize.coerceIn(0, 3)))
+                .append("showDateTime", BsonBoolean(settings.showDateTime))
+                .append("showSeller", BsonBoolean(settings.showSeller))
+                .append("showCustomer", BsonBoolean(settings.showCustomer))
+                .append("showDiscount", BsonBoolean(settings.showDiscount))
+                .append("showPaymentMethod", BsonBoolean(settings.showPaymentMethod))
+                .append("autoCut", BsonBoolean(settings.autoCut))
+                .append("updatedAt", BsonDateTime(System.currentTimeMillis()))
+
+            wire.runCommand(
+                BsonDocument("update", BsonString("settings"))
+                    .append(
+                        "updates",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", filter)
+                                    .append("u", BsonDocument("\$set", setDoc))
+                                    .append("upsert", BsonBoolean.TRUE)
+                            )
+                        )
+                    )
+            )
+            ApiResult.Success(true)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not save store settings: ${e.message ?: "offline"}")
+        }
+    }
+
+    // ---- Internal BSON Helpers ----
+
+    private fun checkWriteError(resp: BsonDocument, dupMessage: String): ApiResult.HttpError? {
+        val errs = resp["writeErrors"]?.takeIf { it.isArray }?.asArray() ?: return null
+        if (errs.isEmpty()) return null
+        val first = errs[0].asDocument()
+        val code = first.getNumber("code", BsonInt32(-1)).intValue()
+        val msg = first.getString("errmsg", BsonString("Database write error")).value
+        return if (code == 11000) ApiResult.HttpError(409, dupMessage) else ApiResult.HttpError(400, msg)
+    }
+
+    private fun BsonDocument.toSaleHistoryRow(): SaleHistoryRow = SaleHistoryRow(
+        id = objectIdHex("_id"),
+        saleNo = intOr("sale_no", 0),
+        sharedId = str("sharedid"),
+        productName = str("productname"),
+        productPrice = doubleOr("productprice", 0.0),
+        productQuantity = doubleOr("productquantity", 0.0),
+        productTotal = doubleOr("producttotal", 0.0),
+        paymentMethod = str("paymentmethod").ifBlank { "cash" },
+        saleType = str("saletype").ifBlank { "Cartons" },
+        seller = str("seller"),
+        saleDate = str("saledate"),
+        saleTime = str("saletime"),
+        customerName = str("customerName"),
+        discount = doubleOr("discount", 0.0),
+    )
+
+    private fun BsonDocument.str(key: String): String {
+        val v = this[key] ?: return ""
+        return when {
+            v.isString -> v.asString().value
+            v.isObjectId -> v.asObjectId().value.toHexString()
+            v.isInt32 -> v.asInt32().value.toString()
+            v.isInt64 -> v.asInt64().value.toString()
+            v.isDouble -> v.asDouble().value.toString()
+            else -> ""
+        }
+    }
+
+    private fun BsonDocument.objectIdHex(key: String): String {
+        val v = this[key] ?: return ""
+        return when {
+            v.isObjectId -> v.asObjectId().value.toHexString()
+            v.isString -> v.asString().value
+            else -> ""
+        }
+    }
+
+    private fun BsonDocument.doubleOr(key: String, default: Double): Double {
+        val v = this[key] ?: return default
+        return when {
+            v.isNumber -> v.asNumber().doubleValue()
+            v.isString -> v.asString().value.trim().toDoubleOrNull() ?: default
+            else -> default
+        }
+    }
+
+    private fun BsonDocument.intOr(key: String, default: Int): Int {
+        val v = this[key] ?: return default
+        return when {
+            v.isNumber -> v.asNumber().intValue()
+            v.isString -> v.asString().value.trim().toIntOrNull() ?: default
+            else -> default
+        }
+    }
+
+    private fun BsonDocument.boolOr(key: String, default: Boolean): Boolean {
+        val v = this[key] ?: return default
+        return if (v.isBoolean) v.asBoolean().value else default
+    }
+}

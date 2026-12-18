@@ -121,11 +121,44 @@ class DirectMongoWireTest {
             val badLogin = repo.login("nonexistent-smoke-test@gpower.invalid", "badpass")
             assertTrue("Expected authoritative 401 on invalid login", badLogin is ApiResult.HttpError && badLogin.code == 401)
 
+            // Verify all new v1.2.0 Full CRM read queries against live Atlas mfvpos
+            val crmOps = DirectMongoCrmOps(wire)
+            val dashRes = crmOps.fetchDashboardStats(10)
+            assertTrue("Expected dashboard stats query to succeed: $dashRes", dashRes is ApiResult.Success)
+            val dash = (dashRes as ApiResult.Success).data
+
+            val tAnalyticsStart = System.currentTimeMillis()
+            val analyticsRes = crmOps.fetchAnalytics("30d", "all", "all")
+            assertTrue("Expected 30d analytics query to succeed: $analyticsRes", analyticsRes is ApiResult.Success)
+            val analytics = (analyticsRes as ApiResult.Success).data
+            val analyticsAllRes = crmOps.fetchAnalytics("all", "all", "all")
+            assertTrue("Expected All-Time analytics query to succeed: $analyticsAllRes", analyticsAllRes is ApiResult.Success)
+            val analyticsAll = (analyticsAllRes as ApiResult.Success).data
+            val analyticsMs = System.currentTimeMillis() - tAnalyticsStart
+
+            val creditsRes = crmOps.fetchCredits("all")
+            assertTrue("Expected credits query to succeed: $creditsRes", creditsRes is ApiResult.Success)
+            val credits = (creditsRes as ApiResult.Success).data
+
+            val expensesRes = crmOps.fetchExpenses("", "All")
+            assertTrue("Expected expenses query to succeed: $expensesRes", expensesRes is ApiResult.Success)
+            val expenses = (expensesRes as ApiResult.Success).data
+
+            val usersRes = crmOps.fetchUsers()
+            assertTrue("Expected users query to succeed: $usersRes", usersRes is ApiResult.Success)
+            val users = (usersRes as ApiResult.Success).data
+            assertTrue("Expected at least one user account in mfvpos", users.isNotEmpty())
+
+            assertEquals("Turkey Medium", com.gpower.pos.data.model.normalizeName("  Turkey   Medium  "))
+
             println(
                 "LIVE_DIRECT_MONGO_OK: ping=${latencyMs}ms, catalog=${items.size} items, " +
                     "customers=${(custRes as ApiResult.Success).data.size}, " +
                     "superAdmins=${sadmins.size}, " +
-                    "store=${(setRes as ApiResult.Success).data.storeName}"
+                    "store=${(setRes as ApiResult.Success).data.storeName}, " +
+                    "dashTodayRev=${dash.todayRevenue}, analytics30dReceipts=${analytics.receiptCount}, " +
+                    "analyticsAllReceipts=${analyticsAll.receiptCount} (both in ${analyticsMs}ms), " +
+                    "credits=${credits.size}, expenses=${expenses.size}, users=${users.size}"
             )
         } finally {
             wire.close()

@@ -131,6 +131,7 @@ data class StoreSettings(
     val storeAddress: String = "",
     val receiptFooter: String = "Thank you for your patronage!",
     val receiptDisclaimer: String = "",
+    val lowStockThreshold: Int = 10,
     val paperWidth: Int = 58,
     val headerTextSize: Int = 1,
     val storeNameSize: Int = 3,
@@ -147,6 +148,153 @@ data class StoreSettings(
     val autoCut: Boolean = true,
     val serverEndpoints: List<ServerEndpoint> = emptyList(),
 )
+
+data class CreditPaymentRecord(
+    val amount: Double,
+    val paymentDate: String,
+    val paymentMethod: String,
+)
+
+data class CreditRecord(
+    val id: String,
+    val customerId: String,
+    val customerName: String,
+    val saleId: String,
+    val amount: Double,
+    val amountPaid: Double,
+    val amountRemaining: Double,
+    val status: String, // pending | partial | paid
+    val saleDate: String,
+    val payments: List<CreditPaymentRecord> = emptyList(),
+)
+
+data class ExpenseRecord(
+    val id: String,
+    val description: String,
+    val amount: Double,
+    val category: String,
+    val expenseDate: String,
+    val paymentMethod: String,
+    val addedBy: String,
+    val notes: String = "",
+)
+
+data class StaffUser(
+    val id: String,
+    val email: String,
+    val firstname: String = "",
+    val lastname: String = "",
+    val phonenumber: String = "",
+    val role: String = "worker",
+    val permissions: Map<String, Boolean> = emptyMap(),
+) {
+    val displayName: String
+        get() = listOf(firstname, lastname).filter { it.isNotBlank() }.joinToString(" ").ifBlank { email }
+
+    val normalizedRole: String
+        get() {
+            val r = role.trim().lowercase(Locale.US)
+            return if (r == "super admin") "sadmin" else r.ifBlank { "worker" }
+        }
+}
+
+data class TopProductStat(
+    val name: String,
+    val quantity: Double,
+    val revenue: Double,
+    val saleType: String = "Cartons",
+)
+
+data class SellerStat(
+    val seller: String,
+    val receiptCount: Int,
+    val revenue: Double,
+)
+
+data class DashboardStats(
+    val todayRevenue: Double = 0.0,
+    val todayReceiptCount: Int = 0,
+    val todayExpenses: Double = 0.0,
+    val totalCartonUnits: Double = 0.0,
+    val lowStockItems: List<CatalogItem> = emptyList(),
+    val totalCustomers: Int = 0,
+    val pendingCreditsCount: Int = 0,
+    val totalCreditOwed: Double = 0.0,
+    val paymentBreakdown: Map<String, Double> = emptyMap(),
+)
+
+data class AnalyticsSummary(
+    val periodLabel: String = "Today",
+    val revenue: Double = 0.0,
+    val expenses: Double = 0.0,
+    val netProfit: Double = 0.0,
+    val totalDiscount: Double = 0.0,
+    val creditOwed: Double = 0.0,
+    val receiptCount: Int = 0,
+    val avgOrderValue: Double = 0.0,
+    val paymentBreakdown: Map<String, Double> = emptyMap(),
+    val topProducts: List<TopProductStat> = emptyList(),
+    val sellerLeaderboard: List<SellerStat> = emptyList(),
+)
+
+val ALL_PERMISSIONS_META: List<Pair<String, String>> = listOf(
+    "canViewDashboard" to "View Dashboard",
+    "canSell" to "Sell POS",
+    "canViewSales" to "View Sales History",
+    "canManageReceipts" to "Delete & Manage Receipts",
+    "canViewInventory" to "View Stock & Products",
+    "canManageInventory" to "Add / Edit / Delete Stock & Products",
+    "canViewCustomers" to "View Customers",
+    "canManageCustomers" to "Add / Edit / Delete Customers",
+    "canViewFinance" to "View Credits & Expenses",
+    "canManageFinance" to "Record Credit Payments & Expenses",
+    "canViewAnalytics" to "View Analytics & Reports",
+    "canManageUsers" to "Manage Users & Permissions",
+    "canManagePrinters" to "Manage Printers",
+    "canViewSettings" to "View Settings",
+)
+
+val EXPENSE_CATEGORIES: List<String> = listOf(
+    "Electricity / Fuel",
+    "Supplies",
+    "Transport / Delivery",
+    "Rent",
+    "Salaries",
+    "Maintenance",
+    "Other",
+)
+
+/** Matches lib/dateUtils.ts normalizeName: trims edges and collapses consecutive spaces. */
+fun normalizeName(raw: String): String = raw.trim().replace(Regex("\\s+"), " ")
+
+fun formatDateDMY(cal: Calendar): String {
+    return "${cal.get(Calendar.DAY_OF_MONTH)}-${cal.get(Calendar.MONTH) + 1}-${cal.get(Calendar.YEAR)}"
+}
+
+fun dateOffsetDMY(daysAgo: Int): String {
+    val cal = Calendar.getInstance()
+    cal.add(Calendar.DAY_OF_MONTH, -daysAgo)
+    return formatDateDMY(cal)
+}
+
+fun parseDateDMYToMillis(dmy: String): Long? {
+    val parts = dmy.trim().split("-")
+    if (parts.size != 3) return null
+    val d = parts[0].toIntOrNull() ?: return null
+    val m = parts[1].toIntOrNull() ?: return null
+    val y = parts[2].toIntOrNull() ?: return null
+    return runCatching {
+        Calendar.getInstance().apply {
+            set(Calendar.YEAR, y)
+            set(Calendar.MONTH, m - 1)
+            set(Calendar.DAY_OF_MONTH, d)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }.getOrNull()
+}
 
 data class SyncStatus(
     val pendingCount: Int = 0,

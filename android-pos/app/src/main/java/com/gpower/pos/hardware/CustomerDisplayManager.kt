@@ -13,8 +13,10 @@ import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.gpower.pos.R
 import com.gpower.pos.data.model.CartItem
 import com.gpower.pos.data.model.formatNaira
 import com.gpower.pos.data.model.formatQty
@@ -271,6 +273,17 @@ private class CustomerDisplayPresentation(
             is CustomerScreenState.Welcome -> {
                 storeTitleView.text = state.storeName.uppercase()
                 bodyContainer.gravity = Gravity.CENTER
+                bodyContainer.addView(
+                    ImageView(context).apply {
+                        setImageResource(R.drawable.gpower_logo)
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setBackgroundColor(Color.WHITE)
+                        setPadding(12, 12, 12, 12)
+                        layoutParams = LinearLayout.LayoutParams(124, 124).apply {
+                            bottomMargin = 16
+                        }
+                    }
+                )
                 bodyContainer.addView(
                     TextView(context).apply {
                         text = state.subtitle

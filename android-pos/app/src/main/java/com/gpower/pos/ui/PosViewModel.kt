@@ -5,15 +5,20 @@ import android.content.Context
 import com.gpower.pos.data.local.PosDatabase
 import com.gpower.pos.data.local.SessionStore
 import com.gpower.pos.data.model.ActiveServerStatus
+import com.gpower.pos.data.model.AnalyticsSummary
 import com.gpower.pos.data.model.CartItem
 import com.gpower.pos.data.model.CatalogItem
+import com.gpower.pos.data.model.CreditRecord
 import com.gpower.pos.data.model.Customer
+import com.gpower.pos.data.model.DashboardStats
+import com.gpower.pos.data.model.ExpenseRecord
 import com.gpower.pos.data.model.PaymentEntry
 import com.gpower.pos.data.model.PendingSale
 import com.gpower.pos.data.model.ReceiptData
 import com.gpower.pos.data.model.ReceiptItem
 import com.gpower.pos.data.model.SaleHistoryRow
 import com.gpower.pos.data.model.ServerEndpoint
+import com.gpower.pos.data.model.StaffUser
 import com.gpower.pos.data.model.StoreSettings
 import com.gpower.pos.data.model.SyncStatus
 import com.gpower.pos.data.model.UserSession
@@ -133,6 +138,25 @@ class PosController(
 
     private val _pendingOfflineApproval = MutableStateFlow<PendingOfflineApprovalRequest?>(null)
     val pendingOfflineApproval: StateFlow<PendingOfflineApprovalRequest?> = _pendingOfflineApproval.asStateFlow()
+
+    // ---- Full CRM Feature State Flows ----
+    private val _dashboardStats = MutableStateFlow(DashboardStats())
+    val dashboardStats: StateFlow<DashboardStats> = _dashboardStats.asStateFlow()
+
+    private val _analyticsSummary = MutableStateFlow(AnalyticsSummary())
+    val analyticsSummary: StateFlow<AnalyticsSummary> = _analyticsSummary.asStateFlow()
+
+    private val _credits = MutableStateFlow<List<CreditRecord>>(emptyList())
+    val credits: StateFlow<List<CreditRecord>> = _credits.asStateFlow()
+
+    private val _expenses = MutableStateFlow<List<ExpenseRecord>>(emptyList())
+    val expenses: StateFlow<List<ExpenseRecord>> = _expenses.asStateFlow()
+
+    private val _staffUsers = MutableStateFlow<List<StaffUser>>(emptyList())
+    val staffUsers: StateFlow<List<StaffUser>> = _staffUsers.asStateFlow()
+
+    private val _customerSales = MutableStateFlow<List<SaleHistoryRow>>(emptyList())
+    val customerSales: StateFlow<List<SaleHistoryRow>> = _customerSales.asStateFlow()
 
     init {
         // Seed initial default servers on first launch if empty
@@ -515,6 +539,7 @@ class PosController(
                     _offlineApproval.value = OfflineApprovalState()
                 }
                 loadSalesHistory(_salesDateDMY.value, "")
+                loadDashboardStats()
                 syncCustomerDisplayFromCart()
             } finally {
                 _busy.value = false
@@ -986,6 +1011,506 @@ class PosController(
             payments = payments,
         )
         printReceipt(receipt)
+    }
+
+    // ---- Full CRM Modules (Direct Standalone MongoDB Atlas) ----
+
+    fun loadDashboardStats() {
+        scope.launch {
+            val threshold = _storeSettings.value.lowStockThreshold.coerceAtLeast(1)
+            when (val res = api.crmOps.fetchDashboardStats(threshold)) {
+                is ApiResult.Success -> _dashboardStats.value = res.data
+                else -> {
+                    // Build lightweight local dashboard fallback from SQLite cache when offline
+                    val localCat = db.getCatalog()
+                    val todayRows = _salesHistory.value
+                    val payMap = mutableMapOf<String, Double>()
+                    todayRows.forEach { r ->
+                        val pm = r.paymentMethod.lowercase(Locale.US)
+                        payMap[pm] = roundCurrency((payMap[pm] ?: 0.0) + r.productTotal)
+                    }
+                    _dashboardStats.value = DashboardStats(
+                        todayRevenue = roundCurrency(todayRows.sumOf { it.productTotal }),
+                        todayReceiptCount = todayRows.map { it.sharedId }.distinct().size,
+                        todayExpenses = 0.0,
+                        totalCartonUnits = roundCurrency(localCat.filter { it.isCarton }.sumOf { it.availableQuantity ?: 0.0 }),
+                        lowStockItems = localCat.filter { it.isCarton && (it.availableQuantity ?: 0.0) <= threshold }.take(12),
+                        totalCustomers = db.getCustomers().size,
+                        paymentBreakdown = payMap,
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadAnalytics(period: String = "today", paymentFilter: String = "all", saleTypeFilter: String = "all") {
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.fetchAnalytics(period, paymentFilter, saleTypeFilter)) {
+                    is ApiResult.Success -> _analyticsSummary.value = res.data
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast("Offline — analytics requires database connection")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun deleteAndReverseReceipt(sharedId: String) {
+        if (session.value?.hasPermission("canManageReceipts") != true) {
+            showToast("You do not have permission to delete receipts")
+            return
+        }
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.reverseAndDeleteReceipt(sharedId)) {
+                    is ApiResult.Success -> {
+                        showToast("Receipt deleted & stock/customer balances safely reversed")
+                        api.syncCatalog().let { if (it is ApiResult.Success) _catalog.value = it.data }
+                        api.syncCustomers().let { if (it is ApiResult.Success) _customers.value = it.data }
+                        loadSalesHistory(_salesDateDMY.value, "")
+                        loadDashboardStats()
+                    }
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast("Need database connection to delete & reverse receipts")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    // Stock (Cartons) & Product (Kilos) CRUD
+    fun createCatalogItem(
+        isCarton: Boolean,
+        name: String,
+        price: Double,
+        quantity: Double,
+        weight: Double,
+        barcode: String,
+        onDone: (Boolean, String) -> Unit,
+    ) {
+        scope.launch {
+            _busy.value = true
+            try {
+                val actor = _session.value?.email ?: "admin"
+                val res = if (isCarton) {
+                    api.crmOps.createStock(name, price, quantity, weight, barcode, actor)
+                } else {
+                    api.crmOps.createProduct(name, price, weight, barcode, actor)
+                }
+                when (res) {
+                    is ApiResult.Success -> {
+                        api.syncCatalog().let { if (it is ApiResult.Success) _catalog.value = it.data }
+                        showToast(if (isCarton) "Stock added successfully" else "Kilo product added successfully")
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> onDone(false, res.message)
+                    is ApiResult.NetworkError -> onDone(false, res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun updateCatalogItem(
+        item: CatalogItem,
+        name: String,
+        price: Double,
+        quantity: Double,
+        weight: Double,
+        barcode: String,
+        onDone: (Boolean, String) -> Unit,
+    ) {
+        scope.launch {
+            _busy.value = true
+            try {
+                val res = if (item.isCarton) {
+                    api.crmOps.updateStock(item.id, name, price, quantity, weight, barcode)
+                } else {
+                    api.crmOps.updateProduct(item.id, name, price, weight, barcode)
+                }
+                when (res) {
+                    is ApiResult.Success -> {
+                        api.syncCatalog().let { if (it is ApiResult.Success) _catalog.value = it.data }
+                        showToast("Updated ${name.trim()}")
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> onDone(false, res.message)
+                    is ApiResult.NetworkError -> onDone(false, res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun deleteCatalogItem(item: CatalogItem) {
+        scope.launch {
+            _busy.value = true
+            try {
+                val res = if (item.isCarton) api.crmOps.deleteStock(item.id) else api.crmOps.deleteProduct(item.id)
+                when (res) {
+                    is ApiResult.Success -> {
+                        api.syncCatalog().let { if (it is ApiResult.Success) _catalog.value = it.data }
+                        showToast("Deleted ${item.name}")
+                    }
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast(res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    // Customers CRUD & History
+    fun createCustomer(name: String, phone: String, email: String, address: String, onDone: (Boolean, String) -> Unit) {
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.createCustomer(name, phone, email, address)) {
+                    is ApiResult.Success -> {
+                        api.syncCustomers().let { if (it is ApiResult.Success) _customers.value = it.data }
+                        showToast("Customer added")
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> onDone(false, res.message)
+                    is ApiResult.NetworkError -> onDone(false, res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun updateCustomer(id: String, name: String, phone: String, email: String, address: String, onDone: (Boolean, String) -> Unit) {
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.updateCustomer(id, name, phone, email, address)) {
+                    is ApiResult.Success -> {
+                        api.syncCustomers().let { if (it is ApiResult.Success) _customers.value = it.data }
+                        showToast("Customer updated")
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> onDone(false, res.message)
+                    is ApiResult.NetworkError -> onDone(false, res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun deleteCustomer(id: String, name: String) {
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.deleteCustomer(id)) {
+                    is ApiResult.Success -> {
+                        api.syncCustomers().let { if (it is ApiResult.Success) _customers.value = it.data }
+                        showToast("Deleted customer $name")
+                    }
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast(res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun loadCustomerSales(customerId: String, customerName: String) {
+        _customerSales.value = emptyList()
+        scope.launch {
+            when (val res = api.crmOps.fetchCustomerSales(customerId, customerName)) {
+                is ApiResult.Success -> _customerSales.value = res.data
+                is ApiResult.HttpError -> showToast(res.message)
+                is ApiResult.NetworkError -> showToast(res.message)
+            }
+        }
+    }
+
+    // Credits & Debt Collection
+    fun loadCredits(statusFilter: String = "all") {
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.fetchCredits(statusFilter)) {
+                    is ApiResult.Success -> _credits.value = res.data
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast("Offline — credits require database connection")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun recordCreditPayment(creditId: String, amount: Double, method: String, statusFilter: String, onDone: (Boolean, String) -> Unit) {
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.recordCreditPayment(creditId, amount, method)) {
+                    is ApiResult.Success -> {
+                        showToast("Recorded ${formatNaira(amount)} payment")
+                        loadCredits(statusFilter)
+                        loadDashboardStats()
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> onDone(false, res.message)
+                    is ApiResult.NetworkError -> onDone(false, res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    // Expenses CRUD
+    fun loadExpenses(dateDMY: String = "", category: String = "All") {
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.fetchExpenses(dateDMY, category)) {
+                    is ApiResult.Success -> _expenses.value = res.data
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast("Offline — expenses require database connection")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun createExpense(
+        description: String,
+        amount: Double,
+        category: String,
+        expenseDate: String,
+        paymentMethod: String,
+        notes: String,
+        onDone: (Boolean, String) -> Unit,
+    ) {
+        scope.launch {
+            _busy.value = true
+            try {
+                val addedBy = _session.value?.email ?: "admin"
+                when (val res = api.crmOps.createExpense(description, amount, category, expenseDate, paymentMethod, addedBy, notes)) {
+                    is ApiResult.Success -> {
+                        showToast("Expense saved")
+                        loadExpenses()
+                        loadDashboardStats()
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> onDone(false, res.message)
+                    is ApiResult.NetworkError -> onDone(false, res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun deleteExpense(id: String) {
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.deleteExpense(id)) {
+                    is ApiResult.Success -> {
+                        showToast("Expense deleted")
+                        loadExpenses()
+                        loadDashboardStats()
+                    }
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast(res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    // Users & Permissions
+    fun loadUsers() {
+        if (_session.value?.hasPermission("canManageUsers") != true) {
+            showToast("Permission required to view staff")
+            return
+        }
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.fetchUsers()) {
+                    is ApiResult.Success -> _staffUsers.value = res.data
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast("Offline — user management requires database connection")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun createStaffUser(
+        email: String,
+        password: String,
+        firstname: String,
+        lastname: String,
+        phone: String,
+        role: String,
+        permissions: Map<String, Boolean>,
+        onDone: (Boolean, String) -> Unit,
+    ) {
+        val actor = _session.value
+        if (actor?.hasPermission("canManageUsers") != true) {
+            onDone(false, "Permission required to create staff")
+            return
+        }
+        val normRole = role.trim().lowercase(Locale.US)
+        if (!actor.isSuperAdmin && (normRole == "sadmin" || normRole == "super admin")) {
+            onDone(false, "Only a Super Admin can create Super Admin accounts")
+            return
+        }
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.createUser(email, password, firstname, lastname, phone, role, permissions)) {
+                    is ApiResult.Success -> {
+                        showToast("User created")
+                        loadUsers()
+                        api.syncSuperAdminsForOfflineApproval()
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> onDone(false, res.message)
+                    is ApiResult.NetworkError -> onDone(false, res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun updateStaffUser(
+        id: String,
+        firstname: String,
+        lastname: String,
+        phone: String,
+        role: String,
+        newPassword: String,
+        onDone: (Boolean, String) -> Unit,
+    ) {
+        val actor = _session.value
+        if (actor?.hasPermission("canManageUsers") != true) {
+            onDone(false, "Permission required to edit staff")
+            return
+        }
+        val normRole = role.trim().lowercase(Locale.US)
+        if (!actor.isSuperAdmin && (normRole == "sadmin" || normRole == "super admin")) {
+            onDone(false, "Only a Super Admin can assign Super Admin role")
+            return
+        }
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.updateUser(id, firstname, lastname, phone, role, newPassword)) {
+                    is ApiResult.Success -> {
+                        showToast("User updated")
+                        loadUsers()
+                        api.syncSuperAdminsForOfflineApproval()
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> onDone(false, res.message)
+                    is ApiResult.NetworkError -> onDone(false, res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun saveStaffPermissions(userId: String, permissions: Map<String, Boolean>, onDone: (Boolean) -> Unit) {
+        if (_session.value?.hasPermission("canManageUsers") != true) {
+            showToast("Permission required to update permissions")
+            onDone(false)
+            return
+        }
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.updateUserPermissions(userId, permissions)) {
+                    is ApiResult.Success -> {
+                        showToast("Permissions saved")
+                        loadUsers()
+                        onDone(true)
+                    }
+                    is ApiResult.HttpError -> { showToast(res.message); onDone(false) }
+                    is ApiResult.NetworkError -> { showToast(res.message); onDone(false) }
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun deleteStaffUser(user: StaffUser) {
+        val actor = _session.value
+        if (actor?.hasPermission("canManageUsers") != true) {
+            showToast("Permission required to delete staff")
+            return
+        }
+        if (user.id == actor.id) {
+            showToast("You cannot delete your own active account")
+            return
+        }
+        if (!actor.isSuperAdmin && user.normalizedRole == "sadmin") {
+            showToast("Only a Super Admin can delete a Super Admin account")
+            return
+        }
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.deleteUser(user.id)) {
+                    is ApiResult.Success -> {
+                        showToast("Deleted user ${user.displayName}")
+                        loadUsers()
+                    }
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast(res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    // Store & Receipt Settings (Super Admin)
+    fun saveStoreSettings(updated: StoreSettings) {
+        if (_session.value?.isSuperAdmin != true) {
+            showToast("Only Super Admins can update store settings")
+            return
+        }
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.updateStoreSettings(updated)) {
+                    is ApiResult.Success -> {
+                        sessionStore.saveStoreSettings(updated)
+                        _storeSettings.value = updated
+                        syncCustomerDisplayFromCart()
+                        showToast("Store & receipt settings saved to database!")
+                    }
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast("Offline — settings require database connection")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
     }
 
     // ---- NFC & Updates ----

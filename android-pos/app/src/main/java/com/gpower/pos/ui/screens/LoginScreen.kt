@@ -1,6 +1,7 @@
 package com.gpower.pos.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -49,6 +50,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -56,6 +59,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.BuildConfig
+import com.gpower.pos.R
 import com.gpower.pos.ui.PosController
 import com.gpower.pos.ui.theme.GpowerAmber
 import com.gpower.pos.ui.theme.GpowerBlue
@@ -93,32 +97,33 @@ fun LoginScreen(controller: PosController) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(68.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(GpowerBlue),
-            contentAlignment = Alignment.Center,
+        Surface(
+            modifier = Modifier.size(84.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = Color.White,
+            shadowElevation = 8.dp,
         ) {
-            Icon(
-                imageVector = Icons.Default.Storefront,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(36.dp),
+            Image(
+                painter = painterResource(id = R.drawable.gpower_logo),
+                contentDescription = "Gpower CRM Logo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(8.dp),
             )
         }
 
         Spacer(Modifier.height(14.dp))
 
         Text(
-            text = "GPOWER POS",
+            text = "Gpower CRM",
             color = Color.White,
             fontSize = 26.sp,
             fontWeight = FontWeight.ExtraBold,
-            letterSpacing = 1.sp,
+            letterSpacing = 0.5.sp,
         )
         Text(
-            text = "Sign in to start selling",
+            text = "Sign in to your account",
             color = Color(0xFF94A3B8),
             fontSize = 14.sp,
         )

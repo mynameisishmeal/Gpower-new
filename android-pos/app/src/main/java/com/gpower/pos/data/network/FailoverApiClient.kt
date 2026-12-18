@@ -12,6 +12,7 @@ import com.gpower.pos.data.model.ServerEndpoint
 import com.gpower.pos.data.model.StoreSettings
 import com.gpower.pos.data.model.UserSession
 import com.gpower.pos.data.model.roundCurrency
+import com.gpower.pos.data.mongo.DirectMongoCrmOps
 import com.gpower.pos.data.mongo.DirectMongoRepository
 import com.gpower.pos.data.mongo.DirectMongoWireClient
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +70,7 @@ class FailoverApiClient(
 
     val directWire = DirectMongoWireClient(uriProvider = { sessionStore.getEffectiveMongoUri() })
     val directRepo = DirectMongoRepository(directWire)
+    val crmOps = DirectMongoCrmOps(directWire)
 
     private val lanProbeClient = OkHttpClient.Builder()
         .connectTimeout(2500, TimeUnit.MILLISECONDS)

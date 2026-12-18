@@ -247,6 +247,7 @@ class DirectMongoRepository(
                 storeAddress = doc.str("storeAddress"),
                 receiptFooter = doc.str("receiptFooter").ifBlank { "Thank you for your patronage!" },
                 receiptDisclaimer = doc.str("receiptDisclaimer"),
+                lowStockThreshold = doc.intOr("lowStockThreshold", 10),
                 paperWidth = doc.intOr("paperWidth", 58),
                 headerTextSize = doc.intOr("headerTextSize", 1),
                 storeNameSize = doc.intOr("storeNameSize", 3),
@@ -901,7 +902,8 @@ class DirectMongoRepository(
             }
 
             // 10. Complete idempotency lock
-            if (claimedLockId != null) {
+            val lockId = claimedLockId
+            if (lockId != null) {
                 lockCompleted = true
                 val savedResponse = BsonDocument()
                     .append("sharedId", BsonString(sharedId))
@@ -920,7 +922,7 @@ class DirectMongoRepository(
                                 "updates",
                                 BsonArray(
                                     listOf(
-                                        BsonDocument("q", BsonDocument("_id", BsonString(claimedLockId!!)))
+                                        BsonDocument("q", BsonDocument("_id", BsonString(lockId)))
                                             .append(
                                                 "u",
                                                 BsonDocument(

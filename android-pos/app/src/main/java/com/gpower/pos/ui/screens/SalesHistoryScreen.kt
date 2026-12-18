@@ -1,6 +1,7 @@
 package com.gpower.pos.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudUpload
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -30,6 +33,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gpower.pos.data.model.dateOffsetDMY
 import com.gpower.pos.data.model.formatNaira
 import com.gpower.pos.data.model.formatQty
 import com.gpower.pos.data.model.roundCurrency
@@ -63,12 +68,25 @@ fun SalesHistoryScreen(controller: PosController) {
     val dateDMY by controller.salesDateDMY.collectAsState()
     val pendingSales by controller.pendingSales.collectAsState()
     val syncStatus by controller.syncStatus.collectAsState()
+    val session by controller.session.collectAsState()
 
     var activeTab by remember { mutableStateOf("today") } // today | offline
     var search by remember { mutableStateOf("") }
+    var paymentFilter by remember { mutableStateOf("all") }
+    var deleteConfirmSharedId by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
-    val groupedReceipts = remember(history) {
-        history.groupBy { it.sharedId }.entries.toList()
+    val canManageReceipts = session?.hasPermission("canManageReceipts") == true
+
+    val filteredHistory = remember(history, paymentFilter) {
+        if (paymentFilter == "all") history
+        else history.filter { it.paymentMethod.equals(paymentFilter, ignoreCase = true) }
+    }
+
+    val groupedReceipts = remember(filteredHistory) {
+        filteredHistory.groupBy { it.sharedId }.entries.toList()
+    }
+    val filteredTotal = remember(filteredHistory) {
+        roundCurrency(filteredHistory.sumOf { it.productTotal })
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -94,6 +112,30 @@ fun SalesHistoryScreen(controller: PosController) {
 
             if (activeTab == "today") {
                 Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(
+                        todayDMY() to "Today",
+                        dateOffsetDMY(1) to "Yesterday",
+                        dateOffsetDMY(2) to "2 Days Ago",
+                    ).forEach { (d, lbl) ->
+                        FilterChip(
+                            selected = dateDMY == d,
+                            onClick = { controller.loadSalesHistory(d, search) },
+                            label = { Text(lbl, fontSize = 11.sp) },
+                        )
+                    }
+                    listOf("all" to "All Pay", "cash" to "Cash", "transfer" to "Transfer", "card" to "Card", "credit" to "Credit").forEach { (m, lbl) ->
+                        FilterChip(
+                            selected = paymentFilter == m,
+                            onClick = { paymentFilter = m },
+                            label = { Text(lbl, fontSize = 11.sp) },
+                        )
+                    }
+                }
+
+                Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -112,6 +154,7 @@ fun SalesHistoryScreen(controller: PosController) {
                     }
                     IconButton(onClick = {
                         search = ""
+                        paymentFilter = "all"
                         controller.loadSalesHistory(todayDMY(), "")
                     }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Reset Today")
@@ -130,7 +173,7 @@ fun SalesHistoryScreen(controller: PosController) {
                     ) {
                         Text("Date: $dateDMY", fontWeight = FontWeight.SemiBold, color = GpowerNavy)
                         Text(
-                            text = "Total: ${formatNaira(historyTotal)}",
+                            text = "Total: ${formatNaira(if (paymentFilter == "all") historyTotal else filteredTotal)}",
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 16.sp,
                             color = GpowerEmerald,
@@ -222,11 +265,24 @@ fun SalesHistoryScreen(controller: PosController) {
                                     color = GpowerNavy,
                                 )
                             }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            ) {
+                                if (canManageReceipts && !sharedId.startsWith("offline:")) {
+                                    OutlinedButton(
+                                        onClick = { deleteConfirmSharedId = sharedId to first.saleNo },
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GpowerRed),
+                                    ) {
+                                        Icon(Icons.Default.Delete, contentDescription = null)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Delete")
+                                    }
+                                }
                                 OutlinedButton(onClick = { controller.reprintHistoryReceipt(sharedId) }) {
                                     Icon(Icons.Default.Print, contentDescription = null)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Reprint on Z108")
+                                    Text("Reprint")
                                 }
                             }
                         }
@@ -301,5 +357,33 @@ fun SalesHistoryScreen(controller: PosController) {
                 }
             }
         }
+    }
+
+    if (deleteConfirmSharedId != null) {
+        val (sid, sNo) = deleteConfirmSharedId!!
+        AlertDialog(
+            onDismissRequest = { deleteConfirmSharedId = null },
+            title = { Text("Delete & Reverse Receipt #$sNo?", fontWeight = FontWeight.Bold, color = GpowerRed) },
+            text = {
+                Text(
+                    "This will permanently delete Receipt #$sNo, restore deducted stock quantities, reverse customer purchase totals, and remove any unpaid linked credit. Receipts with recorded credit payments are protected.",
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = GpowerRed),
+                    onClick = {
+                        deleteConfirmSharedId = null
+                        controller.deleteAndReverseReceipt(sid)
+                    },
+                ) {
+                    Text("Delete & Reverse")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmSharedId = null }) { Text("Cancel") }
+            },
+        )
     }
 }
