@@ -82,6 +82,7 @@ fun LoginScreen(controller: PosController) {
     var adminServerUrl by remember(servers) {
         mutableStateOf(servers.firstOrNull()?.url ?: "")
     }
+    var adminMongoUri by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
@@ -223,7 +224,11 @@ fun LoginScreen(controller: PosController) {
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (activeServer.isOnline) "Terminal Ready" else "Connecting to Store...",
+                    text = when {
+                        activeServer.isOnline -> "Terminal Ready"
+                        controller.hasOfflineCredentials() -> "Offline Mode Ready"
+                        else -> "Connecting..."
+                    },
                     color = Color(0xFFCBD5E1),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -253,14 +258,22 @@ fun LoginScreen(controller: PosController) {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Normally the terminal auto-detects your shop PC on Wi-Fi. Only use this if bootstrapping a remote/cloud terminal.",
+                        "Direct Cloud Database is ${if (controller.isDirectDbConfigured()) "configured (works even if all servers are off)" else "not configured yet"}.",
                         fontSize = 12.sp,
                         color = Color(0xFF64748B),
                     )
                     OutlinedTextField(
+                        value = adminMongoUri,
+                        onValueChange = { adminMongoUri = it },
+                        label = { Text("Direct MongoDB URI (optional override)") },
+                        placeholder = { Text("mongodb://... or mongodb+srv://...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
                         value = adminServerUrl,
                         onValueChange = { adminServerUrl = it },
-                        label = { Text("Server URL (optional)") },
+                        label = { Text("Backup Server URL (optional)") },
                         placeholder = { Text("https://your-store.vercel.app") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
@@ -270,12 +283,16 @@ fun LoginScreen(controller: PosController) {
             confirmButton = {
                 Button(
                     onClick = {
+                        if (adminMongoUri.isNotBlank()) {
+                            controller.saveDirectMongoUriOverride(adminMongoUri)
+                            adminMongoUri = ""
+                        }
                         if (adminServerUrl.isNotBlank()) {
                             controller.addOrUpdateQuickServer(adminServerUrl)
                         }
                         scope.launch { controller.api.selectBestServer() }
                         showAdminSetup = false
-                        controller.showToast("Server configuration updated")
+                        controller.showToast("Connection settings updated")
                     }
                 ) {
                     Text("Save & Reconnect")

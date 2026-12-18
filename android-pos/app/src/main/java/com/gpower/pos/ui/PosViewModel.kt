@@ -21,6 +21,7 @@ import com.gpower.pos.data.model.currentDateTimeDisplay
 import com.gpower.pos.data.model.formatNaira
 import com.gpower.pos.data.model.roundCurrency
 import com.gpower.pos.data.model.todayDMY
+import com.gpower.pos.data.mongo.DirectMongoRepository
 import com.gpower.pos.data.network.ApiResult
 import com.gpower.pos.data.network.FailoverApiClient
 import com.gpower.pos.data.sync.OfflineSyncManager
@@ -43,7 +44,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
+
+data class OfflineApprovalState(
+    val approved: Boolean = false,
+    val approvedBy: String = "",
+    val approvedAt: Long = 0L,
+)
+
+data class PendingOfflineApprovalRequest(
+    val payments: List<PaymentEntry>,
+    val total: Double,
+    val itemCount: Int,
+    val onSuccess: (ReceiptData) -> Unit,
+)
 
 class PosController(
     context: Context,
@@ -111,6 +128,12 @@ class PosController(
     private val _pairedPrinters = MutableStateFlow<List<PairedPrinterInfo>>(emptyList())
     val pairedPrinters: StateFlow<List<PairedPrinterInfo>> = _pairedPrinters.asStateFlow()
 
+    private val _offlineApproval = MutableStateFlow(OfflineApprovalState())
+    val offlineApproval: StateFlow<OfflineApprovalState> = _offlineApproval.asStateFlow()
+
+    private val _pendingOfflineApproval = MutableStateFlow<PendingOfflineApprovalRequest?>(null)
+    val pendingOfflineApproval: StateFlow<PendingOfflineApprovalRequest?> = _pendingOfflineApproval.asStateFlow()
+
     init {
         // Seed initial default servers on first launch if empty
         if (_servers.value.isEmpty() && sessionStore.activeServerUrl.isNotBlank()) {
@@ -126,6 +149,22 @@ class PosController(
             )
             db.saveServerEndpoints(seed)
             _servers.value = seed
+        }
+        syncManager.onBackOnlineSynced = { syncedCount ->
+            scope.launch {
+                val hadApproval = _offlineApproval.value.approved
+                if (hadApproval) {
+                    _offlineApproval.value = OfflineApprovalState()
+                }
+                if (syncedCount > 0) {
+                    _catalog.value = db.getCatalog()
+                    loadSalesHistory(_salesDateDMY.value, "")
+                    showToast("Network restored! Synced $syncedCount offline sale(s) online.")
+                } else if (hadApproval) {
+                    refreshAllData()
+                    showToast("Back online — switched from Offline Mode to live database.")
+                }
+            }
         }
         syncManager.start()
         refreshPairedPrinters()
@@ -205,15 +244,59 @@ class PosController(
         saveServers(existing)
     }
 
+    fun hasOfflineCredentials(): Boolean = db.hasCachedUsers()
+
+    fun isDirectDbConfigured(): Boolean = api.isDirectDbConfigured()
+
+    fun testDirectDb() {
+        scope.launch {
+            _busy.value = true
+            try {
+                val (ok, latency) = api.probeDirectDb()
+                if (ok) {
+                    showToast("Direct Database connected (${latency}ms) — works even if all servers are off!")
+                } else {
+                    showToast("Could not reach Direct Database right now — check internet or DB address")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun setDirectDbEnabled(enabled: Boolean) {
+        sessionStore.directDbEnabled = enabled
+        api.closeDirectConnection()
+        scope.launch {
+            api.selectBestServer()
+            showToast(if (enabled) "Direct Standalone Database turned ON" else "Direct Standalone Database turned OFF")
+        }
+    }
+
+    fun saveDirectMongoUriOverride(uri: String) {
+        sessionStore.mongoUriOverride = uri.trim()
+        api.closeDirectConnection()
+        scope.launch {
+            val status = api.selectBestServer()
+            if (status.isOnline) {
+                showToast("Database connection saved & verified (${status.latencyMs}ms)")
+            } else {
+                showToast("Database connection saved — will connect when online")
+            }
+        }
+    }
+
     fun testAllServers() {
         scope.launch {
+            val (dbOk, dbMs) = if (api.isDirectDbConfigured()) api.probeDirectDb() else (false to 0L)
             val updated = _servers.value.map { ep ->
                 val (online, latency) = api.probeServer(ep.url)
                 ep.copy(isOnline = online, lastLatencyMs = latency)
             }
             _servers.value = updated
             api.selectBestServer()
-            showToast("Server health check complete")
+            val msg = if (dbOk) "Direct DB online (${dbMs}ms) & backup check complete" else "Connection check complete"
+            showToast(msg)
         }
     }
 
@@ -265,14 +348,21 @@ class PosController(
                 when (val res = api.login(email, password)) {
                     is ApiResult.Success -> {
                         _session.value = res.data
-                        refreshAllData()
-                        onDone(true, "Welcome, ${res.data.displayName}")
+                        val isOfflineLogin = res.servedBy?.type == "offline"
+                        if (isOfflineLogin) {
+                            _catalog.value = db.getCatalog()
+                            _customers.value = db.getCustomers()
+                            loadSalesHistory(_salesDateDMY.value, "")
+                            syncCustomerDisplayFromCart()
+                            onDone(true, "Welcome, ${res.data.displayName} (Offline Mode)")
+                        } else {
+                            refreshAllData()
+                            syncManager.triggerSyncNow()
+                            onDone(true, "Welcome, ${res.data.displayName}")
+                        }
                     }
                     is ApiResult.HttpError -> onDone(false, res.message)
-                    is ApiResult.NetworkError -> onDone(
-                        false,
-                        "Unable to reach Gpower server. Make sure the shop PC or Wi-Fi is on, or contact a Super Admin."
-                    )
+                    is ApiResult.NetworkError -> onDone(false, res.message)
                 }
             } finally {
                 _busy.value = false
@@ -283,8 +373,110 @@ class PosController(
     fun logout() {
         sessionStore.clearSession()
         _session.value = null
+        _offlineApproval.value = OfflineApprovalState()
+        _pendingOfflineApproval.value = null
         clearCart()
         customerDisplay.updateState(CustomerScreenState.Welcome(_storeSettings.value.storeName))
+    }
+
+    // ---- Super Admin Offline Selling Approval ----
+
+    fun requestOfflineApprovalStandalone() {
+        _pendingOfflineApproval.value = PendingOfflineApprovalRequest(
+            payments = emptyList(),
+            total = cartTotal(),
+            itemCount = _cart.value.size,
+            onSuccess = {},
+        )
+    }
+
+    fun dismissOfflineApprovalDialog() {
+        _pendingOfflineApproval.value = null
+    }
+
+    fun revokeOfflineApproval() {
+        _offlineApproval.value = OfflineApprovalState()
+        showToast("Offline selling locked — Super Admin approval required when offline")
+    }
+
+    /**
+     * Approves offline selling when the currently signed-in user is already a Super Admin.
+     * Immediately completes the waiting offline sale if one triggered the prompt.
+     */
+    fun approveOfflineAsCurrentSuperAdmin() {
+        val current = _session.value
+        if (current == null || !current.isSuperAdmin) {
+            showToast("Super Admin approval required")
+            return
+        }
+        val req = _pendingOfflineApproval.value
+        _offlineApproval.value = OfflineApprovalState(
+            approved = true,
+            approvedBy = current.displayName.ifBlank { current.email },
+            approvedAt = System.currentTimeMillis(),
+        )
+        _pendingOfflineApproval.value = null
+        if (req != null && req.payments.isNotEmpty()) {
+            saveCurrentCartAsOfflineSale(req.payments, req.onSuccess)
+        } else {
+            showToast("Offline selling approved. Sales will auto-sync as soon as network returns.")
+        }
+    }
+
+    /**
+     * Verifies a Super Admin's email + password offline (against bcrypt-cached Super Admin hashes)
+     * to authorize offline selling on a cashier's terminal during an outage.
+     */
+    fun verifyAndApproveOfflineSelling(
+        adminEmail: String,
+        adminPassword: String,
+        onResult: (ok: Boolean, error: String) -> Unit,
+    ) {
+        val cleanEmail = adminEmail.trim().lowercase(Locale.US)
+        if (cleanEmail.isBlank() || adminPassword.isEmpty()) {
+            onResult(false, "Enter Super Admin email and password")
+            return
+        }
+        scope.launch(Dispatchers.Default) {
+            val cached = db.findCachedUser(cleanEmail)
+            if (cached == null) {
+                scope.launch {
+                    onResult(
+                        false,
+                        "Super Admin account not found in offline cache. Sign in online once to sync Super Admin accounts."
+                    )
+                }
+                return@launch
+            }
+            val roleNorm = cached.role.trim().lowercase(Locale.US)
+            if (roleNorm != "sadmin" && roleNorm != "super admin") {
+                scope.launch {
+                    onResult(false, "Only a Super Admin account can approve offline selling")
+                }
+                return@launch
+            }
+            val valid = DirectMongoRepository.verifyPassword(adminPassword, cached.passwordHash).first
+            scope.launch {
+                if (!valid) {
+                    onResult(false, "Incorrect Super Admin password")
+                    return@launch
+                }
+                val approverName = "${cached.firstname} ${cached.lastname}".trim().ifBlank { cached.email }
+                val req = _pendingOfflineApproval.value
+                _offlineApproval.value = OfflineApprovalState(
+                    approved = true,
+                    approvedBy = approverName,
+                    approvedAt = System.currentTimeMillis(),
+                )
+                _pendingOfflineApproval.value = null
+                onResult(true, "")
+                if (req != null && req.payments.isNotEmpty()) {
+                    saveCurrentCartAsOfflineSale(req.payments, req.onSuccess)
+                } else {
+                    showToast("Offline selling approved by $approverName. Will auto-sync when network returns.")
+                }
+            }
+        }
     }
 
     // ---- Data Refresh ----
@@ -316,6 +508,11 @@ class PosController(
                 when (val custRes = api.syncCustomers()) {
                     is ApiResult.Success -> _customers.value = custRes.data
                     else -> _customers.value = db.getCustomers()
+                }
+                // Pre-cache Super Admin bcrypt hashes so any Super Admin can approve offline sales during an outage
+                api.syncSuperAdminsForOfflineApproval()
+                if (activeServer.value.isOnline && _offlineApproval.value.approved) {
+                    _offlineApproval.value = OfflineApprovalState()
                 }
                 loadSalesHistory(_salesDateDMY.value, "")
                 syncCustomerDisplayFromCart()
@@ -439,10 +636,11 @@ class PosController(
                 when (val res = api.generateBarcodeForItem(item.id, item.type)) {
                     is ApiResult.Success -> {
                         _catalog.value = db.getCatalog()
-                        showToast("Assigned barcode ${res.data} to ${item.name}")
+                        val suffix = if (res.servedBy?.type == "offline") " (saved offline — will sync)" else ""
+                        showToast("Assigned barcode ${res.data} to ${item.name}$suffix")
                     }
                     is ApiResult.HttpError -> showToast(res.message)
-                    is ApiResult.NetworkError -> showToast("Need server connection to generate unique barcode")
+                    is ApiResult.NetworkError -> showToast("Could not generate barcode right now")
                 }
             } finally {
                 _busy.value = false
@@ -512,7 +710,13 @@ class PosController(
                             total = total,
                             payments = payments,
                         )
+                        if (_offlineApproval.value.approved) {
+                            _offlineApproval.value = OfflineApprovalState()
+                        }
                         finalizeSaleLocally(items, receipt)
+                        if (db.getAllPendingSales().isNotEmpty()) {
+                            syncManager.triggerSyncNow()
+                        }
                         val hostLabel = res.servedBy?.name ?: "Server"
                         showToast("Sale #${r.saleNo} saved via $hostLabel")
                         onSuccess(receipt)
@@ -524,50 +728,78 @@ class PosController(
                     }
 
                     is ApiResult.NetworkError -> {
-                        // All failover servers unreachable -> save durably to SQLite queue for auto-sync!
-                        val receipt = ReceiptData(
-                            saleNo = null,
-                            sharedId = "",
-                            clientRequestId = clientRequestId,
-                            isOfflineQueued = true,
-                            dateTime = currentDateTimeDisplay(),
-                            seller = seller,
-                            customerName = customer,
-                            items = items.map {
-                                ReceiptItem(it.item.name, it.item.type, it.item.price, it.quantity, it.lineTotal)
-                            },
-                            subtotal = subtotal,
-                            discount = disc,
-                            total = total,
-                            payments = payments,
-                        )
-                        val summaryJson = JSONObject().apply {
-                            put("total", total)
-                            put("customer", customer)
-                            put("items", items.size)
-                            put("time", receipt.dateTime)
-                        }.toString()
-                        db.enqueuePendingSale(
-                            PendingSale(
-                                clientRequestId = clientRequestId,
-                                payloadJson = payloadJson,
-                                receiptSummaryJson = summaryJson,
-                                totalAmount = total,
+                        // Database & servers are unreachable -> require Super Admin approval before offline selling!
+                        if (_offlineApproval.value.approved) {
+                            saveCurrentCartAsOfflineSale(payments, onSuccess)
+                        } else {
+                            _pendingOfflineApproval.value = PendingOfflineApprovalRequest(
+                                payments = payments,
+                                total = total,
                                 itemCount = items.size,
-                                customerName = customer,
-                                createdAt = System.currentTimeMillis(),
+                                onSuccess = onSuccess,
                             )
-                        )
-                        syncManager.refreshQueueCounts()
-                        finalizeSaleLocally(items, receipt)
-                        showToast("Offline: Sale queued locally & will auto-sync when online")
-                        onSuccess(receipt)
+                            showToast("Server/database unreachable — Super Admin approval required to sell offline")
+                        }
                     }
                 }
             } finally {
                 _busy.value = false
             }
         }
+    }
+
+    private fun saveCurrentCartAsOfflineSale(
+        payments: List<PaymentEntry>,
+        onSuccess: (ReceiptData) -> Unit,
+    ) {
+        val items = _cart.value
+        if (items.isEmpty()) return
+        val subtotal = cartSubtotal()
+        val disc = _discount.value
+        val total = cartTotal()
+        val customer = _selectedCustomer.value.trim()
+        val seller = _session.value?.email ?: "cashier"
+        val clientRequestId = "z108-${UUID.randomUUID()}"
+        val payloadJson = api.buildSalePayloadJson(items, payments, disc, customer, clientRequestId)
+
+        val receipt = ReceiptData(
+            saleNo = null,
+            sharedId = "",
+            clientRequestId = clientRequestId,
+            isOfflineQueued = true,
+            dateTime = currentDateTimeDisplay(),
+            seller = seller,
+            customerName = customer,
+            items = items.map {
+                ReceiptItem(it.item.name, it.item.type, it.item.price, it.quantity, it.lineTotal)
+            },
+            subtotal = subtotal,
+            discount = disc,
+            total = total,
+            payments = payments,
+        )
+        val summaryJson = JSONObject().apply {
+            put("total", total)
+            put("customer", customer)
+            put("items", items.size)
+            put("time", receipt.dateTime)
+        }.toString()
+        db.enqueuePendingSale(
+            PendingSale(
+                clientRequestId = clientRequestId,
+                payloadJson = payloadJson,
+                receiptSummaryJson = summaryJson,
+                totalAmount = total,
+                itemCount = items.size,
+                customerName = customer,
+                createdAt = System.currentTimeMillis(),
+            )
+        )
+        syncManager.refreshQueueCounts()
+        finalizeSaleLocally(items, receipt)
+        loadSalesHistory(_salesDateDMY.value, "")
+        showToast("Offline sale saved — will sync automatically as soon as network returns")
+        onSuccess(receipt)
     }
 
     private fun finalizeSaleLocally(items: List<CartItem>, receipt: ReceiptData) {
@@ -647,14 +879,83 @@ class PosController(
     fun loadSalesHistory(dateDMY: String = _salesDateDMY.value, search: String = "") {
         _salesDateDMY.value = dateDMY
         scope.launch {
-            when (val res = api.fetchSales(dateDMY, search)) {
-                is ApiResult.Success -> {
-                    _salesHistory.value = res.data.first
-                    _salesHistoryTotal.value = res.data.second
+            val remoteOrCached: List<SaleHistoryRow> = when (val res = api.fetchSales(dateDMY, search)) {
+                is ApiResult.Success -> res.data.first
+                else -> db.getCachedSalesForDate(dateDMY, search)
+            }
+            val offlineRows = if (dateDMY == todayDMY()) {
+                buildTodayPendingSaleRows(search)
+            } else {
+                emptyList()
+            }
+            val merged = offlineRows + remoteOrCached
+            _salesHistory.value = merged
+            _salesHistoryTotal.value = roundCurrency(merged.sumOf { it.productTotal })
+        }
+    }
+
+    private fun buildTodayPendingSaleRows(search: String): List<SaleHistoryRow> {
+        val q = search.trim().lowercase(Locale.US)
+        val today = todayDMY()
+        val rows = mutableListOf<SaleHistoryRow>()
+        val timeFmt = SimpleDateFormat("h:mm:ss a", Locale.US)
+        val seller = _session.value?.email ?: "cashier"
+
+        for (ps in db.getAllPendingSales().sortedByDescending { it.createdAt }) {
+            val payload = runCatching { JSONObject(ps.payloadJson) }.getOrNull() ?: continue
+            val dataArr = payload.optJSONArray("data") ?: continue
+            val payArr = payload.optJSONArray("paymentDetails")
+            val primaryMethod = payArr?.optJSONObject(0)?.optString("method", "cash") ?: "cash"
+            val discountVal = payload.optDouble("discount", 0.0)
+            val customer = payload.optString("customerName", ps.customerName)
+            val saleTime = timeFmt.format(Date(ps.createdAt))
+
+            val itemCount = dataArr.length()
+            if (itemCount == 0) continue
+
+            // Allocate sale total across items for display consistency
+            val rawLineTotals = (0 until itemCount).map { idx ->
+                dataArr.optJSONObject(idx)?.optDouble("Column3", 0.0) ?: 0.0
+            }
+            val rawSum = rawLineTotals.sum().coerceAtLeast(0.01)
+
+            for (i in 0 until itemCount) {
+                val obj = dataArr.optJSONObject(i) ?: continue
+                val name = obj.optString("Column0", "Item")
+                val price = obj.optDouble("Column1", 0.0)
+                val qty = obj.optDouble("Column2", 1.0)
+                val scaledTotal = if (i == itemCount - 1) {
+                    roundCurrency((ps.totalAmount - (0 until i).sumOf { roundCurrency(ps.totalAmount * rawLineTotals[it] / rawSum) }).coerceAtLeast(0.0))
+                } else {
+                    roundCurrency(ps.totalAmount * rawLineTotals[i] / rawSum)
                 }
-                else -> {}
+                val row = SaleHistoryRow(
+                    id = "offline-${ps.clientRequestId}-$i",
+                    saleNo = 0,
+                    sharedId = "offline:${ps.clientRequestId}",
+                    productName = name,
+                    productPrice = price,
+                    productQuantity = qty,
+                    productTotal = scaledTotal,
+                    paymentMethod = primaryMethod,
+                    saleType = obj.optString("saletype", "Cartons"),
+                    seller = seller,
+                    saleDate = today,
+                    saleTime = "$saleTime (Pending Sync)",
+                    customerName = customer,
+                    discount = if (i == 0) discountVal else 0.0,
+                )
+                if (q.isEmpty() ||
+                    row.productName.lowercase(Locale.US).contains(q) ||
+                    row.customerName.lowercase(Locale.US).contains(q) ||
+                    row.paymentMethod.lowercase(Locale.US).contains(q) ||
+                    "offline".contains(q)
+                ) {
+                    rows.add(row)
+                }
             }
         }
+        return rows
     }
 
     fun reprintHistoryReceipt(sharedId: String) {
@@ -672,8 +973,9 @@ class PosController(
         val total = roundCurrency(rows.sumOf { it.productTotal })
         val discount = first.discount
         val receipt = ReceiptData(
-            saleNo = first.saleNo,
+            saleNo = if (first.saleNo > 0) first.saleNo else null,
             sharedId = first.sharedId,
+            isOfflineQueued = first.sharedId.startsWith("offline:"),
             dateTime = "${first.saleDate} ${first.saleTime}".trim(),
             seller = first.seller,
             customerName = first.customerName,
@@ -717,6 +1019,7 @@ class PosController(
     fun destroy() {
         syncManager.stop()
         customerDisplay.stop()
+        api.closeDirectConnection()
         scope.cancel()
     }
 }

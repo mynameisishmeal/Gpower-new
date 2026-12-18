@@ -7,15 +7,39 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.gpower.pos.data.model.CatalogItem
 import com.gpower.pos.data.model.Customer
 import com.gpower.pos.data.model.PendingSale
+import com.gpower.pos.data.model.SaleHistoryRow
 import com.gpower.pos.data.model.ServerEndpoint
+import com.gpower.pos.data.model.UserSession
 import com.gpower.pos.data.model.roundCurrency
+import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.max
 
+data class CachedUserRecord(
+    val id: String,
+    val email: String,
+    val passwordHash: String,
+    val role: String,
+    val firstname: String,
+    val lastname: String,
+    val permissions: Map<String, Boolean>,
+)
+
+data class PendingBarcode(
+    val itemId: String,
+    val itemType: String,
+    val barcode: String,
+    val createdAt: Long,
+)
+
 /**
- * ACID SQLite (WAL mode) offline store for Gpower Z108 POS:
+ * ACID SQLite (WAL mode) standalone offline store for Gpower Z108 POS:
  * - Caches Cartons/Kilos catalog & barcodes for zero-latency offline selling
  * - Caches Customers for offline lookup
+ * - Caches bcrypt-hashed staff credentials for true offline sign-in
+ * - Caches Sales History for offline receipt lookup & reprinting
  * - Persists offline sales queue with unique clientRequestId for idempotent sync
+ * - Persists offline-generated barcodes for automatic sync when online
  * - Persists priority-ordered failover server endpoints
  */
 class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
@@ -85,27 +109,152 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
             )
             """.trimIndent()
         )
+
+        createV2Tables(db)
+    }
+
+    private fun createV2Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS cached_users (
+                email TEXT PRIMARY KEY,
+                id TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'worker',
+                firstname TEXT NOT NULL DEFAULT '',
+                lastname TEXT NOT NULL DEFAULT '',
+                permissions_json TEXT NOT NULL DEFAULT '{}',
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS cached_sales (
+                row_key TEXT PRIMARY KEY,
+                id TEXT NOT NULL,
+                sale_no INTEGER NOT NULL,
+                shared_id TEXT NOT NULL,
+                product_name TEXT NOT NULL,
+                product_price REAL NOT NULL,
+                product_quantity REAL NOT NULL,
+                product_total REAL NOT NULL,
+                payment_method TEXT NOT NULL,
+                sale_type TEXT NOT NULL,
+                seller TEXT NOT NULL,
+                sale_date TEXT NOT NULL,
+                sale_time TEXT NOT NULL,
+                customer_name TEXT NOT NULL DEFAULT '',
+                discount REAL NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_cached_sales_date ON cached_sales(sale_date, sale_no DESC)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS pending_barcodes (
+                unique_key TEXT PRIMARY KEY,
+                item_id TEXT NOT NULL,
+                item_type TEXT NOT NULL,
+                barcode TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Future schema migrations go here without losing pending_sales
+        if (oldVersion < 2) {
+            createV2Tables(db)
+        }
+    }
+
+    // ---- Cached Users (bcrypt-only offline sign-in) ----
+
+    @Synchronized
+    fun upsertCachedUser(session: UserSession, bcryptPasswordHash: String) {
+        if (session.email.isBlank() || bcryptPasswordHash.isBlank()) return
+        val permsJson = JSONObject()
+        session.permissions.forEach { (k, v) -> permsJson.put(k, v) }
+        val cv = ContentValues().apply {
+            put("email", session.email.trim().lowercase(Locale.US))
+            put("id", session.id)
+            put("password_hash", bcryptPasswordHash)
+            put("role", session.role)
+            put("firstname", session.firstname)
+            put("lastname", session.lastname)
+            put("permissions_json", permsJson.toString())
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("cached_users", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun findCachedUser(email: String): CachedUserRecord? {
+        val clean = email.trim().lowercase(Locale.US)
+        if (clean.isBlank()) return null
+        readableDatabase.rawQuery(
+            """
+            SELECT id, email, password_hash, role, firstname, lastname, permissions_json
+            FROM cached_users
+            WHERE email = ?
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(clean)
+        ).use { c ->
+            if (c.moveToFirst()) {
+                val perms = mutableMapOf<String, Boolean>()
+                val rawPerms = c.getString(6)
+                if (!rawPerms.isNullOrBlank()) {
+                    runCatching {
+                        val obj = JSONObject(rawPerms)
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            perms[k] = obj.optBoolean(k, false)
+                        }
+                    }
+                }
+                return CachedUserRecord(
+                    id = c.getString(0),
+                    email = c.getString(1),
+                    passwordHash = c.getString(2),
+                    role = c.getString(3),
+                    firstname = c.getString(4) ?: "",
+                    lastname = c.getString(5) ?: "",
+                    permissions = perms,
+                )
+            }
+        }
+        return null
+    }
+
+    fun hasCachedUsers(): Boolean {
+        readableDatabase.rawQuery("SELECT 1 FROM cached_users LIMIT 1", null).use { c ->
+            return c.moveToFirst()
+        }
     }
 
     // ---- Catalog Cache ----
 
     @Synchronized
     fun replaceCatalog(items: List<CatalogItem>) {
+        // Preserve any locally assigned pending offline barcodes so sync never wipes them before upload
+        val pendingBarcodes = getAllPendingBarcodes().associateBy { "${it.itemType}::${it.itemId}" }
         val db = writableDatabase
         db.beginTransaction()
         try {
             db.delete("cached_catalog", null, null)
             for (item in items) {
+                val pending = pendingBarcodes["${item.type}::${item.id}"]
+                val effectiveBarcode = item.barcode.ifBlank { pending?.barcode ?: "" }
                 val cv = ContentValues().apply {
                     put("unique_key", item.uniqueKey)
                     put("id", item.id)
                     put("type", item.type)
                     put("name", item.name)
-                    put("barcode", item.barcode)
+                    put("barcode", effectiveBarcode)
                     put("price", item.price)
                     if (item.availableQuantity != null) {
                         put("available_qty", item.availableQuantity)
@@ -244,6 +393,88 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
         return result
     }
 
+    // ---- Cached Sales History (for Offline Viewing & Reprinting) ----
+
+    @Synchronized
+    fun replaceCachedSalesForDate(dateDMY: String, rows: List<SaleHistoryRow>) {
+        val cleanDate = dateDMY.trim()
+        if (cleanDate.isBlank()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("cached_sales", "sale_date = ?", arrayOf(cleanDate))
+            rows.forEachIndexed { idx, row ->
+                val rowKey = if (row.id.isNotBlank()) row.id else "${row.sharedId}_${idx}_${row.paymentMethod}"
+                val cv = ContentValues().apply {
+                    put("row_key", rowKey)
+                    put("id", row.id)
+                    put("sale_no", row.saleNo)
+                    put("shared_id", row.sharedId)
+                    put("product_name", row.productName)
+                    put("product_price", row.productPrice)
+                    put("product_quantity", row.productQuantity)
+                    put("product_total", row.productTotal)
+                    put("payment_method", row.paymentMethod)
+                    put("sale_type", row.saleType)
+                    put("seller", row.seller)
+                    put("sale_date", row.saleDate.ifBlank { cleanDate })
+                    put("sale_time", row.saleTime)
+                    put("customer_name", row.customerName)
+                    put("discount", row.discount)
+                }
+                db.insertWithOnConflict("cached_sales", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun getCachedSalesForDate(dateDMY: String, search: String = ""): List<SaleHistoryRow> {
+        val cleanDate = dateDMY.trim()
+        val q = search.trim().lowercase(Locale.US)
+        val result = mutableListOf<SaleHistoryRow>()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, sale_no, shared_id, product_name, product_price, product_quantity, product_total,
+                   payment_method, sale_type, seller, sale_date, sale_time, customer_name, discount
+            FROM cached_sales
+            WHERE sale_date = ?
+            ORDER BY sale_no DESC, row_key DESC
+            """.trimIndent(),
+            arrayOf(cleanDate)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val row = SaleHistoryRow(
+                    id = c.getString(0) ?: "",
+                    saleNo = c.getInt(1),
+                    sharedId = c.getString(2) ?: "",
+                    productName = c.getString(3) ?: "",
+                    productPrice = c.getDouble(4),
+                    productQuantity = c.getDouble(5),
+                    productTotal = c.getDouble(6),
+                    paymentMethod = c.getString(7) ?: "cash",
+                    saleType = c.getString(8) ?: "Cartons",
+                    seller = c.getString(9) ?: "",
+                    saleDate = c.getString(10) ?: cleanDate,
+                    saleTime = c.getString(11) ?: "",
+                    customerName = c.getString(12) ?: "",
+                    discount = c.getDouble(13),
+                )
+                if (q.isEmpty() ||
+                    row.productName.lowercase(Locale.US).contains(q) ||
+                    row.customerName.lowercase(Locale.US).contains(q) ||
+                    row.seller.lowercase(Locale.US).contains(q) ||
+                    row.paymentMethod.lowercase(Locale.US).contains(q) ||
+                    row.saleNo.toString().contains(q)
+                ) {
+                    result.add(row)
+                }
+            }
+        }
+        return result
+    }
+
     // ---- Pending Offline Sales Queue ----
 
     @Synchronized
@@ -318,6 +549,45 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
         writableDatabase.delete("pending_sales", "client_request_id = ?", arrayOf(clientRequestId))
     }
 
+    // ---- Pending Offline Barcodes ----
+
+    @Synchronized
+    fun enqueuePendingBarcode(itemId: String, itemType: String, barcode: String) {
+        val cv = ContentValues().apply {
+            put("unique_key", "$itemType::$itemId")
+            put("item_id", itemId)
+            put("item_type", itemType)
+            put("barcode", barcode)
+            put("created_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("pending_barcodes", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getAllPendingBarcodes(): List<PendingBarcode> {
+        val list = mutableListOf<PendingBarcode>()
+        readableDatabase.rawQuery(
+            "SELECT item_id, item_type, barcode, created_at FROM pending_barcodes ORDER BY created_at ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    PendingBarcode(
+                        itemId = c.getString(0),
+                        itemType = c.getString(1),
+                        barcode = c.getString(2),
+                        createdAt = c.getLong(3),
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    @Synchronized
+    fun deletePendingBarcode(itemId: String, itemType: String) {
+        writableDatabase.delete("pending_barcodes", "unique_key = ?", arrayOf("$itemType::$itemId"))
+    }
+
     // ---- Failover Server Endpoints ----
 
     @Synchronized
@@ -367,6 +637,6 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
 
     companion object {
         private const val DB_NAME = "gpower_pos.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

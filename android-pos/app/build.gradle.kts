@@ -1,7 +1,44 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+fun resolveMongoUriForBuild(): String {
+    val directEnv = System.getenv("MONGODB_URI")?.trim().orEmpty()
+    if (directEnv.startsWith("mongodb")) return directEnv
+
+    fun extractFromEnvText(text: String): String {
+        for (rawLine in text.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            if (line.startsWith("MONGODB_URI=")) {
+                val value = line.substringAfter("MONGODB_URI=").trim().trim('"', '\'')
+                if (value.startsWith("mongodb")) return value
+            }
+        }
+        return ""
+    }
+
+    val ciEnvLocal = System.getenv("ENV_LOCAL")?.trim().orEmpty()
+    if (ciEnvLocal.isNotEmpty()) {
+        val fromCi = extractFromEnvText(ciEnvLocal)
+        if (fromCi.isNotEmpty()) return fromCi
+    }
+
+    val localEnvFile = rootProject.file("../.env.local")
+    if (localEnvFile.exists()) {
+        val fromFile = extractFromEnvText(localEnvFile.readText(Charsets.UTF_8))
+        if (fromFile.isNotEmpty()) return fromFile
+    }
+
+    return ""
+}
+
+val defaultMongoUriB64 = Base64.getEncoder().encodeToString(
+    resolveMongoUriForBuild().toByteArray(Charsets.UTF_8)
+)
 
 android {
     namespace = "com.gpower.pos"
@@ -11,12 +48,13 @@ android {
         applicationId = "com.gpower.pos"
         minSdk = 28
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.1.0"
 
         buildConfigField("String", "GITHUB_REPO", "\"mynameisishmeal/Gpower-new\"")
         buildConfigField("String", "DEFAULT_PRINTER_MAC", "\"66:11:22:33:44:55\"")
         buildConfigField("String", "DEFAULT_PRINTER_NAME", "\"BluetoothPrint\"")
+        buildConfigField("String", "DEFAULT_MONGO_URI_B64", "\"$defaultMongoUriB64\"")
 
         ndk {
             // Target real ARM Android POS & phone hardware (excludes x86/x86_64 emulator binaries)
@@ -68,8 +106,14 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
-    // HTTP client for LAN / VPS / Vercel multi-server failover
+    // HTTP client for LAN / Cloudflare / VPS / Vercel failover & DoH SRV lookup
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // Direct standalone MongoDB Wire Protocol (pure-Java BSON — zero javax.naming/JMX Android crashes)
+    implementation("org.mongodb:bson:5.2.1")
+
+    // Pure-Java bcrypt supporting $2a$/$2b$/$2y$ hashes (identical to Node bcryptjs for direct & offline login)
+    implementation("at.favre.lib:bcrypt:0.10.2")
 
     // CameraX + On-device ML Kit Barcode Scanning (100% offline)
     implementation("androidx.camera:camera-core:1.6.2")
@@ -80,4 +124,8 @@ dependencies {
 
     // ZXing core for EAN-13 / CODE-128 barcode image generation
     implementation("com.google.zxing:core:3.5.4")
+
+    // JVM unit & live MongoDB wire-protocol tests
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

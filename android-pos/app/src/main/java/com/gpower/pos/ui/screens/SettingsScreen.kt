@@ -72,6 +72,9 @@ fun SettingsScreen(controller: PosController) {
     var newServerUrl by remember { mutableStateOf("") }
     var newServerType by remember { mutableStateOf("local-pc") }
 
+    var directDbEnabled by remember { mutableStateOf(controller.sessionStore.directDbEnabled) }
+    var directDbUriInput by remember { mutableStateOf("") }
+
     var printerMac by remember { mutableStateOf(controller.sessionStore.printerMac) }
     var autoPrint by remember { mutableStateOf(controller.sessionStore.autoPrintReceipts) }
     var paperWidth by remember { mutableStateOf(controller.sessionStore.paperWidthMm) }
@@ -83,8 +86,100 @@ fun SettingsScreen(controller: PosController) {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // ---- Multi-Server Automatic Failover Registry (SUPER ADMIN ONLY) ----
+        // ---- Standalone Direct Database & Backup Servers (SUPER ADMIN ONLY) ----
         if (session?.isSuperAdmin == true) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Dns, contentDescription = null, tint = GpowerEmerald)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Standalone Direct Database", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        }
+                        Switch(
+                            checked = directDbEnabled,
+                            onCheckedChange = {
+                                directDbEnabled = it
+                                controller.setDirectDbEnabled(it)
+                            },
+                        )
+                    }
+
+                    Text(
+                        text = if (controller.isDirectDbConfigured()) {
+                            "Connected directly to your shared MongoDB database — works even when your Shop PC and web server are completely off."
+                        } else {
+                            "Not configured yet. Paste your MongoDB connection string below to run fully standalone."
+                        },
+                        fontSize = 12.sp,
+                        color = Color(0xFF475569),
+                    )
+
+                    Text(
+                        text = "Active Mode: ${activeServer.endpoint?.name ?: "Offline Mode"} (${if (activeServer.isOnline) "${activeServer.latencyMs}ms" else "Working Offline"})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (activeServer.isOnline) GpowerEmerald else GpowerAmber,
+                    )
+
+                    OutlinedTextField(
+                        value = directDbUriInput,
+                        onValueChange = { directDbUriInput = it },
+                        label = {
+                            Text(
+                                if (controller.isDirectDbConfigured()) {
+                                    "Replace DB Connection String (leave blank to keep current)"
+                                } else {
+                                    "MongoDB Connection String"
+                                }
+                            )
+                        },
+                        placeholder = { Text("mongodb://... or mongodb+srv://...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { controller.testDirectDb() },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Test Direct DB", fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = {
+                                if (directDbUriInput.isNotBlank()) {
+                                    controller.saveDirectMongoUriOverride(directDbUriInput)
+                                    directDbUriInput = ""
+                                } else {
+                                    controller.testDirectDb()
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = GpowerEmerald),
+                        ) {
+                            Text("Save DB Link", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -102,20 +197,19 @@ fun SettingsScreen(controller: PosController) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Dns, contentDescription = null, tint = GpowerBlue)
                             Spacer(Modifier.width(8.dp))
-                            Text("Server Management (Super Admin)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("Optional Backup Servers", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         }
                         OutlinedButton(onClick = { controller.testAllServers() }) {
                             Icon(Icons.Default.Refresh, contentDescription = null)
                             Spacer(Modifier.width(4.dp))
-                            Text("Ping All", fontSize = 12.sp)
+                            Text("Test All", fontSize = 12.sp)
                         }
                     }
 
                     Text(
-                        text = "Active: ${activeServer.endpoint?.name ?: "Auto-Discovering"} (${if (activeServer.isOnline) "${activeServer.latencyMs}ms" else "Offline"})",
+                        text = "Used automatically if Direct Database is turned off or internet drops while Shop PC Wi-Fi is active.",
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (activeServer.isOnline) GpowerEmerald else GpowerAmber,
+                        color = Color(0xFF64748B),
                     )
 
                     servers.forEachIndexed { idx, ep ->

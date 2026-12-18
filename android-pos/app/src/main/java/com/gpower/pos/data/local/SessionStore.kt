@@ -6,6 +6,7 @@ import com.gpower.pos.BuildConfig
 import com.gpower.pos.data.model.StoreSettings
 import com.gpower.pos.data.model.UserSession
 import org.json.JSONObject
+import java.util.Base64
 
 class SessionStore(context: Context) {
     private val prefs: SharedPreferences =
@@ -66,6 +67,27 @@ class SessionStore(context: Context) {
     var activeServerUrl: String
         get() = prefs.getString(KEY_ACTIVE_SERVER, "") ?: ""
         set(value) = prefs.edit().putString(KEY_ACTIVE_SERVER, value.trim().trimEnd('/')).apply()
+
+    var directDbEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DIRECT_DB_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_DIRECT_DB_ENABLED, value).apply()
+
+    var mongoUriOverride: String
+        get() = prefs.getString(KEY_MONGO_URI_OVERRIDE, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_MONGO_URI_OVERRIDE, value.trim()).apply()
+
+    fun getBuildDefaultMongoUri(): String {
+        val b64 = BuildConfig.DEFAULT_MONGO_URI_B64.trim()
+        if (b64.isEmpty()) return ""
+        return runCatching {
+            String(Base64.getDecoder().decode(b64), Charsets.UTF_8).trim()
+        }.getOrDefault("")
+    }
+
+    fun getEffectiveMongoUri(): String {
+        if (!directDbEnabled) return ""
+        return mongoUriOverride.ifBlank { getBuildDefaultMongoUri() }
+    }
 
     // Defaults pre-configured for the physical ZCS Z108 built-in Bluetooth thermal printer
     var printerMac: String
@@ -142,6 +164,8 @@ class SessionStore(context: Context) {
         private const val KEY_TOKEN = "jwt_token"
         private const val KEY_PERMISSIONS = "user_permissions"
         private const val KEY_ACTIVE_SERVER = "active_server_url"
+        private const val KEY_DIRECT_DB_ENABLED = "direct_db_enabled"
+        private const val KEY_MONGO_URI_OVERRIDE = "mongo_uri_override"
         private const val KEY_PRINTER_MAC = "printer_mac"
         private const val KEY_PRINTER_NAME = "printer_name"
         private const val KEY_AUTO_PRINT = "auto_print_receipts"

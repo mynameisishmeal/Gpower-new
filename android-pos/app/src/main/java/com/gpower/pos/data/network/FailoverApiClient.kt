@@ -11,6 +11,9 @@ import com.gpower.pos.data.model.SaleHistoryRow
 import com.gpower.pos.data.model.ServerEndpoint
 import com.gpower.pos.data.model.StoreSettings
 import com.gpower.pos.data.model.UserSession
+import com.gpower.pos.data.model.roundCurrency
+import com.gpower.pos.data.mongo.DirectMongoRepository
+import com.gpower.pos.data.mongo.DirectMongoWireClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -49,19 +52,23 @@ data class SaleCreateResponse(
 )
 
 /**
- * Automatic Multi-Server Failover HTTP Client for Gpower POS:
- *   Priority 1: Local Electron PC LAN Microserver (e.g. http://192.168.18.x:3000) — $0/mo, ultra-fast
- *   Priority 2: Optional Paid Cloud VPS (when configured)
- *   Priority 3: Free Vercel Cloud Fallback (https://your-app.vercel.app) — $0/mo
+ * Standalone Direct-DB + Multi-Server Failover Client for Gpower Z108 POS:
  *
- * Every request tries the highest-priority healthy server first and fails over seamlessly
- * on timeouts / connection drops / 5xx server outages, while preserving authoritative 4xx errors.
+ *   Layer 1 (Primary Standalone): Direct MongoDB Atlas connection over TLS + OP_MSG + SCRAM-SHA-256.
+ *            Works 100% independently — zero Windows PC, Cloudflare Tunnel, or Vercel server needed!
+ *   Layer 2 (Optional Backup):    Shop PC Wi-Fi (LAN) / Remote Link / VPS / Vercel HTTP servers.
+ *            Useful if external internet is down while a local Shop PC server is running on Wi-Fi.
+ *   Layer 3 (Full Offline):       Local SQLite WAL database (offline bcrypt login, offline sales queue,
+ *            offline sales history & reprinting, offline barcode generation + automatic background sync).
  */
 class FailoverApiClient(
     private val db: PosDatabase,
     private val sessionStore: SessionStore,
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    val directWire = DirectMongoWireClient(uriProvider = { sessionStore.getEffectiveMongoUri() })
+    val directRepo = DirectMongoRepository(directWire)
 
     private val lanProbeClient = OkHttpClient.Builder()
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
@@ -83,6 +90,43 @@ class FailoverApiClient(
 
     private val _activeServer = MutableStateFlow(ActiveServerStatus())
     val activeServer: StateFlow<ActiveServerStatus> = _activeServer.asStateFlow()
+
+    private fun directDbEndpoint(online: Boolean = true, latencyMs: Long = 0L): ServerEndpoint {
+        return ServerEndpoint(
+            id = "direct-mongo",
+            name = "Direct Cloud DB",
+            url = "MongoDB (${directWire.getDatabaseName()})",
+            type = "direct-mongo",
+            priority = 0,
+            enabled = true,
+            isOnline = online,
+            lastLatencyMs = latencyMs,
+        )
+    }
+
+    private fun markDirectDbActive(latencyMs: Long) {
+        val ep = directDbEndpoint(online = true, latencyMs = latencyMs)
+        _activeServer.value = ActiveServerStatus(
+            endpoint = ep,
+            isOnline = true,
+            latencyMs = latencyMs,
+            lastCheckedAt = System.currentTimeMillis(),
+        )
+    }
+
+    fun isDirectDbConfigured(): Boolean = directRepo.isConfigured()
+
+    suspend fun probeDirectDb(): Pair<Boolean, Long> {
+        val result = directRepo.ping()
+        if (result.first) {
+            markDirectDbActive(result.second)
+        }
+        return result
+    }
+
+    fun closeDirectConnection() {
+        directWire.close()
+    }
 
     fun getOrderedEnabledServers(): List<ServerEndpoint> {
         val saved = db.getServerEndpoints().filter { it.enabled && it.url.isNotBlank() }
@@ -135,7 +179,7 @@ class FailoverApiClient(
 
     /**
      * Automatically scans the local Wi-Fi /24 subnet on port 3000 to locate a running
-     * Gpower Electron PC LAN microserver without requiring staff to type any IP address.
+     * Gpower Electron PC LAN microserver when Direct Cloud DB isn't reachable.
      */
     suspend fun discoverLanServer(port: Int = 3000): Pair<ServerEndpoint, Long>? = withContext(Dispatchers.IO) {
         val localIp = getDeviceLanIpv4() ?: return@withContext null
@@ -146,7 +190,6 @@ class FailoverApiClient(
 
         val found = AtomicReference<Pair<ServerEndpoint, Long>?>(null)
 
-        // Probe common router/PC low IPs first, then remaining subnet in fast parallel chunks
         val hostOrder = (1..254).filter { it != selfHost }
         for (chunk in hostOrder.chunked(32)) {
             if (found.get() != null) break
@@ -166,7 +209,7 @@ class FailoverApiClient(
                                     if (json?.optBoolean("connected", false) == true) {
                                         val ep = ServerEndpoint(
                                             id = "lan-auto",
-                                            name = "Shop PC (LAN)",
+                                            name = "Shop PC (Wi-Fi)",
                                             url = url,
                                             type = "local-pc",
                                             priority = 1,
@@ -187,8 +230,9 @@ class FailoverApiClient(
         }
 
         val discovered = found.get() ?: return@withContext null
-        // Persist discovered LAN server as Priority 1 while keeping any cloud fallback servers
-        val existing = db.getServerEndpoints().filterNot { it.id == "lan-auto" || it.url.equals(discovered.first.url, ignoreCase = true) }
+        val existing = db.getServerEndpoints().filterNot {
+            it.id == "lan-auto" || it.url.equals(discovered.first.url, ignoreCase = true)
+        }
         val merged = (listOf(discovered.first) + existing).mapIndexed { idx, ep -> ep.copy(priority = idx + 1) }
         db.saveServerEndpoints(merged)
         sessionStore.activeServerUrl = discovered.first.url
@@ -216,8 +260,22 @@ class FailoverApiClient(
         }.getOrNull()
     }
 
-    /** Probes all enabled servers in priority order; auto-discovers shop PC on local Wi-Fi if needed. */
+    /**
+     * Selects the best live connection:
+     * 1. Direct MongoDB Atlas (Standalone — works with ZERO servers running!)
+     * 2. Configured HTTP servers (Shop PC LAN / Remote Link / VPS / Vercel)
+     * 3. Silent Shop Wi-Fi LAN scan
+     * 4. Standalone Offline Mode (SQLite WAL)
+     */
     suspend fun selectBestServer(): ActiveServerStatus = withContext(Dispatchers.IO) {
+        if (directRepo.isConfigured()) {
+            val (online, latency) = directRepo.ping()
+            if (online) {
+                markDirectDbActive(latency)
+                return@withContext _activeServer.value
+            }
+        }
+
         val servers = getOrderedEnabledServers()
         for (ep in servers) {
             val (online, latency) = probeServer(ep.url)
@@ -234,7 +292,6 @@ class FailoverApiClient(
             }
         }
 
-        // Silent zero-config fallback: scan local shop Wi-Fi for running Electron PC server
         val discovered = discoverLanServer()
         if (discovered != null) {
             val (ep, latency) = discovered
@@ -248,8 +305,13 @@ class FailoverApiClient(
             return@withContext status
         }
 
+        val offlineEndpoint = if (directRepo.isConfigured()) {
+            directDbEndpoint(online = false, latencyMs = 0L)
+        } else {
+            servers.firstOrNull()?.copy(isOnline = false)
+        }
         val offlineStatus = ActiveServerStatus(
-            endpoint = servers.firstOrNull()?.copy(isOnline = false),
+            endpoint = offlineEndpoint,
             isOnline = false,
             latencyMs = 0L,
             lastCheckedAt = System.currentTimeMillis(),
@@ -267,11 +329,11 @@ class FailoverApiClient(
     ): ApiResult<JSONObject> = withContext(Dispatchers.IO) {
         val ordered = getOrderedEnabledServers()
         if (ordered.isEmpty()) {
-            return@withContext ApiResult.NetworkError("No server configured. Add a LAN PC or Cloud URL in Server Settings.")
+            return@withContext ApiResult.NetworkError("No backup HTTP server configured")
         }
 
-        // Try current active server first if still in list, then remaining in priority order
-        val activeUrl = _activeServer.value.endpoint?.url ?: sessionStore.activeServerUrl
+        val activeUrl = _activeServer.value.endpoint?.takeIf { it.type != "direct-mongo" }?.url
+            ?: sessionStore.activeServerUrl
         val candidates = if (_activeServer.value.isOnline && activeUrl.isNotBlank()) {
             val current = ordered.filter { it.url == activeUrl }
             val others = ordered.filter { it.url != activeUrl }
@@ -280,8 +342,14 @@ class FailoverApiClient(
             ordered
         }
 
-        val token = if (requireAuth) sessionStore.getSession()?.token else null
-        var lastErrorMsg = "Unable to reach any configured server"
+        val rawToken = if (requireAuth) sessionStore.getSession()?.token else null
+        // Never send internal direct-DB placeholder token as an HTTP Bearer JWT
+        val token = rawToken?.takeIf { it.isNotBlank() && it != DirectMongoRepository.DIRECT_SESSION_TOKEN }
+        if (requireAuth && token.isNullOrBlank()) {
+            return@withContext ApiResult.NetworkError("HTTP backup session token unavailable")
+        }
+
+        var lastErrorMsg = "Unable to reach any backup server"
 
         for (ep in candidates) {
             val fullUrl = "${ep.url.trimEnd('/')}$path"
@@ -297,7 +365,6 @@ class FailoverApiClient(
                 builder.get()
             }
 
-            // Use shorter connect timeout for LAN servers so failover to cloud happens in <3s
             val callClient = if (isLanUrl(ep.url)) {
                 requestClient.newBuilder()
                     .connectTimeout(3, TimeUnit.SECONDS)
@@ -324,7 +391,6 @@ class FailoverApiClient(
                         return@withContext ApiResult.Success(parsed, ep)
                     }
 
-                    // 4xx errors are authoritative business/auth responses — never fail over
                     if (resp.code in 400..499) {
                         val msg = parsed.optString("message")
                             .ifBlank { parsed.optString("error") }
@@ -332,7 +398,6 @@ class FailoverApiClient(
                         return@withContext ApiResult.HttpError(resp.code, msg)
                     }
 
-                    // 5xx -> server unhealthy, try next failover server
                     lastErrorMsg = "${ep.name} returned HTTP ${resp.code}"
                 }
             } catch (e: IOException) {
@@ -347,56 +412,141 @@ class FailoverApiClient(
         ApiResult.NetworkError(lastErrorMsg)
     }
 
-    // ---- Auth ----
+    // ---- Auth (Direct MongoDB -> HTTP Backup -> Offline bcrypt Cache) ----
 
     suspend fun login(email: String, password: String): ApiResult<UserSession> {
+        // 1. Primary Standalone: Direct MongoDB Atlas
+        if (directRepo.isConfigured()) {
+            val started = System.currentTimeMillis()
+            when (val res = directRepo.login(email, password)) {
+                is ApiResult.Success -> {
+                    val latency = System.currentTimeMillis() - started
+                    markDirectDbActive(latency)
+                    sessionStore.saveSession(res.data.session)
+                    db.upsertCachedUser(res.data.session, res.data.passwordHash)
+                    return ApiResult.Success(res.data.session, directDbEndpoint(true, latency))
+                }
+                is ApiResult.HttpError -> return res // authoritative wrong password / missing user
+                is ApiResult.NetworkError -> {
+                    // Direct DB unreachable (e.g. ISP internet down) -> try local HTTP or offline cache below
+                }
+            }
+        }
+
+        // 2. Secondary: HTTP Failover Server (Shop PC LAN / Remote Link / Vercel)
         val payload = JSONObject().apply {
             put("email", email.trim())
             put("password", password)
             put("includeToken", true)
         }
-        return when (val res = executeWithFailover("/api/auth/login", "POST", payload.toString(), requireAuth = false)) {
+        when (val res = executeWithFailover("/api/auth/login", "POST", payload.toString(), requireAuth = false)) {
             is ApiResult.Success -> {
                 val root = res.data
                 if (!root.optBoolean("success", false)) {
-                    ApiResult.HttpError(401, root.optString("message", "Invalid credentials"))
-                } else {
-                    val data = root.optJSONObject("data") ?: JSONObject()
-                    val token = data.optString("token", "")
-                    if (token.isBlank()) {
-                        ApiResult.HttpError(500, "Server did not return a mobile token. Update server to v2.8.1+.")
-                    } else {
-                        val perms = mutableMapOf<String, Boolean>()
-                        val permsObj = data.optJSONObject("permissions")
-                        if (permsObj != null) {
-                            val keys = permsObj.keys()
-                            while (keys.hasNext()) {
-                                val k = keys.next()
-                                perms[k] = permsObj.optBoolean(k, false)
-                            }
-                        }
-                        val session = UserSession(
-                            id = data.optString("id", data.optString("_id", "")),
-                            email = data.optString("email", email.trim().lowercase()),
-                            role = data.optString("role", "worker"),
-                            firstname = data.optString("firstname", ""),
-                            lastname = data.optString("lastname", ""),
-                            token = token,
-                            permissions = perms,
-                        )
-                        sessionStore.saveSession(session)
-                        ApiResult.Success(session, res.servedBy)
+                    return ApiResult.HttpError(401, root.optString("message", "Invalid credentials"))
+                }
+                val data = root.optJSONObject("data") ?: JSONObject()
+                val token = data.optString("token", "")
+                if (token.isBlank()) {
+                    return ApiResult.HttpError(500, "Server did not return a mobile token.")
+                }
+                val perms = mutableMapOf<String, Boolean>()
+                val permsObj = data.optJSONObject("permissions")
+                if (permsObj != null) {
+                    val keys = permsObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        perms[k] = permsObj.optBoolean(k, false)
                     }
                 }
+                val session = UserSession(
+                    id = data.optString("id", data.optString("_id", "")),
+                    email = data.optString("email", email.trim().lowercase()),
+                    role = data.optString("role", "worker"),
+                    firstname = data.optString("firstname", ""),
+                    lastname = data.optString("lastname", ""),
+                    token = token,
+                    permissions = perms,
+                )
+                sessionStore.saveSession(session)
+                // Store local bcrypt hash (never plaintext) so offline login works later
+                val localHash = withContext(Dispatchers.Default) {
+                    DirectMongoRepository.hashPassword(password)
+                }
+                db.upsertCachedUser(session, localHash)
+                return ApiResult.Success(session, res.servedBy)
             }
-            is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
+            is ApiResult.HttpError -> return res
+            is ApiResult.NetworkError -> {
+                // 3. Full Standalone Offline Login via local bcrypt-verified cache!
+                val cached = db.findCachedUser(email)
+                if (cached != null) {
+                    val verified = withContext(Dispatchers.Default) {
+                        DirectMongoRepository.verifyPassword(password, cached.passwordHash).first
+                    }
+                    if (!verified) {
+                        return ApiResult.HttpError(401, "Invalid email or password (offline check)")
+                    }
+                    val offlineSession = UserSession(
+                        id = cached.id,
+                        email = cached.email,
+                        role = cached.role,
+                        firstname = cached.firstname,
+                        lastname = cached.lastname,
+                        token = DirectMongoRepository.DIRECT_SESSION_TOKEN,
+                        permissions = cached.permissions,
+                    )
+                    sessionStore.saveSession(offlineSession)
+                    _activeServer.value = _activeServer.value.copy(isOnline = false, lastCheckedAt = System.currentTimeMillis())
+                    return ApiResult.Success(
+                        offlineSession,
+                        ServerEndpoint(
+                            id = "offline-local",
+                            name = "Offline Mode",
+                            url = "Local SQLite",
+                            type = "offline",
+                            priority = 99,
+                            enabled = true,
+                            isOnline = false,
+                        )
+                    )
+                }
+                return ApiResult.NetworkError(
+                    "No internet or shop server reachable. Sign in once while online to enable offline login for this account."
+                )
+            }
         }
     }
 
-    // ---- Store Settings & Cloud Failover Registry Sync ----
+    suspend fun syncSuperAdminsForOfflineApproval(): Int {
+        if (!directRepo.isConfigured()) return 0
+        return when (val res = directRepo.fetchSuperAdminCredentials()) {
+            is ApiResult.Success -> {
+                for (admin in res.data) {
+                    db.upsertCachedUser(admin.session, admin.passwordHash)
+                }
+                res.data.size
+            }
+            else -> 0
+        }
+    }
+
+    // ---- Store Settings & Failover Registry Sync ----
 
     suspend fun fetchSettingsAndSyncServers(): ApiResult<StoreSettings> {
+        if (directRepo.isConfigured()) {
+            val started = System.currentTimeMillis()
+            when (val res = directRepo.fetchSettings()) {
+                is ApiResult.Success -> {
+                    val latency = System.currentTimeMillis() - started
+                    markDirectDbActive(latency)
+                    persistSettingsAndEndpoints(res.data)
+                    return ApiResult.Success(res.data, directDbEndpoint(true, latency))
+                }
+                else -> {}
+            }
+        }
+
         return when (val res = executeWithFailover("/api/settings/get")) {
             is ApiResult.Success -> {
                 val s = res.data.optJSONObject("settings") ?: JSONObject()
@@ -441,18 +591,7 @@ class FailoverApiClient(
                     autoCut = s.optBoolean("autoCut", true),
                     serverEndpoints = endpoints,
                 )
-                sessionStore.saveStoreSettings(settings)
-                if (endpoints.isNotEmpty()) {
-                    // Merge cloud-configured servers (Cloudflare Tunnel, VPS, Vercel) while keeping
-                    // any auto-discovered Shop PC LAN entry at Priority 1 if still active on Wi-Fi
-                    val localLan = db.getServerEndpoints().firstOrNull { it.id == "lan-auto" }
-                    val merged = if (localLan != null && endpoints.none { it.url.equals(localLan.url, ignoreCase = true) }) {
-                        (listOf(localLan) + endpoints).mapIndexed { idx, ep -> ep.copy(priority = idx + 1) }
-                    } else {
-                        endpoints.sortedBy { it.priority }.mapIndexed { idx, ep -> ep.copy(priority = idx + 1) }
-                    }
-                    db.saveServerEndpoints(merged)
-                }
+                persistSettingsAndEndpoints(settings)
                 ApiResult.Success(settings, res.servedBy)
             }
             is ApiResult.HttpError -> res
@@ -460,8 +599,32 @@ class FailoverApiClient(
         }
     }
 
-    /** Super Admin only: pushes updated failover server chain from Z108 to MongoDB so all terminals sync. */
+    private fun persistSettingsAndEndpoints(settings: StoreSettings) {
+        sessionStore.saveStoreSettings(settings)
+        if (settings.serverEndpoints.isNotEmpty()) {
+            val localLan = db.getServerEndpoints().firstOrNull { it.id == "lan-auto" }
+            val merged = if (localLan != null && settings.serverEndpoints.none { it.url.equals(localLan.url, ignoreCase = true) }) {
+                (listOf(localLan) + settings.serverEndpoints).mapIndexed { idx, ep -> ep.copy(priority = idx + 1) }
+            } else {
+                settings.serverEndpoints.sortedBy { it.priority }.mapIndexed { idx, ep -> ep.copy(priority = idx + 1) }
+            }
+            db.saveServerEndpoints(merged)
+        }
+    }
+
     suspend fun pushServerEndpointsToCloud(endpoints: List<ServerEndpoint>): ApiResult<Boolean> {
+        if (directRepo.isConfigured()) {
+            val started = System.currentTimeMillis()
+            when (val res = directRepo.pushServerEndpoints(endpoints)) {
+                is ApiResult.Success -> {
+                    val latency = System.currentTimeMillis() - started
+                    markDirectDbActive(latency)
+                    return ApiResult.Success(true, directDbEndpoint(true, latency))
+                }
+                else -> {}
+            }
+        }
+
         val arr = JSONArray()
         endpoints.sortedBy { it.priority }.forEachIndexed { idx, ep ->
             arr.put(
@@ -486,6 +649,19 @@ class FailoverApiClient(
     // ---- Catalog & Customers ----
 
     suspend fun syncCatalog(): ApiResult<List<CatalogItem>> {
+        if (directRepo.isConfigured()) {
+            val started = System.currentTimeMillis()
+            when (val res = directRepo.syncCatalog()) {
+                is ApiResult.Success -> {
+                    val latency = System.currentTimeMillis() - started
+                    markDirectDbActive(latency)
+                    db.replaceCatalog(res.data)
+                    return ApiResult.Success(db.getCatalog(), directDbEndpoint(true, latency))
+                }
+                else -> {}
+            }
+        }
+
         val stockRes = executeWithFailover("/api/stock/list")
         if (stockRes !is ApiResult.Success) {
             return when (stockRes) {
@@ -539,10 +715,23 @@ class FailoverApiClient(
         }
 
         db.replaceCatalog(combined)
-        return ApiResult.Success(combined, stockRes.servedBy)
+        return ApiResult.Success(db.getCatalog(), stockRes.servedBy)
     }
 
     suspend fun syncCustomers(): ApiResult<List<Customer>> {
+        if (directRepo.isConfigured()) {
+            val started = System.currentTimeMillis()
+            when (val res = directRepo.syncCustomers()) {
+                is ApiResult.Success -> {
+                    val latency = System.currentTimeMillis() - started
+                    markDirectDbActive(latency)
+                    db.replaceCustomers(res.data)
+                    return ApiResult.Success(res.data, directDbEndpoint(true, latency))
+                }
+                else -> {}
+            }
+        }
+
         return when (val res = executeWithFailover("/api/customers/list")) {
             is ApiResult.Success -> {
                 val arr = res.data.optJSONArray("customers") ?: JSONArray()
@@ -571,10 +760,20 @@ class FailoverApiClient(
     }
 
     suspend fun lookupBarcode(code: String): ApiResult<CatalogItem> {
-        // Instant local SQLite hit first (works 100% offline & zero latency)
+        // 1. Instant local SQLite hit first (works 100% offline & zero latency)
         val local = db.findCatalogByBarcode(code)
         if (local != null) return ApiResult.Success(local)
 
+        // 2. Direct MongoDB Atlas lookup
+        if (directRepo.isConfigured()) {
+            when (val res = directRepo.lookupBarcode(code)) {
+                is ApiResult.Success -> return res
+                is ApiResult.HttpError -> return res
+                is ApiResult.NetworkError -> {}
+            }
+        }
+
+        // 3. HTTP Failover fallback
         val encoded = URLEncoder.encode(code.trim(), "UTF-8")
         return when (val res = executeWithFailover("/api/inventory/barcode?code=$encoded")) {
             is ApiResult.Success -> {
@@ -596,7 +795,28 @@ class FailoverApiClient(
         }
     }
 
-    suspend fun generateBarcodeForItem(itemId: String, itemType: String): ApiResult<String> {
+    suspend fun generateBarcodeForItem(
+        itemId: String,
+        itemType: String,
+        preferredCode: String? = null,
+    ): ApiResult<String> {
+        // 1. Direct MongoDB Atlas
+        if (directRepo.isConfigured()) {
+            val started = System.currentTimeMillis()
+            when (val res = directRepo.assignBarcodeForItem(itemId, itemType, preferredCode)) {
+                is ApiResult.Success -> {
+                    val latency = System.currentTimeMillis() - started
+                    markDirectDbActive(latency)
+                    db.updateItemBarcode(itemId, itemType, res.data)
+                    db.deletePendingBarcode(itemId, itemType)
+                    return ApiResult.Success(res.data, directDbEndpoint(true, latency))
+                }
+                is ApiResult.HttpError -> return res
+                is ApiResult.NetworkError -> {}
+            }
+        }
+
+        // 2. HTTP Failover Server
         val payload = JSONObject().apply {
             put("itemId", itemId)
             put("itemType", itemType)
@@ -608,15 +828,33 @@ class FailoverApiClient(
                     ApiResult.HttpError(500, "Server did not return a barcode")
                 } else {
                     db.updateItemBarcode(itemId, itemType, barcode)
+                    db.deletePendingBarcode(itemId, itemType)
                     ApiResult.Success(barcode, res.servedBy)
                 }
             }
             is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
+            is ApiResult.NetworkError -> {
+                // 3. Full Standalone Offline Barcode Generation! (queues for auto-sync when online)
+                val localCode = preferredCode?.takeIf { it.isNotBlank() } ?: run {
+                    var candidate = directRepo.generateEan13()
+                    var tries = 0
+                    while (db.findCatalogByBarcode(candidate) != null && tries < 10) {
+                        candidate = directRepo.generateEan13()
+                        tries++
+                    }
+                    candidate
+                }
+                db.updateItemBarcode(itemId, itemType, localCode)
+                db.enqueuePendingBarcode(itemId, itemType, localCode)
+                ApiResult.Success(
+                    localCode,
+                    ServerEndpoint("offline-local", "Offline (Pending Sync)", "Local SQLite", "offline", 99, true, false)
+                )
+            }
         }
     }
 
-    // ---- Sales Creation (Idempotent for Offline Queue Replay) ----
+    // ---- Sales Creation (Idempotent for Direct DB, HTTP Failover & Offline Queue Replay) ----
 
     fun buildSalePayloadJson(
         items: List<CartItem>,
@@ -664,6 +902,25 @@ class FailoverApiClient(
         payloadJson: String,
         clientRequestId: String,
     ): ApiResult<SaleCreateResponse> {
+        val sellerEmail = sessionStore.getSession()?.email ?: "cashier"
+
+        // 1. Primary Standalone: Direct MongoDB Atlas (zero servers needed!)
+        if (directRepo.isConfigured()) {
+            val started = System.currentTimeMillis()
+            when (val res = directRepo.createSale(payloadJson, clientRequestId, sellerEmail)) {
+                is ApiResult.Success -> {
+                    val latency = System.currentTimeMillis() - started
+                    markDirectDbActive(latency)
+                    return ApiResult.Success(res.data, directDbEndpoint(true, latency))
+                }
+                is ApiResult.HttpError -> return res // authoritative stock/validation error
+                is ApiResult.NetworkError -> {
+                    // Direct DB unreachable -> try HTTP backup server (e.g. Shop PC LAN) before queueing offline
+                }
+            }
+        }
+
+        // 2. Secondary: HTTP Failover Server
         val headers = mapOf("X-Idempotency-Key" to clientRequestId)
         return when (val res = executeWithFailover("/api/sales/create", "POST", payloadJson, extraHeaders = headers)) {
             is ApiResult.Success -> {
@@ -677,7 +934,7 @@ class FailoverApiClient(
                         discount = data.optDouble("discount", 0.0),
                         total = data.optDouble("total", 0.0),
                         dateTime = data.optString("datentime", ""),
-                        replayed = root.optBoolean("replayed", false),
+                        replayed = root.optBoolean("replayed", false) || data.optBoolean("idempotentReplay", false),
                     ),
                     res.servedBy
                 )
@@ -687,9 +944,24 @@ class FailoverApiClient(
         }
     }
 
-    // ---- Sales History ----
+    // ---- Sales History (Direct DB -> HTTP Backup -> Local SQLite Cache) ----
 
     suspend fun fetchSales(dateDMY: String, search: String = ""): ApiResult<Pair<List<SaleHistoryRow>, Double>> {
+        if (directRepo.isConfigured()) {
+            val started = System.currentTimeMillis()
+            when (val res = directRepo.fetchSales(dateDMY, search)) {
+                is ApiResult.Success -> {
+                    val latency = System.currentTimeMillis() - started
+                    markDirectDbActive(latency)
+                    if (search.isBlank()) {
+                        db.replaceCachedSalesForDate(dateDMY, res.data.first)
+                    }
+                    return ApiResult.Success(res.data, directDbEndpoint(true, latency))
+                }
+                else -> {}
+            }
+        }
+
         val params = buildString {
             append("?date=").append(URLEncoder.encode(dateDMY, "UTF-8"))
             append("&limit=200")
@@ -727,10 +999,20 @@ class FailoverApiClient(
                         )
                     )
                 }
+                if (search.isBlank()) {
+                    db.replaceCachedSalesForDate(dateDMY, list)
+                }
                 ApiResult.Success(list to totalAmount, res.servedBy)
             }
             is ApiResult.HttpError -> res
-            is ApiResult.NetworkError -> res
+            is ApiResult.NetworkError -> {
+                val cached = db.getCachedSalesForDate(dateDMY, search)
+                val total = roundCurrency(cached.sumOf { it.productTotal })
+                ApiResult.Success(
+                    cached to total,
+                    ServerEndpoint("offline-local", "Offline Cache", "Local SQLite", "offline", 99, true, false)
+                )
+            }
         }
     }
 

@@ -195,10 +195,10 @@ fun SalesHistoryScreen(controller: PosController) {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "Receipt #${first.saleNo}",
+                                    text = if (first.saleNo > 0) "Receipt #${first.saleNo}" else "Offline Receipt (Pending Sync)",
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 15.sp,
-                                    color = GpowerNavy,
+                                    color = if (first.saleNo > 0) GpowerNavy else GpowerAmber,
                                 )
                                 Text(
                                     text = formatNaira(receiptTotal),

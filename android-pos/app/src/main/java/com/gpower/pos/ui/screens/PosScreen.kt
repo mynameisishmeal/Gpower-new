@@ -25,16 +25,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contactless
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,6 +70,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,6 +100,10 @@ fun PosScreen(
     val discount by controller.discount.collectAsState()
     val selectedCustomer by controller.selectedCustomer.collectAsState()
     val busy by controller.busy.collectAsState()
+    val activeServer by controller.activeServer.collectAsState()
+    val session by controller.session.collectAsState()
+    val offlineApproval by controller.offlineApproval.collectAsState()
+    val pendingOfflineApproval by controller.pendingOfflineApproval.collectAsState()
 
     var searchQuery by remember { mutableStateOf("") }
     var typeFilter by remember { mutableStateOf("All") } // All | Cartons | Kilos
@@ -113,6 +125,61 @@ fun PosScreen(
     val total = controller.cartTotal()
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Offline Mode Approval Status Strip (shown automatically whenever server/DB is unreachable)
+        if (!activeServer.isOnline) {
+            Surface(
+                color = if (offlineApproval.approved) Color(0xFFFEF3C7) else Color(0xFFFEE2E2),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (offlineApproval.approved) Icons.Default.AdminPanelSettings else Icons.Default.WifiOff,
+                            contentDescription = null,
+                            tint = if (offlineApproval.approved) GpowerAmber else GpowerRed,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (offlineApproval.approved) {
+                                "Offline Approved (${offlineApproval.approvedBy}) • Auto-syncs when online"
+                            } else {
+                                "Offline — Super Admin approval required to sell offline"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (offlineApproval.approved) Color(0xFF92400E) else Color(0xFF991B1B),
+                            maxLines = 2,
+                        )
+                    }
+                    if (offlineApproval.approved && session?.isSuperAdmin == true) {
+                        TextButton(
+                            onClick = { controller.revokeOfflineApproval() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text("Lock", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = GpowerRed)
+                        }
+                    } else if (!offlineApproval.approved) {
+                        TextButton(
+                            onClick = { controller.requestOfflineApprovalStandalone() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text("Approve", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = GpowerBlue)
+                        }
+                    }
+                }
+            }
+        }
+
         // Search + Camera Scan + Filter Bar
         Column(
             modifier = Modifier
@@ -264,6 +331,128 @@ fun PosScreen(
                 controller.completeSale(payments) { receipt ->
                     showCheckoutDialog = false
                     completedReceipt = receipt
+                }
+            },
+        )
+    }
+
+    if (pendingOfflineApproval != null) {
+        val req = pendingOfflineApproval!!
+        val isCurrentSuperAdmin = session?.isSuperAdmin == true
+        var adminEmail by remember(req) { mutableStateOf("") }
+        var adminPassword by remember(req) { mutableStateOf("") }
+        var showAdminPass by remember(req) { mutableStateOf(false) }
+        var approvalError by remember(req) { mutableStateOf<String?>(null) }
+        var verifying by remember(req) { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { if (!verifying) controller.dismissOfflineApprovalDialog() },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = GpowerAmber)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Super Admin Offline Approval",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (req.payments.isNotEmpty()) {
+                            "Server / internet is currently unreachable. Super Admin approval is required to complete this ${formatNaira(req.total)} sale (${req.itemCount} item(s)) offline. Once network returns, all offline sales sync automatically."
+                        } else {
+                            "Server / internet is currently unreachable. Approve Offline Selling so cashiers can continue selling until network returns (all sales will resync online immediately)."
+                        },
+                        fontSize = 12.sp,
+                        color = Color(0xFF475569),
+                    )
+
+                    if (!isCurrentSuperAdmin) {
+                        OutlinedTextField(
+                            value = adminEmail,
+                            onValueChange = { adminEmail = it; approvalError = null },
+                            label = { Text("Super Admin Email") },
+                            leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = adminPassword,
+                            onValueChange = { adminPassword = it; approvalError = null },
+                            label = { Text("Super Admin Password") },
+                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                            trailingIcon = {
+                                IconButton(onClick = { showAdminPass = !showAdminPass }) {
+                                    Icon(
+                                        imageVector = if (showAdminPass) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = null,
+                                    )
+                                }
+                            },
+                            singleLine = true,
+                            visualTransformation = if (showAdminPass) VisualTransformation.None else PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFECFDF5),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "Signed in as Super Admin (${session?.displayName ?: ""}). Tap Approve below to authorize offline selling for this outage.",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = GpowerEmerald,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+
+                    if (approvalError != null) {
+                        Text(
+                            text = approvalError!!,
+                            color = GpowerRed,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !verifying,
+                    colors = ButtonDefaults.buttonColors(containerColor = GpowerEmerald),
+                    onClick = {
+                        if (isCurrentSuperAdmin) {
+                            controller.approveOfflineAsCurrentSuperAdmin()
+                        } else {
+                            verifying = true
+                            approvalError = null
+                            controller.verifyAndApproveOfflineSelling(adminEmail, adminPassword) { ok, err ->
+                                verifying = false
+                                if (!ok) approvalError = err
+                            }
+                        }
+                    },
+                ) {
+                    Text(
+                        if (verifying) "Verifying..."
+                        else if (req.payments.isNotEmpty()) "Approve & Save Offline"
+                        else "Approve Offline Mode"
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !verifying,
+                    onClick = { controller.dismissOfflineApprovalDialog() },
+                ) {
+                    Text("Cancel")
                 }
             },
         )

@@ -1,0 +1,134 @@
+package com.gpower.pos.data.mongo
+
+import com.gpower.pos.data.network.ApiResult
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class DirectMongoWireTest {
+
+    @Test
+    fun parsesStandardAndSrvUrisCorrectly() {
+        val std = DirectMongoWireClient.parseMongoUri(
+            "mongodb://user1:p%40ss@host1.example.com:27017,host2.example.com:27017/mfvpos?ssl=true&authSource=admin"
+        )
+        assertNotNull(std)
+        assertFalse(std!!.isSrv)
+        assertEquals("user1", std.username)
+        assertEquals("p@ss", std.password)
+        assertEquals("mfvpos", std.database)
+        assertEquals(2, std.hosts.size)
+        assertTrue(std.useTls)
+        assertEquals("admin", std.authSource)
+
+        val srv = DirectMongoWireClient.parseMongoUri(
+            "mongodb+srv://user2:secret@cluster0.example.mongodb.net/mfvpos"
+        )
+        assertNotNull(srv)
+        assertTrue(srv!!.isSrv)
+        assertEquals("cluster0.example.mongodb.net", srv.srvHost)
+        assertEquals("mfvpos", srv.database)
+        assertTrue(srv.useTls)
+    }
+
+    @Test
+    fun bcryptAndPlaintextVerificationMatchesNodeBcryptJs() {
+        val hash = DirectMongoRepository.hashPassword("GpowerTest#2026")
+        assertTrue(DirectMongoRepository.isBcryptHash(hash))
+
+        val (okMatch, needsRehash1) = DirectMongoRepository.verifyPassword("GpowerTest#2026", hash)
+        assertTrue(okMatch)
+        assertFalse(needsRehash1)
+
+        val (badMatch, _) = DirectMongoRepository.verifyPassword("WrongPass", hash)
+        assertFalse(badMatch)
+
+        val (legacyOk, needsRehashLegacy) = DirectMongoRepository.verifyPassword("legacy123", "legacy123")
+        assertTrue(legacyOk)
+        assertTrue(needsRehashLegacy)
+    }
+
+    @Test
+    fun ean13ChecksumAndRegexEscapeAreValid() {
+        val repo = DirectMongoRepository(DirectMongoWireClient(uriProvider = { "" }))
+        repeat(20) {
+            val code = repo.generateEan13()
+            assertEquals(13, code.length)
+            assertTrue(code.startsWith("20"))
+            var sum = 0
+            for (i in 0 until 12) {
+                val d = code[i] - '0'
+                sum += if (i % 2 == 0) d else d * 3
+            }
+            val expectedCheck = (10 - (sum % 10)) % 10
+            assertEquals(expectedCheck, code[12] - '0')
+        }
+        val escaped = DirectMongoRepository.escapeRegex("a.b+c(d)[e]")
+        assertEquals("a\\.b\\+c\\(d\\)\\[e\\]", escaped)
+    }
+
+    @Test
+    fun liveReadOnlyMongoAtlasHandshakeAndQueriesWork() = runBlocking {
+        val envFile = listOf(File("../.env.local"), File("../../.env.local")).firstOrNull { it.exists() }
+        if (envFile == null) {
+            // Skip live network check cleanly in environments without .env.local
+            return@runBlocking
+        }
+        val mongoUri = envFile.readLines(Charsets.UTF_8)
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("MONGODB_URI=") }
+            ?.substringAfter("MONGODB_URI=")
+            ?.trim()
+            ?.trim('"', '\'')
+            .orEmpty()
+        if (!mongoUri.startsWith("mongodb")) {
+            return@runBlocking
+        }
+
+        val wire = DirectMongoWireClient(uriProvider = { mongoUri })
+        val repo = DirectMongoRepository(wire)
+        try {
+            // Execute raw ping first so any TLS/SCRAM/OP_MSG error surfaces with full stack trace
+            val pingDoc = wire.runCommand(org.bson.BsonDocument("ping", org.bson.BsonInt32(1)))
+            assertNotNull(pingDoc)
+
+            val (online, latencyMs) = repo.ping()
+            assertTrue("Expected live MongoDB Atlas ping to succeed", online)
+            assertTrue("Expected positive ping latency", latencyMs >= 0L)
+
+            val catRes = repo.syncCatalog()
+            assertTrue("Expected catalog sync to succeed: $catRes", catRes is ApiResult.Success)
+            val items = (catRes as ApiResult.Success).data
+            assertTrue("Expected non-empty catalog from mfvpos (got ${items.size})", items.isNotEmpty())
+            assertTrue("Expected >101 items to confirm cursor getMore draining (got ${items.size})", items.size > 101)
+
+            val custRes = repo.syncCustomers()
+            assertTrue("Expected customers sync to succeed: $custRes", custRes is ApiResult.Success)
+
+            val setRes = repo.fetchSettings()
+            assertTrue("Expected settings fetch to succeed: $setRes", setRes is ApiResult.Success)
+
+            val sadminRes = repo.fetchSuperAdminCredentials()
+            assertTrue("Expected super admin sync to succeed: $sadminRes", sadminRes is ApiResult.Success)
+            val sadmins = (sadminRes as ApiResult.Success).data
+            assertTrue("Expected at least one Super Admin cached for offline approval", sadmins.isNotEmpty())
+            assertTrue("Expected all cached Super Admin hashes to be bcrypt", sadmins.all { DirectMongoRepository.isBcryptHash(it.passwordHash) })
+
+            val badLogin = repo.login("nonexistent-smoke-test@gpower.invalid", "badpass")
+            assertTrue("Expected authoritative 401 on invalid login", badLogin is ApiResult.HttpError && badLogin.code == 401)
+
+            println(
+                "LIVE_DIRECT_MONGO_OK: ping=${latencyMs}ms, catalog=${items.size} items, " +
+                    "customers=${(custRes as ApiResult.Success).data.size}, " +
+                    "superAdmins=${sadmins.size}, " +
+                    "store=${(setRes as ApiResult.Success).data.storeName}"
+            )
+        } finally {
+            wire.close()
+        }
+    }
+}

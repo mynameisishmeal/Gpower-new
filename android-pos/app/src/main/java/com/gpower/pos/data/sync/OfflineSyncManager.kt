@@ -24,7 +24,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Watches network connectivity and drains the offline SQLite pending_sales queue FIFO
+ * Watches network connectivity (both `onAvailable` and `NET_CAPABILITY_VALIDATED`) and
+ * immediately drains offline queued sales & barcodes FIFO the instant network returns,
  * using each sale's unique clientRequestId so replays never duplicate sales or stock deductions.
  */
 class OfflineSyncManager(
@@ -36,6 +37,12 @@ class OfflineSyncManager(
     private val syncMutex = Mutex()
     private var periodicJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastNetworkValidated = false
+
+    /** Invoked whenever connectivity is restored and/or offline sales finish syncing online. */
+    @Volatile
+    var onBackOnlineSynced: ((syncedCount: Int) -> Unit)? = null
 
     private val _status = MutableStateFlow(SyncStatus())
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
@@ -49,10 +56,29 @@ class OfflineSyncManager(
         periodicJob?.cancel()
         periodicJob = scope.launch {
             while (isActive) {
-                if (db.getAllPendingSales().any { it.status == "pending" }) {
-                    syncPendingSales()
+                val hasWork = db.getAllPendingSales().any { it.status == "pending" } ||
+                    db.getAllPendingBarcodes().isNotEmpty()
+                val wasOffline = !api.activeServer.value.isOnline
+
+                if (hasWork) {
+                    val synced = syncPendingSales()
+                    if (synced > 0) {
+                        onBackOnlineSynced?.invoke(synced)
+                    } else if (wasOffline && api.activeServer.value.isOnline) {
+                        onBackOnlineSynced?.invoke(0)
+                    }
+                    // Fast 10-second retry while offline items are waiting to sync
+                    delay(10_000L)
+                } else {
+                    if (wasOffline) {
+                        // Quietly check if network/DB came back so UI switches back to Online & re-locks offline mode
+                        val best = api.selectBestServer()
+                        if (best.isOnline) {
+                            onBackOnlineSynced?.invoke(0)
+                        }
+                    }
+                    delay(20_000L)
                 }
-                delay(30_000L)
             }
         }
     }
@@ -67,6 +93,24 @@ class OfflineSyncManager(
         networkCallback = null
     }
 
+    private fun handleNetworkAppeared() {
+        scope.launch {
+            val best = api.selectBestServer()
+            if (best.isOnline) {
+                val synced = syncPendingSales()
+                onBackOnlineSynced?.invoke(synced)
+                return@launch
+            }
+            // Android Wi-Fi / 4G DHCP & DNS can take ~1-2s after onAvailable — retry once immediately
+            delay(2_000L)
+            val retryBest = api.selectBestServer()
+            if (retryBest.isOnline) {
+                val synced = syncPendingSales()
+                onBackOnlineSynced?.invoke(synced)
+            }
+        }
+    }
+
     private fun registerNetworkWatcher() {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val request = NetworkRequest.Builder()
@@ -74,10 +118,21 @@ class OfflineSyncManager(
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                scope.launch {
-                    api.selectBestServer()
-                    syncPendingSales()
+                handleNetworkAppeared()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                if (validated && !lastNetworkValidated) {
+                    lastNetworkValidated = true
+                    handleNetworkAppeared()
+                } else if (!validated) {
+                    lastNetworkValidated = false
                 }
+            }
+
+            override fun onLost(network: Network) {
+                lastNetworkValidated = false
             }
         }
         runCatching {
@@ -96,14 +151,24 @@ class OfflineSyncManager(
     }
 
     fun triggerSyncNow() {
-        scope.launch { syncPendingSales() }
+        scope.launch {
+            api.selectBestServer()
+            val synced = syncPendingSales()
+            if (synced > 0 || api.activeServer.value.isOnline) {
+                onBackOnlineSynced?.invoke(synced)
+            }
+        }
     }
 
     fun retryFailedSales() {
         scope.launch {
             db.resetFailedSalesToPending()
             refreshQueueCounts()
-            syncPendingSales()
+            api.selectBestServer()
+            val synced = syncPendingSales()
+            if (synced > 0 || api.activeServer.value.isOnline) {
+                onBackOnlineSynced?.invoke(synced)
+            }
         }
     }
 
@@ -115,6 +180,27 @@ class OfflineSyncManager(
     }
 
     suspend fun syncPendingSales(): Int = syncMutex.withLock {
+        // 1. Drain offline-generated barcodes first so items have authoritative barcodes in MongoDB
+        val pendingBarcodes = db.getAllPendingBarcodes()
+        for (pb in pendingBarcodes) {
+            when (val bRes = api.generateBarcodeForItem(pb.itemId, pb.itemType, preferredCode = pb.barcode)) {
+                is ApiResult.Success -> {
+                    if (bRes.servedBy?.type != "offline") {
+                        db.deletePendingBarcode(pb.itemId, pb.itemType)
+                    } else {
+                        break
+                    }
+                }
+                is ApiResult.HttpError -> {
+                    if (bRes.code == 400 || bRes.code == 404) {
+                        db.deletePendingBarcode(pb.itemId, pb.itemType)
+                    }
+                }
+                is ApiResult.NetworkError -> break
+            }
+        }
+
+        // 2. Drain offline queued sales FIFO with clientRequestId idempotency
         val pending = db.getAllPendingSales().filter { it.status == "pending" }
         if (pending.isEmpty()) {
             refreshQueueCounts()
@@ -153,7 +239,7 @@ class OfflineSyncManager(
         }
 
         if (syncedCount > 0) {
-            // Refresh authoritative stock levels after draining offline sales
+            // Refresh authoritative stock levels & today's history after draining offline sales
             api.syncCatalog()
         }
 
