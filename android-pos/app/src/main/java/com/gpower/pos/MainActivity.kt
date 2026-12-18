@@ -3,8 +3,10 @@ package com.gpower.pos
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -15,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Inventory2
@@ -38,10 +42,14 @@ import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.RequestQuote
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
@@ -87,6 +95,7 @@ import com.gpower.pos.ui.screens.SettingsScreen
 import com.gpower.pos.ui.screens.UsersScreen
 import com.gpower.pos.ui.theme.GpowerAmber
 import com.gpower.pos.ui.theme.GpowerBlue
+import com.gpower.pos.ui.theme.GpowerEmerald
 import com.gpower.pos.ui.theme.GpowerNavy
 import com.gpower.pos.ui.theme.GpowerPosTheme
 import com.gpower.pos.ui.theme.GpowerRed
@@ -103,8 +112,19 @@ class MainActivity : ComponentActivity() {
 
     private val bluetoothPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) {
+    ) { grants ->
         controller.refreshPairedPrinters()
+        val granted = grants.values.any { it } || controller.printer.hasBluetoothPermission()
+        if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            !shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_CONNECT)
+        ) {
+            // Permanently denied: guide straight to App Permissions so user can enable Nearby Devices
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)
+            )
+            startActivity(intent)
+        }
     }
 
     private val barcodeScannerLauncher = registerForActivityResult(
@@ -118,13 +138,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-
-        customerDisplay = CustomerDisplayManager(this)
-        controller = PosController(this, customerDisplay)
-
-        // Request Android 12+/14 Bluetooth permissions once so silent Z108 printing works immediately
+    private fun requestBluetoothPermissions() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             bluetoothPermissionLauncher.launch(
                 arrayOf(
@@ -132,6 +146,20 @@ class MainActivity : ComponentActivity() {
                     Manifest.permission.BLUETOOTH_SCAN,
                 )
             )
+        } else {
+            controller.refreshPairedPrinters()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        customerDisplay = CustomerDisplayManager(this)
+        controller = PosController(this, customerDisplay)
+
+        // Request Android 12+/14 Bluetooth permissions once so silent Z108 printing works immediately
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !controller.printer.hasBluetoothPermission()) {
+            requestBluetoothPermissions()
         }
 
         setContent {
@@ -144,6 +172,9 @@ class MainActivity : ComponentActivity() {
                     onOpenCameraScanner = {
                         barcodeScannerLauncher.launch(Intent(this, BarcodeScannerActivity::class.java))
                     },
+                    onRequestBluetoothPermission = {
+                        requestBluetoothPermissions()
+                    },
                 )
             }
         }
@@ -153,6 +184,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         customerDisplay.start()
         controller.nfc.refreshHardwareState()
+        controller.refreshPairedPrinters()
     }
 
     override fun onDestroy() {
@@ -234,6 +266,7 @@ private fun GpowerPosApp(
     controller: PosController,
     onShowToast: (String) -> Unit,
     onOpenCameraScanner: () -> Unit,
+    onRequestBluetoothPermission: () -> Unit,
 ) {
     val session by controller.session.collectAsState()
     val storeSettings by controller.storeSettings.collectAsState()
@@ -241,6 +274,8 @@ private fun GpowerPosApp(
     val syncStatus by controller.syncStatus.collectAsState()
     val displayInfo by controller.secondaryDisplayInfo.collectAsState()
     val toastMsg by controller.toastMessage.collectAsState()
+    val updateState by controller.updateState.collectAsState()
+    val updateDismissed by controller.updateBannerDismissed.collectAsState()
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
@@ -292,6 +327,9 @@ private fun GpowerPosApp(
         "admin" -> "ADMIN"
         else -> "WORKER"
     }
+
+    val showUpdateBanner = !updateDismissed &&
+        updateState.status in setOf("available", "downloading", "ready")
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -432,100 +470,170 @@ private fun GpowerPosApp(
     ) {
         Scaffold(
             topBar = {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(GpowerNavy)
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(GpowerNavy)
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f),
                     ) {
-                        IconButton(
-                            onClick = { drawerScope.launch { drawerState.open() } },
-                            modifier = Modifier.size(38.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Icon(Icons.Default.Menu, contentDescription = "Open Menu", tint = Color.White)
-                        }
-                        Surface(
-                            modifier = Modifier.size(28.dp),
-                            shape = RoundedCornerShape(7.dp),
-                            color = Color.White,
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.gpower_logo),
-                                contentDescription = "Gpower Logo",
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.padding(2.dp),
+                            IconButton(
+                                onClick = { drawerScope.launch { drawerState.open() } },
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Icon(Icons.Default.Menu, contentDescription = "Open Menu", tint = Color.White)
+                            }
+                            Surface(
+                                modifier = Modifier.size(28.dp),
+                                shape = RoundedCornerShape(7.dp),
+                                color = Color.White,
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.gpower_logo),
+                                    contentDescription = "Gpower Logo",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.padding(2.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = routeTitle(currentRoute),
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp,
+                                maxLines = 1,
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = routeTitle(currentRoute),
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(end = 6.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (activeServer.isOnline) Color(0xFF064E3B) else Color(0xFF78350F),
+                            ) {
+                                val label = if (activeServer.isOnline) {
+                                    if (currentUser.isSuperAdmin) {
+                                        "${activeServer.endpoint?.name?.take(10) ?: "Live"} ${activeServer.latencyMs}ms"
+                                    } else {
+                                        "Online"
+                                    }
+                                } else {
+                                    "Offline"
+                                }
+                                Text(
+                                    text = label,
+                                    color = if (activeServer.isOnline) Color(0xFF6EE7B7) else Color(0xFFFDE68A),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+
+                            if (syncStatus.pendingCount > 0 || syncStatus.failedCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = GpowerAmber,
+                                ) {
+                                    Text(
+                                        text = "Q:${syncStatus.pendingCount + syncStatus.failedCount}",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+
+                            if (displayInfo.detected) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0xFF1E3A8A),
+                                ) {
+                                    Text(
+                                        text = "2nd",
+                                        color = Color(0xFF93C5FD),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(end = 6.dp),
-                    ) {
+                    // Automatic Startup Update Banner (matches Desktop auto-update experience)
+                    if (showUpdateBanner) {
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (activeServer.isOnline) Color(0xFF064E3B) else Color(0xFF78350F),
+                            color = Color(0xFF1D4ED8),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            val label = if (activeServer.isOnline) {
-                                if (currentUser.isSuperAdmin) {
-                                    "${activeServer.endpoint?.name?.take(10) ?: "Live"} ${activeServer.latencyMs}ms"
-                                } else {
-                                    "Online"
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.SystemUpdate,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = if (updateState.status == "downloading") {
+                                                "Downloading v${updateState.latestVersion}... ${updateState.progressPercent}%"
+                                            } else {
+                                                "Update v${updateState.latestVersion} available!"
+                                            },
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (updateState.status != "downloading") {
+                                            Button(
+                                                onClick = { controller.installAppUpdate() },
+                                                colors = ButtonDefaults.buttonColors(containerColor = GpowerEmerald),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                modifier = Modifier.size(width = 86.dp, height = 30.dp),
+                                            ) {
+                                                Text("Install", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                            IconButton(
+                                                onClick = { controller.dismissUpdateBanner() },
+                                                modifier = Modifier.size(28.dp),
+                                            ) {
+                                                Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = Color.White, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    }
                                 }
-                            } else {
-                                "Offline"
-                            }
-                            Text(
-                                text = label,
-                                color = if (activeServer.isOnline) Color(0xFF6EE7B7) else Color(0xFFFDE68A),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
-
-                        if (syncStatus.pendingCount > 0 || syncStatus.failedCount > 0) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = GpowerAmber,
-                            ) {
-                                Text(
-                                    text = "Q:${syncStatus.pendingCount + syncStatus.failedCount}",
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-
-                        if (displayInfo.detected) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color(0xFF1E3A8A),
-                            ) {
-                                Text(
-                                    text = "2nd",
-                                    color = Color(0xFF93C5FD),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                )
+                                if (updateState.status == "downloading") {
+                                    LinearProgressIndicator(
+                                        progress = { updateState.progressPercent / 100f },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 4.dp),
+                                        color = Color(0xFF34D399),
+                                        trackColor = Color(0xFF1E3A8A),
+                                    )
+                                }
                             }
                         }
                     }
@@ -590,7 +698,7 @@ private fun GpowerPosApp(
                     "expenses" -> ExpensesScreen(controller)
                     "analytics" -> AnalyticsScreen(controller)
                     "users" -> UsersScreen(controller)
-                    "settings" -> SettingsScreen(controller)
+                    "settings" -> SettingsScreen(controller, onRequestBluetoothPermission = onRequestBluetoothPermission)
                     else -> PosScreen(controller, onOpenCameraScanner)
                 }
             }

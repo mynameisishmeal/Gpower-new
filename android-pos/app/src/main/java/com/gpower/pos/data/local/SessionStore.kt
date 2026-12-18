@@ -114,6 +114,11 @@ class SessionStore(context: Context) {
             .putString(KEY_STORE_ADDRESS, settings.storeAddress)
             .putString(KEY_RECEIPT_FOOTER, settings.receiptFooter)
             .putString(KEY_RECEIPT_DISCLAIMER, settings.receiptDisclaimer)
+            .putInt(KEY_LOW_STOCK_THRESHOLD, settings.lowStockThreshold.coerceAtLeast(1))
+            .putBoolean(KEY_INVENTORY_ALERTS, settings.inventoryAlertsEnabled)
+            .putBoolean(KEY_SALE_ALERTS, settings.saleAlertsEnabled)
+            .putString(KEY_ALERT_EMAIL, settings.alertEmail)
+            .putString(KEY_ALERT_TELEGRAM, settings.alertTelegram)
             .putInt(KEY_PAPER_WIDTH, if (settings.paperWidth == 80) 80 else 58)
             .putInt(KEY_HEADER_SIZE, settings.headerTextSize)
             .putInt(KEY_STORE_NAME_SIZE, settings.storeNameSize)
@@ -138,6 +143,11 @@ class SessionStore(context: Context) {
             receiptFooter = prefs.getString(KEY_RECEIPT_FOOTER, "Thank you for your patronage!")
                 ?: "Thank you for your patronage!",
             receiptDisclaimer = prefs.getString(KEY_RECEIPT_DISCLAIMER, "") ?: "",
+            lowStockThreshold = prefs.getInt(KEY_LOW_STOCK_THRESHOLD, 10).coerceAtLeast(1),
+            inventoryAlertsEnabled = prefs.getBoolean(KEY_INVENTORY_ALERTS, false),
+            saleAlertsEnabled = prefs.getBoolean(KEY_SALE_ALERTS, false),
+            alertEmail = prefs.getString(KEY_ALERT_EMAIL, "") ?: "",
+            alertTelegram = prefs.getString(KEY_ALERT_TELEGRAM, "") ?: "",
             paperWidth = prefs.getInt(KEY_PAPER_WIDTH, 58),
             headerTextSize = prefs.getInt(KEY_HEADER_SIZE, 1),
             storeNameSize = prefs.getInt(KEY_STORE_NAME_SIZE, 3),
@@ -174,6 +184,11 @@ class SessionStore(context: Context) {
         private const val KEY_STORE_ADDRESS = "store_address"
         private const val KEY_RECEIPT_FOOTER = "receipt_footer"
         private const val KEY_RECEIPT_DISCLAIMER = "receipt_disclaimer"
+        private const val KEY_LOW_STOCK_THRESHOLD = "low_stock_threshold"
+        private const val KEY_INVENTORY_ALERTS = "inventory_alerts_enabled"
+        private const val KEY_SALE_ALERTS = "sale_alerts_enabled"
+        private const val KEY_ALERT_EMAIL = "alert_email"
+        private const val KEY_ALERT_TELEGRAM = "alert_telegram"
         private const val KEY_HEADER_SIZE = "header_text_size"
         private const val KEY_STORE_NAME_SIZE = "store_name_size"
         private const val KEY_ADDRESS_SIZE = "address_size"

@@ -641,7 +641,7 @@ private fun CheckoutModal(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Cart items editor (supports decimal quantities like 0.5 cartons or 1.25 kg)
+                // Cart items editor (supports decimal quantities + 1-tap Delete if customer changes mind)
                 cart.forEach { ci ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -650,25 +650,44 @@ private fun CheckoutModal(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(ci.item.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${formatNaira(ci.item.price)} • ${ci.item.type}", fontSize = 11.sp, color = Color.Gray)
+                            Text(
+                                "${formatNaira(ci.item.price)} × ${formatQty(ci.quantity)} = ${formatNaira(ci.lineTotal)}",
+                                fontSize = 11.sp,
+                                color = Color(0xFF475569),
+                            )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = { controller.updateCartQuantity(ci.item.uniqueKey, ci.quantity - 0.5) },
-                                modifier = Modifier.size(30.dp),
+                                modifier = Modifier.size(28.dp),
                             ) {
-                                Icon(Icons.Default.Remove, contentDescription = "-0.5", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Remove, contentDescription = "-0.5", modifier = Modifier.size(15.dp))
                             }
                             Text(
                                 text = formatQty(ci.quantity),
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 4.dp),
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(horizontal = 3.dp),
                             )
                             IconButton(
                                 onClick = { controller.updateCartQuantity(ci.item.uniqueKey, ci.quantity + 0.5) },
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "+0.5", modifier = Modifier.size(15.dp))
+                            }
+                            IconButton(
+                                onClick = {
+                                    controller.updateCartQuantity(ci.item.uniqueKey, 0.0)
+                                    controller.showToast("Removed ${ci.item.name}")
+                                },
                                 modifier = Modifier.size(30.dp),
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = "+0.5", modifier = Modifier.size(16.dp))
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Remove item",
+                                    tint = GpowerRed,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
                     }

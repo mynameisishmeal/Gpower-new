@@ -131,10 +131,20 @@ class DirectMongoWireTest {
             val analyticsRes = crmOps.fetchAnalytics("30d", "all", "all")
             assertTrue("Expected 30d analytics query to succeed: $analyticsRes", analyticsRes is ApiResult.Success)
             val analytics = (analyticsRes as ApiResult.Success).data
+            assertTrue("Expected trend buckets in 30d analytics", analytics.trend.isNotEmpty())
+            assertNotNull("Expected previousRevenue comparison for 30d period", analytics.previousRevenue)
+
             val analyticsAllRes = crmOps.fetchAnalytics("all", "all", "all")
             assertTrue("Expected All-Time analytics query to succeed: $analyticsAllRes", analyticsAllRes is ApiResult.Success)
             val analyticsAll = (analyticsAllRes as ApiResult.Success).data
             val analyticsMs = System.currentTimeMillis() - tAnalyticsStart
+
+            val salesRangeRes = crmOps.fetchSalesRange(
+                dateList = (0 until 7).map { com.gpower.pos.data.model.dateOffsetDMY(it) },
+                limit = 50,
+            )
+            assertTrue("Expected 7d sales range query to succeed: $salesRangeRes", salesRangeRes is ApiResult.Success)
+            val salesRangeRows = (salesRangeRes as ApiResult.Success).data
 
             val creditsRes = crmOps.fetchCredits("all")
             assertTrue("Expected credits query to succeed: $creditsRes", creditsRes is ApiResult.Success)
@@ -150,15 +160,16 @@ class DirectMongoWireTest {
             assertTrue("Expected at least one user account in mfvpos", users.isNotEmpty())
 
             assertEquals("Turkey Medium", com.gpower.pos.data.model.normalizeName("  Turkey   Medium  "))
+            assertEquals(7, com.gpower.pos.data.model.dateRangeDMYList("1-12-2026", "7-12-2026").size)
 
             println(
                 "LIVE_DIRECT_MONGO_OK: ping=${latencyMs}ms, catalog=${items.size} items, " +
                     "customers=${(custRes as ApiResult.Success).data.size}, " +
                     "superAdmins=${sadmins.size}, " +
                     "store=${(setRes as ApiResult.Success).data.storeName}, " +
-                    "dashTodayRev=${dash.todayRevenue}, analytics30dReceipts=${analytics.receiptCount}, " +
+                    "dashTodayRev=${dash.todayRevenue}, analytics30dReceipts=${analytics.receiptCount} (trend=${analytics.trend.size}, topCust=${analytics.topCustomers.size}), " +
                     "analyticsAllReceipts=${analyticsAll.receiptCount} (both in ${analyticsMs}ms), " +
-                    "credits=${credits.size}, expenses=${expenses.size}, users=${users.size}"
+                    "sales7dSample=${salesRangeRows.size}, credits=${credits.size}, expenses=${expenses.size}, users=${users.size}"
             )
         } finally {
             wire.close()

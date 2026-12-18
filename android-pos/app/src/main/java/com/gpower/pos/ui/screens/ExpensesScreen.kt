@@ -1,5 +1,6 @@
 package com.gpower.pos.ui.screens
 
+import android.app.DatePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -20,7 +21,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -30,6 +33,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -51,7 +56,9 @@ import androidx.compose.ui.unit.sp
 import com.gpower.pos.data.model.EXPENSE_CATEGORIES
 import com.gpower.pos.data.model.ExpenseRecord
 import com.gpower.pos.data.model.dateOffsetDMY
+import com.gpower.pos.data.model.dateRangeDMYList
 import com.gpower.pos.data.model.formatNaira
+import com.gpower.pos.data.model.parseDateDMYToMillis
 import com.gpower.pos.data.model.roundCurrency
 import com.gpower.pos.data.model.todayDMY
 import com.gpower.pos.ui.PosController
@@ -59,18 +66,23 @@ import com.gpower.pos.ui.theme.GpowerAmber
 import com.gpower.pos.ui.theme.GpowerBlue
 import com.gpower.pos.ui.theme.GpowerNavy
 import com.gpower.pos.ui.theme.GpowerRed
+import java.util.Calendar
 import java.util.Locale
 
 @Composable
 fun ExpensesScreen(controller: PosController) {
+    val context = LocalContext.current
     val expenses by controller.expenses.collectAsState()
     val session by controller.session.collectAsState()
     val busy by controller.busy.collectAsState()
 
-    var dateFilter by remember { mutableStateOf("") } // "" = All | todayDMY() | yesterday
+    var datePreset by remember { mutableStateOf("all") } // all | today | yesterday | 7d | 30d | custom
+    var customStart by remember { mutableStateOf(dateOffsetDMY(6)) }
+    var customEnd by remember { mutableStateOf(todayDMY()) }
     var categoryFilter by remember { mutableStateOf("All") }
 
-    var showAddDialog by remember { mutableStateOf(false) }
+    var showFormDialog by remember { mutableStateOf(false) }
+    var editingExpense by remember { mutableStateOf<ExpenseRecord?>(null) }
     var formDesc by remember { mutableStateOf("") }
     var formAmount by remember { mutableStateOf("") }
     var formCategory by remember { mutableStateOf(EXPENSE_CATEGORIES.first()) }
@@ -83,8 +95,56 @@ fun ExpensesScreen(controller: PosController) {
 
     val canManageFinance = session?.hasPermission("canManageFinance") == true
 
-    LaunchedEffect(dateFilter, categoryFilter) {
-        controller.loadExpenses(dateFilter, categoryFilter)
+    fun reload() {
+        val list: List<String>? = when (datePreset) {
+            "today" -> listOf(todayDMY())
+            "yesterday" -> listOf(dateOffsetDMY(1))
+            "7d" -> (0 until 7).map { dateOffsetDMY(it) }
+            "30d" -> (0 until 30).map { dateOffsetDMY(it) }
+            "custom" -> dateRangeDMYList(customStart, customEnd)
+            else -> null
+        }
+        controller.loadExpenses(dateDMY = "", category = categoryFilter, dateList = list)
+    }
+
+    LaunchedEffect(datePreset, customStart, customEnd, categoryFilter) {
+        reload()
+    }
+
+    fun pickDate(currentDMY: String, onPicked: (String) -> Unit) {
+        val cal = Calendar.getInstance()
+        parseDateDMYToMillis(currentDMY)?.let { cal.timeInMillis = it }
+        DatePickerDialog(
+            context,
+            { _, y, m, d -> onPicked("$d-${m + 1}-$y") },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH),
+        ).show()
+    }
+
+    fun openAdd() {
+        editingExpense = null
+        formDesc = ""
+        formAmount = ""
+        formCategory = EXPENSE_CATEGORIES.first()
+        formMethod = "cash"
+        formDate = todayDMY()
+        formNotes = ""
+        formError = ""
+        showFormDialog = true
+    }
+
+    fun openEdit(exp: ExpenseRecord) {
+        editingExpense = exp
+        formDesc = exp.description
+        formAmount = if (exp.amount % 1.0 == 0.0) exp.amount.toLong().toString() else exp.amount.toString()
+        formCategory = exp.category.ifBlank { EXPENSE_CATEGORIES.first() }
+        formMethod = exp.paymentMethod.lowercase(Locale.US).ifBlank { "cash" }
+        formDate = exp.expenseDate.ifBlank { todayDMY() }
+        formNotes = exp.notes
+        formError = ""
+        showFormDialog = true
     }
 
     val totalAmount = remember(expenses) { roundCurrency(expenses.sumOf { it.amount }) }
@@ -102,25 +162,53 @@ fun ExpensesScreen(controller: PosController) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(
-                        selected = dateFilter.isEmpty(),
-                        onClick = { dateFilter = "" },
-                        label = { Text("All Dates", fontSize = 12.sp) },
-                    )
-                    FilterChip(
-                        selected = dateFilter == todayDMY(),
-                        onClick = { dateFilter = todayDMY() },
-                        label = { Text("Today", fontSize = 12.sp) },
-                    )
-                    FilterChip(
-                        selected = dateFilter == dateOffsetDMY(1),
-                        onClick = { dateFilter = dateOffsetDMY(1) },
-                        label = { Text("Yesterday", fontSize = 12.sp) },
-                    )
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(
+                        "all" to "All",
+                        "today" to "Today",
+                        "yesterday" to "Yesterday",
+                        "7d" to "7d",
+                        "30d" to "30d",
+                        "custom" to "Custom",
+                    ).forEach { (key, label) ->
+                        FilterChip(
+                            selected = datePreset == key,
+                            onClick = { datePreset = key },
+                            label = { Text(label, fontSize = 11.sp) },
+                        )
+                    }
                 }
-                IconButton(onClick = { controller.loadExpenses(dateFilter, categoryFilter) }) {
+                IconButton(onClick = { reload() }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                }
+            }
+
+            if (datePreset == "custom") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { pickDate(customStart) { customStart = it } },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("From: $customStart", fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { pickDate(customEnd) { customEnd = it } },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("To: $customEnd", fontSize = 11.sp)
+                    }
                 }
             }
 
@@ -166,16 +254,7 @@ fun ExpensesScreen(controller: PosController) {
 
                 if (canManageFinance) {
                     Button(
-                        onClick = {
-                            formDesc = ""
-                            formAmount = ""
-                            formCategory = EXPENSE_CATEGORIES.first()
-                            formMethod = "cash"
-                            formDate = todayDMY()
-                            formNotes = ""
-                            formError = ""
-                            showAddDialog = true
-                        },
+                        onClick = { openAdd() },
                         colors = ButtonDefaults.buttonColors(containerColor = GpowerBlue),
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -256,11 +335,19 @@ fun ExpensesScreen(controller: PosController) {
                                     color = GpowerRed,
                                 )
                                 if (canManageFinance) {
-                                    IconButton(
-                                        onClick = { deleteCandidate = exp },
-                                        modifier = Modifier.size(32.dp),
-                                    ) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = GpowerRed, modifier = Modifier.size(18.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        IconButton(
+                                            onClick = { openEdit(exp) },
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit", tint = GpowerBlue, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(
+                                            onClick = { deleteCandidate = exp },
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = GpowerRed, modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
                             }
@@ -271,11 +358,12 @@ fun ExpensesScreen(controller: PosController) {
         }
     }
 
-    // ---- Add Expense Dialog ----
-    if (showAddDialog) {
+    // ---- Add / Edit Expense Dialog ----
+    if (showFormDialog) {
+        val isEdit = editingExpense != null
         AlertDialog(
-            onDismissRequest = { if (!busy) showAddDialog = false },
-            title = { Text("Record New Expense", fontWeight = FontWeight.Bold) },
+            onDismissRequest = { if (!busy) showFormDialog = false },
+            title = { Text(if (isEdit) "Edit Expense" else "Record New Expense", fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier
@@ -327,13 +415,23 @@ fun ExpensesScreen(controller: PosController) {
                         }
                     }
 
-                    OutlinedTextField(
-                        value = formDate,
-                        onValueChange = { formDate = it },
-                        label = { Text("Date (D-M-YYYY)") },
-                        singleLine = true,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = formDate,
+                            onValueChange = { formDate = it },
+                            label = { Text("Date (D-M-YYYY)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { pickDate(formDate) { formDate = it } }) {
+                            Icon(Icons.Default.CalendarMonth, contentDescription = "Pick Date", tint = GpowerBlue)
+                        }
+                    }
+
                     OutlinedTextField(
                         value = formNotes,
                         onValueChange = { formNotes = it },
@@ -355,25 +453,47 @@ fun ExpensesScreen(controller: PosController) {
                             desc.isBlank() -> formError = "Description is required"
                             amt == null || !amt.isFinite() || amt <= 0.0 -> formError = "Enter a valid amount > 0"
                             else -> {
-                                controller.createExpense(
-                                    description = desc,
-                                    amount = amt,
-                                    category = formCategory,
-                                    expenseDate = formDate.trim().ifBlank { todayDMY() },
-                                    paymentMethod = formMethod,
-                                    notes = formNotes.trim(),
-                                ) { ok, err ->
-                                    if (ok) showAddDialog = false else formError = err
+                                val target = editingExpense
+                                val cleanDate = formDate.trim().ifBlank { todayDMY() }
+                                if (target == null) {
+                                    controller.createExpense(
+                                        description = desc,
+                                        amount = amt,
+                                        category = formCategory,
+                                        expenseDate = cleanDate,
+                                        paymentMethod = formMethod,
+                                        notes = formNotes.trim(),
+                                    ) { ok, err ->
+                                        if (ok) {
+                                            showFormDialog = false
+                                            reload()
+                                        } else formError = err
+                                    }
+                                } else {
+                                    controller.updateExpense(
+                                        id = target.id,
+                                        description = desc,
+                                        amount = amt,
+                                        category = formCategory,
+                                        expenseDate = cleanDate,
+                                        paymentMethod = formMethod,
+                                        notes = formNotes.trim(),
+                                    ) { ok, err ->
+                                        if (ok) {
+                                            showFormDialog = false
+                                            reload()
+                                        } else formError = err
+                                    }
                                 }
                             }
                         }
                     },
                 ) {
-                    Text(if (busy) "Saving..." else "Save Expense")
+                    Text(if (busy) "Saving..." else if (isEdit) "Save Changes" else "Save Expense")
                 }
             },
             dismissButton = {
-                TextButton(enabled = !busy, onClick = { showAddDialog = false }) { Text("Cancel") }
+                TextButton(enabled = !busy, onClick = { showFormDialog = false }) { Text("Cancel") }
             },
         )
     }

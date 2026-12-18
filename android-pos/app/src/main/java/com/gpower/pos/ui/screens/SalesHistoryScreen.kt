@@ -1,6 +1,8 @@
 package com.gpower.pos.ui.screens
 
+import android.app.DatePickerDialog
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,24 +11,33 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
@@ -35,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,12 +55,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gpower.pos.data.model.SaleHistoryRow
 import com.gpower.pos.data.model.dateOffsetDMY
+import com.gpower.pos.data.model.dateRangeDMYList
 import com.gpower.pos.data.model.formatNaira
 import com.gpower.pos.data.model.formatQty
+import com.gpower.pos.data.model.parseDateDMYToMillis
 import com.gpower.pos.data.model.roundCurrency
 import com.gpower.pos.data.model.todayDMY
 import com.gpower.pos.ui.PosController
@@ -57,36 +74,88 @@ import com.gpower.pos.ui.theme.GpowerBlue
 import com.gpower.pos.ui.theme.GpowerEmerald
 import com.gpower.pos.ui.theme.GpowerNavy
 import com.gpower.pos.ui.theme.GpowerRed
+import com.gpower.pos.util.ShareExportHelper
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
 @Composable
 fun SalesHistoryScreen(controller: PosController) {
+    val context = LocalContext.current
     val history by controller.salesHistory.collectAsState()
-    val historyTotal by controller.salesHistoryTotal.collectAsState()
-    val dateDMY by controller.salesDateDMY.collectAsState()
     val pendingSales by controller.pendingSales.collectAsState()
     val syncStatus by controller.syncStatus.collectAsState()
     val session by controller.session.collectAsState()
+    val storeSettings by controller.storeSettings.collectAsState()
 
-    var activeTab by remember { mutableStateOf("today") } // today | offline
+    var activeTab by remember { mutableStateOf("sales") } // sales | offline
+    var datePreset by remember { mutableStateOf("today") } // today | yesterday | 7d | 30d | month | custom
+    var customStart by remember { mutableStateOf(dateOffsetDMY(6)) }
+    var customEnd by remember { mutableStateOf(todayDMY()) }
     var search by remember { mutableStateOf("") }
     var paymentFilter by remember { mutableStateOf("all") }
+    var saleTypeFilter by remember { mutableStateOf("all") }
+    var sellerFilter by remember { mutableStateOf("all") }
+    var showSellerPicker by remember { mutableStateOf(false) }
+
+    var previewReceiptRows by remember { mutableStateOf<List<SaleHistoryRow>?>(null) }
     var deleteConfirmSharedId by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
     val canManageReceipts = session?.hasPermission("canManageReceipts") == true
 
-    val filteredHistory = remember(history, paymentFilter) {
-        if (paymentFilter == "all") history
-        else history.filter { it.paymentMethod.equals(paymentFilter, ignoreCase = true) }
+    fun buildDateList(): List<String> {
+        val cal = Calendar.getInstance()
+        return when (datePreset) {
+            "today" -> listOf(todayDMY())
+            "yesterday" -> listOf(dateOffsetDMY(1))
+            "7d" -> (0 until 7).map { dateOffsetDMY(it) }
+            "30d" -> (0 until 30).map { dateOffsetDMY(it) }
+            "month" -> {
+                val m = cal.get(Calendar.MONTH) + 1
+                val y = cal.get(Calendar.YEAR)
+                (1..cal.get(Calendar.DAY_OF_MONTH)).map { "$it-$m-$y" }
+            }
+            "custom" -> dateRangeDMYList(customStart, customEnd)
+            else -> listOf(todayDMY())
+        }
     }
 
-    val groupedReceipts = remember(filteredHistory) {
-        filteredHistory.groupBy { it.sharedId }.entries.toList()
+    fun reload() {
+        controller.loadSalesHistoryFiltered(
+            dateList = buildDateList(),
+            paymentFilter = paymentFilter,
+            saleTypeFilter = saleTypeFilter,
+            sellerFilter = sellerFilter,
+            search = search,
+        )
     }
-    val filteredTotal = remember(filteredHistory) {
-        roundCurrency(filteredHistory.sumOf { it.productTotal })
+
+    LaunchedEffect(datePreset, customStart, customEnd, paymentFilter, saleTypeFilter, sellerFilter) {
+        if (activeTab == "sales") reload()
+    }
+
+    fun pickDate(currentDMY: String, onPicked: (String) -> Unit) {
+        val cal = Calendar.getInstance()
+        parseDateDMYToMillis(currentDMY)?.let { cal.timeInMillis = it }
+        DatePickerDialog(
+            context,
+            { _, y, m, d -> onPicked("$d-${m + 1}-$y") },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH),
+        ).show()
+    }
+
+    val distinctSellers = remember(history) {
+        history.mapNotNull { it.seller.trim().takeIf { s -> s.isNotBlank() } }.distinct().sorted()
+    }
+
+    val groupedReceipts = remember(history) {
+        history.groupBy { it.sharedId }.entries.toList()
+    }
+    val filteredTotal = remember(history) {
+        roundCurrency(history.sumOf { it.productTotal })
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -97,42 +166,107 @@ fun SalesHistoryScreen(controller: PosController) {
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = activeTab == "today",
-                    onClick = { activeTab = "today" },
-                    label = { Text("Today's Receipts (${groupedReceipts.size})") },
-                )
-                FilterChip(
-                    selected = activeTab == "offline",
-                    onClick = { activeTab = "offline" },
-                    label = { Text("Offline Queue (${pendingSales.size})") },
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = activeTab == "sales",
+                        onClick = { activeTab = "sales" },
+                        label = { Text("Receipts (${groupedReceipts.size})") },
+                    )
+                    FilterChip(
+                        selected = activeTab == "offline",
+                        onClick = { activeTab = "offline" },
+                        label = { Text("Offline Queue (${pendingSales.size})") },
+                    )
+                }
+                if (activeTab == "sales" && history.isNotEmpty()) {
+                    IconButton(onClick = {
+                        val ok = ShareExportHelper.exportSalesCsv(context, history, datePreset)
+                        if (!ok) controller.showToast("Could not export CSV")
+                    }) {
+                        Icon(Icons.Default.Download, contentDescription = "Export CSV", tint = GpowerEmerald)
+                    }
+                }
             }
 
-            if (activeTab == "today") {
+            if (activeTab == "sales") {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     listOf(
-                        todayDMY() to "Today",
-                        dateOffsetDMY(1) to "Yesterday",
-                        dateOffsetDMY(2) to "2 Days Ago",
-                    ).forEach { (d, lbl) ->
+                        "today" to "Today",
+                        "yesterday" to "Yesterday",
+                        "7d" to "7 Days",
+                        "30d" to "30 Days",
+                        "month" to "This Month",
+                        "custom" to "Custom",
+                    ).forEach { (key, label) ->
                         FilterChip(
-                            selected = dateDMY == d,
-                            onClick = { controller.loadSalesHistory(d, search) },
-                            label = { Text(lbl, fontSize = 11.sp) },
+                            selected = datePreset == key,
+                            onClick = { datePreset = key },
+                            label = { Text(label, fontSize = 11.sp) },
                         )
                     }
-                    listOf("all" to "All Pay", "cash" to "Cash", "transfer" to "Transfer", "card" to "Card", "credit" to "Credit").forEach { (m, lbl) ->
+                }
+
+                if (datePreset == "custom") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { pickDate(customStart) { customStart = it } },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("From: $customStart", fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { pickDate(customEnd) { customEnd = it } },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("To: $customEnd", fontSize = 11.sp)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("all" to "All Pay", "cash" to "Cash", "transfer" to "Transfer", "card" to "Card", "credit" to "Credit").forEach { (k, label) ->
                         FilterChip(
-                            selected = paymentFilter == m,
-                            onClick = { paymentFilter = m },
-                            label = { Text(lbl, fontSize = 11.sp) },
+                            selected = paymentFilter == k,
+                            onClick = { paymentFilter = k },
+                            label = { Text(label, fontSize = 11.sp) },
                         )
                     }
+                    listOf("all" to "All Types", "Cartons" to "Cartons", "Kilos" to "Kilos").forEach { (k, label) ->
+                        FilterChip(
+                            selected = saleTypeFilter == k,
+                            onClick = { saleTypeFilter = k },
+                            label = { Text(label, fontSize = 11.sp) },
+                        )
+                    }
+                    FilterChip(
+                        selected = sellerFilter != "all",
+                        onClick = { showSellerPicker = true },
+                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                        label = {
+                            Text(
+                                if (sellerFilter == "all") "Seller: All" else sellerFilter.substringBefore("@"),
+                                fontSize = 11.sp,
+                            )
+                        },
+                    )
                 }
 
                 Row(
@@ -143,86 +277,184 @@ fun SalesHistoryScreen(controller: PosController) {
                     OutlinedTextField(
                         value = search,
                         onValueChange = { search = it },
-                        placeholder = { Text("Search receipt #, product, customer...") },
+                        placeholder = { Text("Search receipt #, item, customer...") },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
                     )
-                    Button(onClick = { controller.loadSalesHistory(dateDMY, search) }) {
-                        Text("Go")
-                    }
-                    IconButton(onClick = {
-                        search = ""
-                        paymentFilter = "all"
-                        controller.loadSalesHistory(todayDMY(), "")
-                    }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Reset Today")
+                    IconButton(onClick = { reload() }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFFECFDF5),
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Date: $dateDMY", fontWeight = FontWeight.SemiBold, color = GpowerNavy)
-                        Text(
-                            text = "Total: ${formatNaira(if (paymentFilter == "all") historyTotal else filteredTotal)}",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 16.sp,
-                            color = GpowerEmerald,
-                        )
-                    }
+                    Text(
+                        text = if (datePreset == "custom") "$customStart – $customEnd" else "Filter: ${datePreset.uppercase()}",
+                        fontSize = 12.sp,
+                        color = Color(0xFF64748B),
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Total: ${formatNaira(filteredTotal)}",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp,
+                        color = GpowerEmerald,
+                    )
                 }
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Text(
+                        text = if (syncStatus.isSyncing) "Syncing now..." else syncStatus.lastMessage.ifBlank { "Auto-syncs when online" },
+                        fontSize = 12.sp,
+                        color = Color(0xFF64748B),
+                        modifier = Modifier.weight(1f),
+                    )
                     Button(
                         onClick = { controller.syncManager.triggerSyncNow() },
                         enabled = !syncStatus.isSyncing && pendingSales.isNotEmpty(),
-                        colors = ButtonDefaults.buttonColors(containerColor = GpowerBlue),
                     ) {
                         Icon(Icons.Default.CloudUpload, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text(if (syncStatus.isSyncing) "Syncing..." else "Sync Now")
-                    }
-                    if (syncStatus.failedCount > 0) {
-                        OutlinedButton(onClick = { controller.syncManager.retryFailedSales() }) {
-                            Text("Retry Failed (${syncStatus.failedCount})")
-                        }
+                        Text("Sync Now")
                     }
                 }
             }
         }
 
-        if (activeTab == "today") {
+        if (activeTab == "sales") {
+            if (groupedReceipts.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("No sales recorded for these filters", color = Color(0xFF64748B), fontSize = 14.sp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(groupedReceipts, key = { it.key }) { (sharedId, rows) ->
+                        val first = rows.first()
+                        val receiptTotal = roundCurrency(rows.sumOf { it.productTotal })
+                        val methods = rows.map { it.paymentMethod.uppercase() }.distinct().joinToString(" + ")
+                        val isOfflineRow = sharedId.startsWith("offline:")
+
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (first.saleNo > 0) "Receipt #${first.saleNo}" else "Offline Pending Sale",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 15.sp,
+                                            color = if (isOfflineRow) GpowerAmber else GpowerNavy,
+                                        )
+                                        Text(
+                                            text = "${first.saleDate} ${first.saleTime} • $methods",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF64748B),
+                                        )
+                                        if (first.seller.isNotBlank()) {
+                                            Text("Cashier: ${first.seller}", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                                        }
+                                        if (first.customerName.isNotBlank()) {
+                                            Text("Customer: ${first.customerName}", fontSize = 12.sp, color = GpowerBlue)
+                                        }
+                                    }
+                                    Text(
+                                        text = formatNaira(receiptTotal),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 16.sp,
+                                        color = GpowerEmerald,
+                                    )
+                                }
+
+                                rows.groupBy { "${it.saleType}::${it.productName}" }.values.forEach { grp ->
+                                    val rep = grp.first()
+                                    val sum = grp.sumOf { it.productTotal }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Text(
+                                            text = "• ${rep.productName} × ${formatQty(rep.productQuantity)} (${rep.saleType})",
+                                            fontSize = 12.sp,
+                                            color = Color(0xFF334155),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(formatNaira(sum), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { previewReceiptRows = rows },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Preview", fontSize = 12.sp)
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    OutlinedButton(
+                                        onClick = { controller.reprintHistoryReceipt(sharedId) },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Print", fontSize = 12.sp)
+                                    }
+                                    if (canManageReceipts && !isOfflineRow) {
+                                        Spacer(Modifier.width(6.dp))
+                                        IconButton(
+                                            onClick = { deleteConfirmSharedId = sharedId to first.saleNo },
+                                            modifier = Modifier.size(34.dp),
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete Receipt", tint = GpowerRed, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            val fmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (groupedReceipts.isEmpty()) {
-                    item {
-                        Text(
-                            text = "No sales recorded for $dateDMY yet.",
-                            color = Color.Gray,
-                            modifier = Modifier.padding(24.dp),
-                        )
-                    }
-                }
-                items(groupedReceipts, key = { it.key }) { (sharedId, rows) ->
-                    val first = rows.first()
-                    val receiptTotal = roundCurrency(rows.sumOf { it.productTotal })
-                    val methods = rows.map { it.paymentMethod.uppercase() }.distinct().joinToString(" + ")
-
+                items(pendingSales, key = { it.clientRequestId }) { ps ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
@@ -238,119 +470,34 @@ fun SalesHistoryScreen(controller: PosController) {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = if (first.saleNo > 0) "Receipt #${first.saleNo}" else "Offline Receipt (Pending Sync)",
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 15.sp,
-                                    color = if (first.saleNo > 0) GpowerNavy else GpowerAmber,
-                                )
-                                Text(
-                                    text = formatNaira(receiptTotal),
+                                    text = formatNaira(ps.totalAmount),
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 16.sp,
-                                    color = GpowerEmerald,
+                                    color = GpowerNavy,
                                 )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (ps.status == "failed") Color(0xFFFEE2E2) else Color(0xFFFEF3C7),
+                                ) {
+                                    Text(
+                                        text = ps.status.uppercase(),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (ps.status == "failed") GpowerRed else GpowerAmber,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
                             }
                             Text(
-                                text = "${first.saleTime} • $methods • ${first.seller}",
+                                text = "${ps.itemCount} item(s) • ${fmt.format(Date(ps.createdAt))} • Attempts: ${ps.attempts}",
                                 fontSize = 12.sp,
                                 color = Color(0xFF64748B),
                             )
-                            if (first.customerName.isNotBlank()) {
-                                Text("Customer: ${first.customerName}", fontSize = 12.sp, color = GpowerBlue)
+                            if (ps.customerName.isNotBlank()) {
+                                Text("Customer: ${ps.customerName}", fontSize = 12.sp)
                             }
-                            rows.take(4).forEach { r ->
-                                Text(
-                                    text = "• ${r.productName} (${formatQty(r.productQuantity)} ${r.saleType}) — ${formatNaira(r.productTotal)}",
-                                    fontSize = 12.sp,
-                                    color = GpowerNavy,
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                            ) {
-                                if (canManageReceipts && !sharedId.startsWith("offline:")) {
-                                    OutlinedButton(
-                                        onClick = { deleteConfirmSharedId = sharedId to first.saleNo },
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GpowerRed),
-                                    ) {
-                                        Icon(Icons.Default.Delete, contentDescription = null)
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Delete")
-                                    }
-                                }
-                                OutlinedButton(onClick = { controller.reprintHistoryReceipt(sharedId) }) {
-                                    Icon(Icons.Default.Print, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Reprint")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (pendingSales.isEmpty()) {
-                    item {
-                        Text(
-                            text = "All offline sales are synced! Queue is empty.",
-                            color = GpowerEmerald,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(24.dp),
-                        )
-                    }
-                }
-                items(pendingSales, key = { it.clientRequestId }) { sale ->
-                    val timeStr = remember(sale.createdAt) {
-                        SimpleDateFormat("MMM d, h:mm:ss a", Locale.US).format(Date(sale.createdAt))
-                    }
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = sale.status.uppercase(),
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (sale.status == "failed") GpowerRed else GpowerAmber,
-                                )
-                                Text(
-                                    text = formatNaira(sale.totalAmount),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = GpowerNavy,
-                                )
-                            }
-                            Text("${sale.itemCount} item(s) • Queued $timeStr • Attempts: ${sale.attempts}", fontSize = 12.sp, color = Color.Gray)
-                            if (sale.customerName.isNotBlank()) {
-                                Text("Customer: ${sale.customerName}", fontSize = 12.sp)
-                            }
-                            if (sale.lastError.isNotBlank()) {
-                                Text("Error: ${sale.lastError}", fontSize = 12.sp, color = GpowerRed)
-                            }
-                            if (sale.status == "failed") {
-                                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                    OutlinedButton(
-                                        onClick = { controller.syncManager.discardPendingSale(sale.clientRequestId) },
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GpowerRed),
-                                    ) {
-                                        Icon(Icons.Default.Delete, contentDescription = null)
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Discard")
-                                    }
-                                }
+                            if (ps.lastError.isNotBlank()) {
+                                Text("Error: ${ps.lastError}", fontSize = 12.sp, color = GpowerRed)
                             }
                         }
                     }
@@ -359,14 +506,120 @@ fun SalesHistoryScreen(controller: PosController) {
         }
     }
 
+    // ---- Visual Receipt Preview & Share Dialog ----
+    if (previewReceiptRows != null) {
+        val rows = previewReceiptRows!!
+        val sharedId = rows.firstOrNull()?.sharedId.orEmpty()
+        val receiptText = remember(rows, storeSettings) {
+            ShareExportHelper.buildReceiptPlainText(rows, storeSettings)
+        }
+        AlertDialog(
+            onDismissRequest = { previewReceiptRows = null },
+            title = { Text("Receipt Preview", fontWeight = FontWeight.Bold) },
+            text = {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFF8FAFC),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
+                ) {
+                    Text(
+                        text = receiptText,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        color = GpowerNavy,
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = {
+                        ShareExportHelper.sharePlainText(context, "Gpower Receipt", receiptText)
+                    }) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Share")
+                    }
+                    Button(onClick = { controller.reprintHistoryReceipt(sharedId) }) {
+                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Print")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { previewReceiptRows = null }) { Text("Close") }
+            },
+        )
+    }
+
+    // ---- Seller Picker Dialog ----
+    if (showSellerPicker) {
+        AlertDialog(
+            onDismissRequest = { showSellerPicker = false },
+            title = { Text("Filter by Cashier / Seller", fontWeight = FontWeight.Bold) },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFFEFF6FF),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    sellerFilter = "all"
+                                    showSellerPicker = false
+                                },
+                        ) {
+                            Text("All Staff", fontWeight = FontWeight.Bold, color = GpowerBlue, modifier = Modifier.padding(10.dp))
+                        }
+                    }
+                    items(distinctSellers) { s ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color(0xFFF8FAFC),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    sellerFilter = s
+                                    showSellerPicker = false
+                                },
+                        ) {
+                            Text(s, fontSize = 13.sp, color = GpowerNavy, modifier = Modifier.padding(10.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSellerPicker = false }) { Text("Close") }
+            },
+        )
+    }
+
+    // ---- Safe Receipt Delete & Stock Reversal Confirmation Dialog ----
     if (deleteConfirmSharedId != null) {
-        val (sid, sNo) = deleteConfirmSharedId!!
+        val (sid, saleNo) = deleteConfirmSharedId!!
         AlertDialog(
             onDismissRequest = { deleteConfirmSharedId = null },
-            title = { Text("Delete & Reverse Receipt #$sNo?", fontWeight = FontWeight.Bold, color = GpowerRed) },
+            title = {
+                Text(
+                    text = "Delete Receipt ${if (saleNo > 0) "#$saleNo" else ""}?",
+                    fontWeight = FontWeight.Bold,
+                    color = GpowerRed,
+                )
+            },
             text = {
                 Text(
-                    "This will permanently delete Receipt #$sNo, restore deducted stock quantities, reverse customer purchase totals, and remove any unpaid linked credit. Receipts with recorded credit payments are protected.",
+                    text = "This will safely delete the receipt, restore all Carton quantities back to Stock, reverse Customer purchase totals, and remove any unpaid Credit record. Receipts with paid Credits are automatically protected.",
                     fontSize = 13.sp,
                 )
             },
@@ -374,8 +627,8 @@ fun SalesHistoryScreen(controller: PosController) {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = GpowerRed),
                     onClick = {
-                        deleteConfirmSharedId = null
                         controller.deleteAndReverseReceipt(sid)
+                        deleteConfirmSharedId = null
                     },
                 ) {
                     Text("Delete & Reverse")

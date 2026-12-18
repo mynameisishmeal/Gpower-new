@@ -248,6 +248,10 @@ class DirectMongoRepository(
                 receiptFooter = doc.str("receiptFooter").ifBlank { "Thank you for your patronage!" },
                 receiptDisclaimer = doc.str("receiptDisclaimer"),
                 lowStockThreshold = doc.intOr("lowStockThreshold", 10),
+                inventoryAlertsEnabled = doc.boolOr("inventoryAlertsEnabled", false),
+                saleAlertsEnabled = doc.boolOr("saleAlertsEnabled", false),
+                alertEmail = doc.str("alertEmail"),
+                alertTelegram = doc.str("alertTelegram"),
                 paperWidth = doc.intOr("paperWidth", 58),
                 headerTextSize = doc.intOr("headerTextSize", 1),
                 storeNameSize = doc.intOr("storeNameSize", 3),
@@ -960,7 +964,7 @@ class DirectMongoRepository(
                                 "deletes",
                                 BsonArray(
                                     listOf(
-                                        BsonDocument("q", BsonDocument("sharedid", BsonString(createdSharedId!!)))
+                                        BsonDocument("q", BsonDocument("sharedid", BsonString(createdSharedId)))
                                             .append("limit", BsonInt32(0))
                                     )
                                 )

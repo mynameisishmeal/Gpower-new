@@ -158,6 +158,16 @@ class PosController(
     private val _customerSales = MutableStateFlow<List<SaleHistoryRow>>(emptyList())
     val customerSales: StateFlow<List<SaleHistoryRow>> = _customerSales.asStateFlow()
 
+    private val _updateBannerDismissed = MutableStateFlow(false)
+    val updateBannerDismissed: StateFlow<Boolean> = _updateBannerDismissed.asStateFlow()
+
+    private val _bluetoothGranted = MutableStateFlow(printer.hasBluetoothPermission())
+    val bluetoothGranted: StateFlow<Boolean> = _bluetoothGranted.asStateFlow()
+
+    fun dismissUpdateBanner() {
+        _updateBannerDismissed.value = true
+    }
+
     init {
         // Seed initial default servers on first launch if empty
         if (_servers.value.isEmpty() && sessionStore.activeServerUrl.isNotBlank()) {
@@ -200,12 +210,14 @@ class PosController(
                 _servers.value = db.getServerEndpoints()
                 refreshAllData()
                 syncManager.syncPendingSales()
+                checkAppUpdate(silent = true)
             }
         } else {
             // Silently discover local shop PC or reach configured server in background before login
             scope.launch {
                 api.selectBestServer()
                 _servers.value = db.getServerEndpoints()
+                checkAppUpdate(silent = true)
             }
         }
     }
@@ -219,6 +231,7 @@ class PosController(
     }
 
     fun refreshPairedPrinters() {
+        _bluetoothGranted.value = printer.hasBluetoothPermission()
         _pairedPrinters.value = printer.listPairedPrinters()
     }
 
@@ -512,7 +525,13 @@ class PosController(
                 api.selectBestServer()
                 when (val sRes = api.fetchSettingsAndSyncServers()) {
                     is ApiResult.Success -> {
-                        _storeSettings.value = sRes.data
+                        val safeSettings = if (_session.value?.isSuperAdmin == true) {
+                            sRes.data
+                        } else {
+                            // Never expose alertEmail/alertTelegram to non-Super Admins (AGENTS.md §3)
+                            sRes.data.copy(alertEmail = "", alertTelegram = "")
+                        }
+                        _storeSettings.value = safeSettings
                         if (sRes.data.serverEndpoints.isNotEmpty()) {
                             val previousUrls = _servers.value.map { it.url }.toSet()
                             val refreshed = db.getServerEndpoints()
@@ -919,6 +938,53 @@ class PosController(
         }
     }
 
+    fun loadSalesHistoryFiltered(
+        dateList: List<String>?,
+        paymentFilter: String = "all",
+        saleTypeFilter: String = "all",
+        sellerFilter: String = "all",
+        search: String = "",
+    ) {
+        if (!dateList.isNullOrEmpty()) {
+            _salesDateDMY.value = dateList.first()
+        }
+        scope.launch {
+            _busy.value = true
+            try {
+                val remoteOrCached: List<SaleHistoryRow> = when (
+                    val res = api.crmOps.fetchSalesRange(
+                        dateList = dateList,
+                        paymentFilter = paymentFilter,
+                        saleTypeFilter = saleTypeFilter,
+                        sellerFilter = sellerFilter,
+                        search = search,
+                    )
+                ) {
+                    is ApiResult.Success -> res.data
+                    else -> {
+                        val fallbackDate = dateList?.firstOrNull() ?: todayDMY()
+                        db.getCachedSalesForDate(fallbackDate, search)
+                    }
+                }
+                val includesToday = dateList == null || dateList.contains(todayDMY())
+                val offlineRows = if (includesToday) {
+                    buildTodayPendingSaleRows(search).filter { row ->
+                        (paymentFilter == "all" || row.paymentMethod.equals(paymentFilter, ignoreCase = true)) &&
+                            (saleTypeFilter == "all" || row.saleType.equals(saleTypeFilter, ignoreCase = true)) &&
+                            (sellerFilter == "all" || row.seller.equals(sellerFilter, ignoreCase = true))
+                    }
+                } else {
+                    emptyList()
+                }
+                val merged = offlineRows + remoteOrCached
+                _salesHistory.value = merged
+                _salesHistoryTotal.value = roundCurrency(merged.sumOf { it.productTotal })
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
     private fun buildTodayPendingSaleRows(search: String): List<SaleHistoryRow> {
         val q = search.trim().lowercase(Locale.US)
         val today = todayDMY()
@@ -1043,11 +1109,31 @@ class PosController(
         }
     }
 
-    fun loadAnalytics(period: String = "today", paymentFilter: String = "all", saleTypeFilter: String = "all") {
+    fun loadAnalytics(
+        period: String = "today",
+        paymentFilter: String = "all",
+        saleTypeFilter: String = "all",
+        sellerFilter: String = "all",
+        productFilter: String = "all",
+        customerFilter: String = "all",
+        customStartDMY: String = "",
+        customEndDMY: String = "",
+    ) {
         scope.launch {
             _busy.value = true
             try {
-                when (val res = api.crmOps.fetchAnalytics(period, paymentFilter, saleTypeFilter)) {
+                when (
+                    val res = api.crmOps.fetchAnalytics(
+                        period = period,
+                        paymentFilter = paymentFilter,
+                        saleTypeFilter = saleTypeFilter,
+                        sellerFilter = sellerFilter,
+                        productFilter = productFilter,
+                        customerFilter = customerFilter,
+                        customStartDMY = customStartDMY,
+                        customEndDMY = customEndDMY,
+                    )
+                ) {
                     is ApiResult.Success -> _analyticsSummary.value = res.data
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast("Offline — analytics requires database connection")
@@ -1272,15 +1358,63 @@ class PosController(
         }
     }
 
-    // Expenses CRUD
-    fun loadExpenses(dateDMY: String = "", category: String = "All") {
+    fun updateCreditDueDate(creditId: String, dueDate: String, statusFilter: String, onDone: (Boolean, String) -> Unit) {
         scope.launch {
             _busy.value = true
             try {
-                when (val res = api.crmOps.fetchExpenses(dateDMY, category)) {
+                when (val res = api.crmOps.updateCreditDueDate(creditId, dueDate)) {
+                    is ApiResult.Success -> {
+                        showToast("Due date updated")
+                        loadCredits(statusFilter)
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> onDone(false, res.message)
+                    is ApiResult.NetworkError -> onDone(false, res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    // Expenses CRUD
+    fun loadExpenses(dateDMY: String = "", category: String = "All", dateList: List<String>? = null) {
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.fetchExpenses(dateDMY, category, dateList)) {
                     is ApiResult.Success -> _expenses.value = res.data
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast("Offline — expenses require database connection")
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun updateExpense(
+        id: String,
+        description: String,
+        amount: Double,
+        category: String,
+        expenseDate: String,
+        paymentMethod: String,
+        notes: String,
+        onDone: (Boolean, String) -> Unit,
+    ) {
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.updateExpense(id, description, amount, category, expenseDate, paymentMethod, notes)) {
+                    is ApiResult.Success -> {
+                        showToast("Expense updated")
+                        loadExpenses()
+                        loadDashboardStats()
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> onDone(false, res.message)
+                    is ApiResult.NetworkError -> onDone(false, res.message)
                 }
             } finally {
                 _busy.value = false
@@ -1488,6 +1622,45 @@ class PosController(
         }
     }
 
+    fun updateOwnProfile(
+        firstname: String,
+        lastname: String,
+        phone: String,
+        currentPassword: String,
+        newPassword: String,
+        onDone: (Boolean, String) -> Unit,
+    ) {
+        val current = _session.value
+        if (current == null) {
+            onDone(false, "Please sign in first")
+            return
+        }
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.updateOwnProfile(current.id, firstname, lastname, phone, currentPassword, newPassword)) {
+                    is ApiResult.Success -> {
+                        val updatedSession = current.copy(
+                            firstname = firstname.trim(),
+                            lastname = lastname.trim(),
+                        )
+                        sessionStore.saveSession(updatedSession)
+                        _session.value = updatedSession
+                        if (newPassword.isNotEmpty() && current.isSuperAdmin) {
+                            api.syncSuperAdminsForOfflineApproval()
+                        }
+                        showToast(if (newPassword.isNotEmpty()) "Profile & password updated!" else "Profile updated!")
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> onDone(false, res.message)
+                    is ApiResult.NetworkError -> onDone(false, res.message)
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
     // Store & Receipt Settings (Super Admin)
     fun saveStoreSettings(updated: StoreSettings) {
         if (_session.value?.isSuperAdmin != true) {
@@ -1528,10 +1701,15 @@ class PosController(
         nfc.stopCardTapListener(activity)
     }
 
-    fun checkAppUpdate() {
+    fun checkAppUpdate(silent: Boolean = false) {
         scope.launch {
             val res = updater.checkForUpdates()
-            if (res.message.isNotBlank()) showToast(res.message)
+            if (res.status == "available") {
+                _updateBannerDismissed.value = false
+                if (!silent) showToast(res.message)
+            } else if (!silent && res.message.isNotBlank()) {
+                showToast(res.message)
+            }
         }
     }
 

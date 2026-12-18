@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Base64
 
 plugins {
@@ -5,40 +6,53 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-fun resolveMongoUriForBuild(): String {
-    val directEnv = System.getenv("MONGODB_URI")?.trim().orEmpty()
-    if (directEnv.startsWith("mongodb")) return directEnv
-
-    fun extractFromEnvText(text: String): String {
-        for (rawLine in text.lineSequence()) {
-            val line = rawLine.trim()
-            if (line.isEmpty() || line.startsWith("#")) continue
-            if (line.startsWith("MONGODB_URI=")) {
-                val value = line.substringAfter("MONGODB_URI=").trim().trim('"', '\'')
-                if (value.startsWith("mongodb")) return value
-            }
+fun extractEnvKey(text: String, key: String): String {
+    val prefix = "$key="
+    for (rawLine in text.lineSequence()) {
+        val line = rawLine.trim()
+        if (line.isEmpty() || line.startsWith("#")) continue
+        if (line.startsWith(prefix)) {
+            return line.substringAfter(prefix).trim().trim('"', '\'')
         }
-        return ""
     }
+    return ""
+}
+
+fun resolveConfigSecret(key: String): String {
+    val directEnv = System.getenv(key)?.trim().orEmpty()
+    if (directEnv.isNotEmpty()) return directEnv
 
     val ciEnvLocal = System.getenv("ENV_LOCAL")?.trim().orEmpty()
     if (ciEnvLocal.isNotEmpty()) {
-        val fromCi = extractFromEnvText(ciEnvLocal)
+        val fromCi = extractEnvKey(ciEnvLocal, key)
         if (fromCi.isNotEmpty()) return fromCi
     }
 
     val localEnvFile = rootProject.file("../.env.local")
     if (localEnvFile.exists()) {
-        val fromFile = extractFromEnvText(localEnvFile.readText(Charsets.UTF_8))
+        val fromFile = extractEnvKey(localEnvFile.readText(Charsets.UTF_8), key)
         if (fromFile.isNotEmpty()) return fromFile
     }
-
     return ""
 }
 
-val defaultMongoUriB64 = Base64.getEncoder().encodeToString(
-    resolveMongoUriForBuild().toByteArray(Charsets.UTF_8)
-)
+val mongoUriRaw = resolveConfigSecret("MONGODB_URI").takeIf { it.startsWith("mongodb") }.orEmpty()
+val defaultMongoUriB64 = Base64.getEncoder().encodeToString(mongoUriRaw.toByteArray(Charsets.UTF_8))
+
+// Persistent Release Signing Keystore (keeps OTA updates working seamlessly across local + GitHub CI builds)
+val keystoreB64 = resolveConfigSecret("ANDROID_KEYSTORE_B64")
+val keystorePasswordVal = resolveConfigSecret("ANDROID_KEYSTORE_PASSWORD").ifBlank { "android" }
+val keyAliasVal = resolveConfigSecret("ANDROID_KEY_ALIAS").ifBlank { "androiddebugkey" }
+val keyPasswordVal = resolveConfigSecret("ANDROID_KEY_PASSWORD").ifBlank { keystorePasswordVal }
+
+val decodedReleaseKeystore: File? = if (keystoreB64.isNotBlank()) {
+    val outFile = layout.buildDirectory.file("signing/release-keystore.jks").get().asFile
+    outFile.parentFile.mkdirs()
+    outFile.writeBytes(Base64.getMimeDecoder().decode(keystoreB64))
+    outFile
+} else {
+    null
+}
 
 android {
     namespace = "com.gpower.pos"
@@ -48,8 +62,8 @@ android {
         applicationId = "com.gpower.pos"
         minSdk = 28
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.2.0"
+        versionCode = 6
+        versionName = "1.3.0"
 
         buildConfigField("String", "GITHUB_REPO", "\"mynameisishmeal/Gpower-new\"")
         buildConfigField("String", "DEFAULT_PRINTER_MAC", "\"66:11:22:33:44:55\"")
@@ -62,6 +76,17 @@ android {
         }
     }
 
+    signingConfigs {
+        if (decodedReleaseKeystore != null) {
+            create("release") {
+                storeFile = decodedReleaseKeystore
+                storePassword = keystorePasswordVal
+                keyAlias = keyAliasVal
+                keyPassword = keyPasswordVal
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -69,8 +94,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Use debug signing fallback locally if release keystore env vars are not set
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (decodedReleaseKeystore != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

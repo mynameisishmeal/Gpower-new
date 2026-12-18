@@ -183,6 +183,11 @@ class Z108PrinterManager(
 
             var socket: BluetoothSocket? = null
             try {
+                // Close failed sockets cleanly before retrying next RFCOMM channel
+                try {
+                    adapter.cancelDiscovery()
+                } catch (_: Exception) {
+                }
                 socket = openSppSocket(device)
                 val out = socket.outputStream
                 // Chunk writes for thermal printer buffer stability
@@ -209,19 +214,31 @@ class Z108PrinterManager(
 
     @SuppressLint("MissingPermission")
     private fun openSppSocket(device: BluetoothDevice): BluetoothSocket {
-        // Primary: standard insecure RFCOMM SPP (best compatibility with Z108 internal BluetoothPrint)
-        return try {
-            device.createInsecureRfcommSocketToServiceRecord(sppUuid).apply { connect() }
-        } catch (_: IOException) {
-            // Fallback: standard secure RFCOMM SPP
-            try {
-                device.createRfcommSocketToServiceRecord(sppUuid).apply { connect() }
-            } catch (_: IOException) {
-                // Final fallback: direct RFCOMM channel 1 reflection (handles quirky POS stacks)
+        val attempts: List<() -> BluetoothSocket> = listOf(
+            { device.createInsecureRfcommSocketToServiceRecord(sppUuid) },
+            { device.createRfcommSocketToServiceRecord(sppUuid) },
+            {
+                val m = device.javaClass.getMethod("createInsecureRfcommSocket", Int::class.javaPrimitiveType)
+                m.invoke(device, 1) as BluetoothSocket
+            },
+            {
                 val m = device.javaClass.getMethod("createRfcommSocket", Int::class.javaPrimitiveType)
-                (m.invoke(device, 1) as BluetoothSocket).apply { connect() }
+                m.invoke(device, 1) as BluetoothSocket
+            },
+        )
+        var lastError: Exception? = null
+        for (factory in attempts) {
+            var candidate: BluetoothSocket? = null
+            try {
+                candidate = factory()
+                candidate.connect()
+                return candidate
+            } catch (e: Exception) {
+                lastError = e
+                runCatching { candidate?.close() }
             }
         }
+        throw IOException(lastError?.message ?: "Could not connect to Bluetooth printer")
     }
 
     private fun buildReceiptEscPos(receipt: ReceiptData, settings: StoreSettings): ByteArray {

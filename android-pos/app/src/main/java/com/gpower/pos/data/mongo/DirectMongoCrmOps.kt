@@ -4,6 +4,7 @@ import com.gpower.pos.data.model.AnalyticsSummary
 import com.gpower.pos.data.model.CatalogItem
 import com.gpower.pos.data.model.CreditPaymentRecord
 import com.gpower.pos.data.model.CreditRecord
+import com.gpower.pos.data.model.CustomerStat
 import com.gpower.pos.data.model.DashboardStats
 import com.gpower.pos.data.model.ExpenseRecord
 import com.gpower.pos.data.model.SaleHistoryRow
@@ -11,8 +12,12 @@ import com.gpower.pos.data.model.SellerStat
 import com.gpower.pos.data.model.StaffUser
 import com.gpower.pos.data.model.StoreSettings
 import com.gpower.pos.data.model.TopProductStat
+import com.gpower.pos.data.model.TrendPointStat
 import com.gpower.pos.data.model.dateOffsetDMY
+import com.gpower.pos.data.model.dateRangeDMYList
+import com.gpower.pos.data.model.formatDateDMY
 import com.gpower.pos.data.model.normalizeName
+import com.gpower.pos.data.model.parseDateDMYToMillis
 import com.gpower.pos.data.model.roundCurrency
 import com.gpower.pos.data.model.todayDMY
 import com.gpower.pos.data.network.ApiResult
@@ -611,6 +616,7 @@ class DirectMongoCrmOps(
                     amountRemaining = d.doubleOr("amountRemaining", 0.0),
                     status = d.str("status").ifBlank { "pending" },
                     saleDate = d.str("saleDate"),
+                    dueDate = d.str("dueDate"),
                     payments = pays,
                 )
             }
@@ -686,19 +692,123 @@ class DirectMongoCrmOps(
         }
     }
 
+    suspend fun updateCreditDueDate(creditId: String, dueDate: String): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(creditId)) return@withContext ApiResult.HttpError(400, "Invalid credit ID")
+        try {
+            val clean = dueDate.trim()
+            val updateDoc = if (clean.isNotEmpty()) {
+                BsonDocument("\$set", BsonDocument("dueDate", BsonString(clean)).append("updatedAt", BsonDateTime(System.currentTimeMillis())))
+            } else {
+                BsonDocument("\$unset", BsonDocument("dueDate", BsonString("")))
+                    .append("\$set", BsonDocument("updatedAt", BsonDateTime(System.currentTimeMillis())))
+            }
+            wire.runCommand(
+                BsonDocument("update", BsonString("credits"))
+                    .append(
+                        "updates",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(creditId))))
+                                    .append("u", updateDoc)
+                            )
+                        )
+                    )
+            )
+            ApiResult.Success(true)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not update due date: ${e.message ?: "offline"}")
+        }
+    }
+
+    // ---- Sales History Filtered Range Query ----
+
+    suspend fun fetchSalesRange(
+        dateList: List<String>? = null,
+        paymentFilter: String = "all",
+        saleTypeFilter: String = "all",
+        sellerFilter: String = "all",
+        search: String = "",
+        limit: Int = 800,
+    ): ApiResult<List<SaleHistoryRow>> = withContext(Dispatchers.IO) {
+        try {
+            val filter = BsonDocument()
+            if (!dateList.isNullOrEmpty()) {
+                if (dateList.size == 1) {
+                    filter.append("saledate", BsonString(dateList.first()))
+                } else {
+                    filter.append("saledate", BsonDocument("\$in", BsonArray(dateList.map { BsonString(it) })))
+                }
+            }
+            if (paymentFilter != "all" && paymentFilter.isNotBlank()) {
+                filter.append(
+                    "paymentmethod",
+                    BsonRegularExpression("^${DirectMongoRepository.escapeRegex(paymentFilter.trim())}$", "i")
+                )
+            }
+            if (saleTypeFilter != "all" && saleTypeFilter.isNotBlank()) {
+                filter.append(
+                    "saletype",
+                    BsonRegularExpression("^${DirectMongoRepository.escapeRegex(saleTypeFilter.trim())}$", "i")
+                )
+            }
+            if (sellerFilter != "all" && sellerFilter.isNotBlank()) {
+                filter.append(
+                    "seller",
+                    BsonRegularExpression("^${DirectMongoRepository.escapeRegex(sellerFilter.trim())}$", "i")
+                )
+            }
+            val cleanSearch = search.trim()
+            if (cleanSearch.isNotEmpty()) {
+                val rx = BsonRegularExpression(DirectMongoRepository.escapeRegex(cleanSearch), "i")
+                val orArr = BsonArray(
+                    listOf(
+                        BsonDocument("productname", rx),
+                        BsonDocument("customerName", rx),
+                        BsonDocument("seller", rx),
+                        BsonDocument("paymentmethod", rx),
+                    )
+                )
+                cleanSearch.toIntOrNull()?.let { orArr.add(BsonDocument("sale_no", BsonInt32(it))) }
+                filter.append("\$or", orArr)
+            }
+
+            val docs = wire.findAll(
+                collection = "sales",
+                filter = filter,
+                sort = BsonDocument("sale_no", BsonInt32(-1)).append("_id", BsonInt32(-1)),
+                limit = limit,
+            )
+            ApiResult.Success(docs.map { it.toSaleHistoryRow() })
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not load sales: ${e.message ?: "offline"}")
+        }
+    }
+
     // ---- Expenses CRUD ----
 
-    suspend fun fetchExpenses(dateDMY: String = "", category: String = "All"): ApiResult<List<ExpenseRecord>> =
+    suspend fun fetchExpenses(
+        dateDMY: String = "",
+        category: String = "All",
+        dateList: List<String>? = null,
+    ): ApiResult<List<ExpenseRecord>> =
         withContext(Dispatchers.IO) {
             try {
                 val filter = BsonDocument()
-                if (dateDMY.isNotBlank()) filter.append("expenseDate", BsonString(dateDMY.trim()))
+                if (!dateList.isNullOrEmpty()) {
+                    if (dateList.size == 1) {
+                        filter.append("expenseDate", BsonString(dateList.first()))
+                    } else {
+                        filter.append("expenseDate", BsonDocument("\$in", BsonArray(dateList.map { BsonString(it) })))
+                    }
+                } else if (dateDMY.isNotBlank()) {
+                    filter.append("expenseDate", BsonString(dateDMY.trim()))
+                }
                 if (category.isNotBlank() && category != "All") filter.append("category", BsonString(category.trim()))
                 val docs = wire.findAll(
                     collection = "expenses",
                     filter = filter,
                     sort = BsonDocument("_id", BsonInt32(-1)),
-                    limit = 250,
+                    limit = 300,
                 )
                 val list = docs.map { d ->
                     ExpenseRecord(
@@ -757,6 +867,52 @@ class DirectMongoCrmOps(
         }
     }
 
+    suspend fun updateExpense(
+        id: String,
+        description: String,
+        amount: Double,
+        category: String,
+        expenseDate: String,
+        paymentMethod: String,
+        notes: String,
+    ): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid expense ID")
+        val cleanDesc = description.trim()
+        val cleanAmt = roundCurrency(amount)
+        if (cleanDesc.isBlank()) return@withContext ApiResult.HttpError(400, "Description is required")
+        if (!cleanAmt.isFinite() || cleanAmt <= 0.0) return@withContext ApiResult.HttpError(400, "Amount must be > 0")
+
+        try {
+            val setDoc = BsonDocument("description", BsonString(cleanDesc))
+                .append("amount", BsonDouble(cleanAmt))
+                .append("category", BsonString(category.trim().ifBlank { "Other" }))
+                .append("expenseDate", BsonString(expenseDate.trim().ifBlank { todayDMY() }))
+                .append("paymentMethod", BsonString(paymentMethod.trim().lowercase(Locale.US).ifBlank { "cash" }))
+                .append("updatedAt", BsonDateTime(System.currentTimeMillis()))
+            val updateDoc = BsonDocument("\$set", setDoc)
+            if (notes.trim().isNotEmpty()) {
+                setDoc.append("notes", BsonString(notes.trim()))
+            } else {
+                updateDoc.append("\$unset", BsonDocument("notes", BsonString("")))
+            }
+            wire.runCommand(
+                BsonDocument("update", BsonString("expenses"))
+                    .append(
+                        "updates",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                                    .append("u", updateDoc)
+                            )
+                        )
+                    )
+            )
+            ApiResult.Success(true)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not update expense: ${e.message ?: "offline"}")
+        }
+    }
+
     suspend fun deleteExpense(id: String): ApiResult<Boolean> = withContext(Dispatchers.IO) {
         if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid expense ID")
         try {
@@ -788,20 +944,64 @@ class DirectMongoCrmOps(
             .append("onNull", BsonDouble(0.0))
     )
 
-    private fun periodDateList(period: String): List<String>? {
+    private fun periodDateLists(
+        period: String,
+        customStartDMY: String = "",
+        customEndDMY: String = "",
+    ): Pair<List<String>?, List<String>?> {
         val cal = Calendar.getInstance()
         return when (period) {
-            "today" -> listOf(todayDMY())
-            "yesterday" -> listOf(dateOffsetDMY(1))
-            "7d" -> (0 until 7).map { dateOffsetDMY(it) }
-            "30d" -> (0 until 30).map { dateOffsetDMY(it) }
+            "today" -> listOf(todayDMY()) to listOf(dateOffsetDMY(1))
+            "yesterday" -> listOf(dateOffsetDMY(1)) to listOf(dateOffsetDMY(2))
+            "7d" -> (0 until 7).map { dateOffsetDMY(it) } to (7 until 14).map { dateOffsetDMY(it) }
+            "30d" -> (0 until 30).map { dateOffsetDMY(it) } to (30 until 60).map { dateOffsetDMY(it) }
+            "90d" -> (0 until 90).map { dateOffsetDMY(it) } to (90 until 180).map { dateOffsetDMY(it) }
             "month" -> {
                 val month = cal.get(Calendar.MONTH) + 1
                 val year = cal.get(Calendar.YEAR)
                 val todayDay = cal.get(Calendar.DAY_OF_MONTH)
-                (1..todayDay).map { day -> "$day-$month-$year" }
+                val curr = (1..todayDay).map { day -> "$day-$month-$year" }
+                val prevCal = Calendar.getInstance().apply { add(Calendar.MONTH, -1) }
+                val pMonth = prevCal.get(Calendar.MONTH) + 1
+                val pYear = prevCal.get(Calendar.YEAR)
+                val maxDay = minOf(todayDay, prevCal.getActualMaximum(Calendar.DAY_OF_MONTH))
+                val prev = (1..maxDay).map { day -> "$day-$pMonth-$pYear" }
+                curr to prev
             }
-            else -> null // "all"
+            "last_month" -> {
+                val lm = Calendar.getInstance().apply { add(Calendar.MONTH, -1) }
+                val m = lm.get(Calendar.MONTH) + 1
+                val y = lm.get(Calendar.YEAR)
+                val curr = (1..lm.getActualMaximum(Calendar.DAY_OF_MONTH)).map { d -> "$d-$m-$y" }
+                val lm2 = Calendar.getInstance().apply { add(Calendar.MONTH, -2) }
+                val m2 = lm2.get(Calendar.MONTH) + 1
+                val y2 = lm2.get(Calendar.YEAR)
+                val prev = (1..lm2.getActualMaximum(Calendar.DAY_OF_MONTH)).map { d -> "$d-$m2-$y2" }
+                curr to prev
+            }
+            "year" -> {
+                val startOfYear = Calendar.getInstance().apply {
+                    set(Calendar.MONTH, Calendar.JANUARY)
+                    set(Calendar.DAY_OF_MONTH, 1)
+                }
+                val curr = dateRangeDMYList(formatDateDMY(startOfYear), todayDMY())
+                curr to null
+            }
+            "custom" -> {
+                val curr = dateRangeDMYList(customStartDMY.ifBlank { todayDMY() }, customEndDMY.ifBlank { todayDMY() })
+                val startMs = parseDateDMYToMillis(curr.first()) ?: System.currentTimeMillis()
+                val days = curr.size.coerceAtLeast(1)
+                val prevEnd = Calendar.getInstance().apply {
+                    timeInMillis = startMs
+                    add(Calendar.DAY_OF_MONTH, -1)
+                }
+                val prevStart = Calendar.getInstance().apply {
+                    timeInMillis = prevEnd.timeInMillis
+                    add(Calendar.DAY_OF_MONTH, -(days - 1))
+                }
+                curr to dateRangeDMYList(formatDateDMY(prevStart), formatDateDMY(prevEnd))
+            }
+            else -> null to null // "all"
         }
     }
 
@@ -908,35 +1108,48 @@ class DirectMongoCrmOps(
         }
 
     suspend fun fetchAnalytics(
-        period: String = "today", // today | yesterday | 7d | 30d | month | all
+        period: String = "today", // today | yesterday | 7d | 30d | 90d | month | last_month | year | all | custom
         paymentFilter: String = "all",
         saleTypeFilter: String = "all",
+        sellerFilter: String = "all",
+        productFilter: String = "all",
+        customerFilter: String = "all",
+        customStartDMY: String = "",
+        customEndDMY: String = "",
     ): ApiResult<AnalyticsSummary> = withContext(Dispatchers.IO) {
         try {
             val today = todayDMY()
             val yesterday = dateOffsetDMY(1)
-            val dateList = periodDateList(period)
+            val (dateList, prevDateList) = periodDateLists(period, customStartDMY, customEndDMY)
 
-            val salesMatch = BsonDocument()
-            if (dateList != null) {
-                if (dateList.size == 1) {
-                    salesMatch.append("saledate", BsonString(dateList.first()))
-                } else {
-                    salesMatch.append("saledate", BsonDocument("\$in", BsonArray(dateList.map { BsonString(it) })))
+            fun buildSalesMatch(dates: List<String>?): BsonDocument {
+                val m = BsonDocument()
+                if (dates != null) {
+                    if (dates.size == 1) {
+                        m.append("saledate", BsonString(dates.first()))
+                    } else {
+                        m.append("saledate", BsonDocument("\$in", BsonArray(dates.map { BsonString(it) })))
+                    }
                 }
+                if (paymentFilter != "all" && paymentFilter.isNotBlank()) {
+                    m.append("paymentmethod", BsonRegularExpression("^${DirectMongoRepository.escapeRegex(paymentFilter.trim())}$", "i"))
+                }
+                if (saleTypeFilter != "all" && saleTypeFilter.isNotBlank()) {
+                    m.append("saletype", BsonRegularExpression("^${DirectMongoRepository.escapeRegex(saleTypeFilter.trim())}$", "i"))
+                }
+                if (sellerFilter != "all" && sellerFilter.isNotBlank()) {
+                    m.append("seller", BsonRegularExpression("^${DirectMongoRepository.escapeRegex(sellerFilter.trim())}$", "i"))
+                }
+                if (productFilter != "all" && productFilter.isNotBlank()) {
+                    m.append("productname", BsonRegularExpression("^\\s*${DirectMongoRepository.escapeRegex(productFilter.trim())}\\s*$", "i"))
+                }
+                if (customerFilter != "all" && customerFilter.isNotBlank()) {
+                    m.append("customerName", BsonRegularExpression("^\\s*${DirectMongoRepository.escapeRegex(customerFilter.trim())}\\s*$", "i"))
+                }
+                return m
             }
-            if (paymentFilter != "all" && paymentFilter.isNotBlank()) {
-                salesMatch.append(
-                    "paymentmethod",
-                    BsonRegularExpression("^${DirectMongoRepository.escapeRegex(paymentFilter.trim())}$", "i")
-                )
-            }
-            if (saleTypeFilter != "all" && saleTypeFilter.isNotBlank()) {
-                salesMatch.append(
-                    "saletype",
-                    BsonRegularExpression("^${DirectMongoRepository.escapeRegex(saleTypeFilter.trim())}$", "i")
-                )
-            }
+
+            val salesMatch = buildSalesMatch(dateList)
 
             // Server-side $facet aggregation returns 1 compact summary doc in ~300ms even across 100k+ sales
             val sidExpr = BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$sharedid"), BsonString("\$_id"))))
@@ -948,8 +1161,13 @@ class DirectMongoCrmOps(
                 "\$trim",
                 BsonDocument("input", BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$productname"), BsonString("Unknown")))))
             )
+            val custNameExpr = BsonDocument(
+                "\$trim",
+                BsonDocument("input", BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$customerName"), BsonString("")))))
+            )
             val sellerExpr = BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$seller"), BsonString("Unknown"))))
             val saleTypeExpr = BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$saletype"), BsonString("Cartons"))))
+            val dateExpr = BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$saledate"), BsonString(""))))
 
             val facetStage = BsonDocument(
                 "\$facet",
@@ -999,6 +1217,26 @@ class DirectMongoCrmOps(
                         )
                     )
                 ).append(
+                    "topCustomers",
+                    BsonArray(
+                        listOf(
+                            BsonDocument("\$match", BsonDocument("customerName", BsonDocument("\$nin", BsonArray(listOf(BsonString(""), org.bson.BsonNull.VALUE))))),
+                            BsonDocument(
+                                "\$group",
+                                BsonDocument("_id", BsonDocument("cust", custNameExpr).append("sid", sidExpr))
+                                    .append("rev", BsonDocument("\$sum", safeDoubleExpr("\$producttotal")))
+                            ),
+                            BsonDocument(
+                                "\$group",
+                                BsonDocument("_id", BsonString("\$_id.cust"))
+                                    .append("receiptCount", BsonDocument("\$sum", BsonInt32(1)))
+                                    .append("rev", BsonDocument("\$sum", BsonString("\$rev")))
+                            ),
+                            BsonDocument("\$sort", BsonDocument("rev", BsonInt32(-1))),
+                            BsonDocument("\$limit", BsonInt32(10)),
+                        )
+                    )
+                ).append(
                     "sellers",
                     BsonArray(
                         listOf(
@@ -1017,6 +1255,23 @@ class DirectMongoCrmOps(
                             BsonDocument("\$limit", BsonInt32(25)),
                         )
                     )
+                ).append(
+                    "byDate",
+                    BsonArray(
+                        listOf(
+                            BsonDocument(
+                                "\$group",
+                                BsonDocument("_id", BsonDocument("d", dateExpr).append("sid", sidExpr))
+                                    .append("rev", BsonDocument("\$sum", safeDoubleExpr("\$producttotal")))
+                            ),
+                            BsonDocument(
+                                "\$group",
+                                BsonDocument("_id", BsonString("\$_id.d"))
+                                    .append("receiptCount", BsonDocument("\$sum", BsonInt32(1)))
+                                    .append("rev", BsonDocument("\$sum", BsonString("\$rev")))
+                            ),
+                        )
+                    )
                 )
             )
 
@@ -1024,6 +1279,40 @@ class DirectMongoCrmOps(
             if (salesMatch.isNotEmpty()) salesPipeline.add(BsonDocument("\$match", salesMatch))
             salesPipeline.add(facetStage)
             val facetResult = wire.aggregate("sales", salesPipeline).firstOrNull() ?: BsonDocument()
+
+            // Previous-period comparison (for percentage delta badge)
+            var prevRev: Double? = null
+            var prevReceipts: Int? = null
+            if (prevDateList != null && prevDateList.isNotEmpty()) {
+                val prevAgg = wire.aggregate(
+                    "sales",
+                    listOf(
+                        BsonDocument("\$match", buildSalesMatch(prevDateList)),
+                        BsonDocument(
+                            "\$group",
+                            BsonDocument("_id", sidExpr)
+                                .append("rev", BsonDocument("\$sum", safeDoubleExpr("\$producttotal")))
+                        ),
+                        BsonDocument(
+                            "\$group",
+                            BsonDocument("_id", org.bson.BsonNull.VALUE)
+                                .append("revenue", BsonDocument("\$sum", BsonString("\$rev")))
+                                .append("receiptCount", BsonDocument("\$sum", BsonInt32(1)))
+                        ),
+                    )
+                ).firstOrNull()
+                prevRev = roundCurrency(prevAgg?.doubleOr("revenue", 0.0) ?: 0.0)
+                prevReceipts = prevAgg?.intOr("receiptCount", 0) ?: 0
+            }
+
+            // Distinct sellers list from users collection so filter always lists staff
+            val staffEmails = runCatching {
+                wire.findAll(
+                    collection = "users",
+                    projection = BsonDocument("email", BsonInt32(1)),
+                    limit = 100,
+                ).mapNotNull { it.str("email").takeIf { e -> e.isNotBlank() } }
+            }.getOrDefault(emptyList())
 
             val expPipeline = mutableListOf<BsonDocument>()
             if (dateList != null) {
@@ -1088,6 +1377,23 @@ class DirectMongoCrmOps(
                 }
             }
 
+            val topCustomers = mutableListOf<CustomerStat>()
+            facetResult["topCustomers"]?.takeIf { it.isArray }?.asArray()?.forEach { v ->
+                if (v.isDocument) {
+                    val d = v.asDocument()
+                    val name = d.str("_id").trim()
+                    if (name.isNotBlank()) {
+                        topCustomers.add(
+                            CustomerStat(
+                                customerName = name,
+                                receiptCount = d.intOr("receiptCount", 0),
+                                revenue = roundCurrency(d.doubleOr("rev", 0.0)),
+                            )
+                        )
+                    }
+                }
+            }
+
             val sellers = mutableListOf<SellerStat>()
             facetResult["sellers"]?.takeIf { it.isArray }?.asArray()?.forEach { v ->
                 if (v.isDocument) {
@@ -1102,6 +1408,38 @@ class DirectMongoCrmOps(
                 }
             }
 
+            // Build chronologically sorted Sales Trend buckets (daily for <= 45 days, monthly for wider periods)
+            val rawDatePoints = mutableListOf<Triple<Long, String, Pair<Double, Int>>>()
+            facetResult["byDate"]?.takeIf { it.isArray }?.asArray()?.forEach { v ->
+                if (v.isDocument) {
+                    val d = v.asDocument()
+                    val dmy = d.str("_id").trim()
+                    val ts = parseDateDMYToMillis(dmy) ?: 0L
+                    if (ts > 0L) {
+                        rawDatePoints.add(Triple(ts, dmy, roundCurrency(d.doubleOr("rev", 0.0)) to d.intOr("receiptCount", 0)))
+                    }
+                }
+            }
+            rawDatePoints.sortBy { it.first }
+            val trendPoints: List<TrendPointStat> = if (rawDatePoints.size > 31) {
+                val monthly = linkedMapOf<String, Pair<Double, Int>>()
+                for ((_, dmy, pair) in rawDatePoints) {
+                    val p = dmy.split("-")
+                    val key = if (p.size == 3) "${p[1]}/${p[2].takeLast(2)}" else dmy
+                    val prev = monthly[key] ?: (0.0 to 0)
+                    monthly[key] = roundCurrency(prev.first + pair.first) to (prev.second + pair.second)
+                }
+                monthly.entries.toList().takeLast(14).map { (k, pair) -> TrendPointStat(k, pair.first, pair.second) }
+            } else {
+                rawDatePoints.map { (_, dmy, pair) ->
+                    val p = dmy.split("-")
+                    val shortLbl = if (p.size >= 2) "${p[0]}/${p[1]}" else dmy
+                    TrendPointStat(shortLbl, pair.first, pair.second)
+                }
+            }
+
+            val allSellerNames = (staffEmails + sellers.map { it.seller }).distinct().sorted()
+
             val cleanExp = roundCurrency(expAgg.firstOrNull()?.doubleOr("total", 0.0) ?: 0.0)
             val creditOwed = roundCurrency(creditAgg.firstOrNull()?.doubleOr("owed", 0.0) ?: 0.0)
             val avgOrder = if (receiptCount > 0) roundCurrency(cleanRev / receiptCount) else 0.0
@@ -1111,7 +1449,11 @@ class DirectMongoCrmOps(
                 "yesterday" -> "Yesterday ($yesterday)"
                 "7d" -> "Last 7 Days"
                 "30d" -> "Last 30 Days"
+                "90d" -> "Last 90 Days"
                 "month" -> "This Month"
+                "last_month" -> "Last Month"
+                "year" -> "This Year"
+                "custom" -> "${customStartDMY.ifBlank { today }} to ${customEndDMY.ifBlank { today }}"
                 else -> "All Time"
             }
 
@@ -1125,9 +1467,14 @@ class DirectMongoCrmOps(
                     creditOwed = creditOwed,
                     receiptCount = receiptCount,
                     avgOrderValue = avgOrder,
+                    previousRevenue = prevRev,
+                    previousReceiptCount = prevReceipts,
                     paymentBreakdown = payBreakdown,
+                    trend = trendPoints,
                     topProducts = topProducts,
+                    topCustomers = topCustomers,
                     sellerLeaderboard = sellers,
+                    availableSellers = allSellerNames,
                 )
             )
         } catch (e: Exception) {
@@ -1303,7 +1650,57 @@ class DirectMongoCrmOps(
         }
     }
 
-    // ---- Store & Receipt Settings Update (Super Admin Only) ----
+    suspend fun updateOwnProfile(
+        userId: String,
+        firstname: String,
+        lastname: String,
+        phonenumber: String,
+        currentPassword: String,
+        newPassword: String,
+    ): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+        if (!ObjectId.isValid(userId)) return@withContext ApiResult.HttpError(400, "Invalid user ID")
+        try {
+            val oid = ObjectId(userId)
+            val setDoc = BsonDocument("firstname", BsonString(firstname.trim()))
+                .append("lastname", BsonString(lastname.trim()))
+                .append("phonenumber", BsonString(phonenumber.trim()))
+
+            if (newPassword.isNotEmpty()) {
+                if (newPassword.length < 4) {
+                    return@withContext ApiResult.HttpError(400, "New password must be at least 4 characters")
+                }
+                if (currentPassword.isEmpty()) {
+                    return@withContext ApiResult.HttpError(400, "Enter your current password to set a new password")
+                }
+                val doc = wire.findOne("users", BsonDocument("_id", BsonObjectId(oid)))
+                    ?: return@withContext ApiResult.HttpError(404, "User account not found")
+                val stored = doc.str("password")
+                val (valid, _) = DirectMongoRepository.verifyPassword(currentPassword, stored)
+                if (!valid) {
+                    return@withContext ApiResult.HttpError(401, "Current password is incorrect")
+                }
+                setDoc.append("password", BsonString(DirectMongoRepository.hashPassword(newPassword)))
+            }
+
+            wire.runCommand(
+                BsonDocument("update", BsonString("users"))
+                    .append(
+                        "updates",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("_id", BsonObjectId(oid)))
+                                    .append("u", BsonDocument("\$set", setDoc))
+                            )
+                        )
+                    )
+            )
+            ApiResult.Success(true)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not update profile: ${e.message ?: "offline"}")
+        }
+    }
+
+    // ---- Store, Receipt & Alert Settings Update (Super Admin Only) ----
 
     suspend fun updateStoreSettings(settings: StoreSettings): ApiResult<Boolean> = withContext(Dispatchers.IO) {
         try {
@@ -1318,6 +1715,10 @@ class DirectMongoCrmOps(
                 .append("receiptFooter", BsonString(settings.receiptFooter.trim()))
                 .append("receiptDisclaimer", BsonString(settings.receiptDisclaimer.trim()))
                 .append("lowStockThreshold", BsonInt32(settings.lowStockThreshold.coerceAtLeast(1)))
+                .append("inventoryAlertsEnabled", BsonBoolean(settings.inventoryAlertsEnabled))
+                .append("saleAlertsEnabled", BsonBoolean(settings.saleAlertsEnabled))
+                .append("alertEmail", BsonString(settings.alertEmail.trim()))
+                .append("alertTelegram", BsonString(settings.alertTelegram.trim()))
                 .append("paperWidth", BsonInt32(if (settings.paperWidth == 80) 80 else 58))
                 .append("headerTextSize", BsonInt32(settings.headerTextSize.coerceIn(0, 3)))
                 .append("storeNameSize", BsonInt32(settings.storeNameSize.coerceIn(0, 3)))

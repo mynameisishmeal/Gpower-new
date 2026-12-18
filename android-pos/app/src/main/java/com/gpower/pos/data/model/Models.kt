@@ -132,6 +132,10 @@ data class StoreSettings(
     val receiptFooter: String = "Thank you for your patronage!",
     val receiptDisclaimer: String = "",
     val lowStockThreshold: Int = 10,
+    val inventoryAlertsEnabled: Boolean = false,
+    val saleAlertsEnabled: Boolean = false,
+    val alertEmail: String = "",
+    val alertTelegram: String = "",
     val paperWidth: Int = 58,
     val headerTextSize: Int = 1,
     val storeNameSize: Int = 3,
@@ -165,6 +169,7 @@ data class CreditRecord(
     val amountRemaining: Double,
     val status: String, // pending | partial | paid
     val saleDate: String,
+    val dueDate: String = "",
     val payments: List<CreditPaymentRecord> = emptyList(),
 )
 
@@ -211,6 +216,18 @@ data class SellerStat(
     val revenue: Double,
 )
 
+data class CustomerStat(
+    val customerName: String,
+    val receiptCount: Int,
+    val revenue: Double,
+)
+
+data class TrendPointStat(
+    val label: String,
+    val revenue: Double,
+    val receiptCount: Int,
+)
+
 data class DashboardStats(
     val todayRevenue: Double = 0.0,
     val todayReceiptCount: Int = 0,
@@ -232,9 +249,14 @@ data class AnalyticsSummary(
     val creditOwed: Double = 0.0,
     val receiptCount: Int = 0,
     val avgOrderValue: Double = 0.0,
+    val previousRevenue: Double? = null,
+    val previousReceiptCount: Int? = null,
     val paymentBreakdown: Map<String, Double> = emptyMap(),
+    val trend: List<TrendPointStat> = emptyList(),
     val topProducts: List<TopProductStat> = emptyList(),
+    val topCustomers: List<CustomerStat> = emptyList(),
     val sellerLeaderboard: List<SellerStat> = emptyList(),
+    val availableSellers: List<String> = emptyList(),
 )
 
 val ALL_PERMISSIONS_META: List<Pair<String, String>> = listOf(
@@ -294,6 +316,35 @@ fun parseDateDMYToMillis(dmy: String): Long? {
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
     }.getOrNull()
+}
+
+fun millisToDMY(millis: Long): String {
+    val cal = Calendar.getInstance().apply { timeInMillis = millis }
+    return formatDateDMY(cal)
+}
+
+/** Builds an inclusive list of D-M-YYYY strings between startDMY and endDMY (capped to 400 days). */
+fun dateRangeDMYList(startDMY: String, endDMY: String): List<String> {
+    val startMs = parseDateDMYToMillis(startDMY) ?: return listOf(todayDMY())
+    val endMs = parseDateDMYToMillis(endDMY) ?: startMs
+    val from = minOf(startMs, endMs)
+    val to = maxOf(startMs, endMs)
+    val out = mutableListOf<String>()
+    val cal = Calendar.getInstance().apply { timeInMillis = from }
+    var guard = 0
+    while (cal.timeInMillis <= to && guard < 400) {
+        out.add(formatDateDMY(cal))
+        cal.add(Calendar.DAY_OF_MONTH, 1)
+        guard++
+    }
+    return out
+}
+
+fun isDateBeforeToday(dmy: String): Boolean {
+    if (dmy.isBlank()) return false
+    val target = parseDateDMYToMillis(dmy) ?: return false
+    val todayStart = parseDateDMYToMillis(todayDMY()) ?: return false
+    return target < todayStart
 }
 
 data class SyncStatus(

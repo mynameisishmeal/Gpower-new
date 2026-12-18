@@ -17,9 +17,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Contactless
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -36,6 +39,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.BuildConfig
@@ -65,7 +70,10 @@ import com.gpower.pos.ui.theme.GpowerRed
 import java.util.UUID
 
 @Composable
-fun SettingsScreen(controller: PosController) {
+fun SettingsScreen(
+    controller: PosController,
+    onRequestBluetoothPermission: () -> Unit = {},
+) {
     val session by controller.session.collectAsState()
     val storeSettings by controller.storeSettings.collectAsState()
     val servers by controller.servers.collectAsState()
@@ -73,15 +81,28 @@ fun SettingsScreen(controller: PosController) {
     val displayInfo by controller.secondaryDisplayInfo.collectAsState()
     val nfcStatus by controller.nfcStatus.collectAsState()
     val pairedPrinters by controller.pairedPrinters.collectAsState()
+    val bluetoothGranted by controller.bluetoothGranted.collectAsState()
     val updateState by controller.updateState.collectAsState()
     val busy by controller.busy.collectAsState()
 
-    // Store & Receipt editor states (Super Admin)
+    // Self-service Profile & Password states (All signed-in users)
+    var pFirstName by remember(session?.id) { mutableStateOf(session?.firstname ?: "") }
+    var pLastName by remember(session?.id) { mutableStateOf(session?.lastname ?: "") }
+    var pPhone by remember(session?.id) { mutableStateOf("") }
+    var pCurrentPass by remember { mutableStateOf("") }
+    var pNewPass by remember { mutableStateOf("") }
+    var pError by remember { mutableStateOf("") }
+
+    // Store, Receipt & Alert editor states (Super Admin)
     var sStoreName by remember { mutableStateOf(storeSettings.storeName) }
     var sStoreAddress by remember { mutableStateOf(storeSettings.storeAddress) }
     var sReceiptFooter by remember { mutableStateOf(storeSettings.receiptFooter) }
     var sReceiptDisclaimer by remember { mutableStateOf(storeSettings.receiptDisclaimer) }
     var sLowStockThreshold by remember { mutableStateOf(storeSettings.lowStockThreshold.toString()) }
+    var sInvAlerts by remember { mutableStateOf(storeSettings.inventoryAlertsEnabled) }
+    var sSaleAlerts by remember { mutableStateOf(storeSettings.saleAlertsEnabled) }
+    var sAlertEmail by remember { mutableStateOf(storeSettings.alertEmail) }
+    var sAlertTelegram by remember { mutableStateOf(storeSettings.alertTelegram) }
     var sPaperWidth by remember { mutableIntStateOf(storeSettings.paperWidth) }
     var sStoreNameSize by remember { mutableIntStateOf(storeSettings.storeNameSize) }
     var sTotalSize by remember { mutableIntStateOf(storeSettings.totalSize) }
@@ -98,6 +119,10 @@ fun SettingsScreen(controller: PosController) {
         sReceiptFooter = storeSettings.receiptFooter
         sReceiptDisclaimer = storeSettings.receiptDisclaimer
         sLowStockThreshold = storeSettings.lowStockThreshold.toString()
+        sInvAlerts = storeSettings.inventoryAlertsEnabled
+        sSaleAlerts = storeSettings.saleAlertsEnabled
+        sAlertEmail = storeSettings.alertEmail
+        sAlertTelegram = storeSettings.alertTelegram
         sPaperWidth = storeSettings.paperWidth
         sStoreNameSize = storeSettings.storeNameSize
         sTotalSize = storeSettings.totalSize
@@ -127,6 +152,98 @@ fun SettingsScreen(controller: PosController) {
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // ---- My Profile & Password (All Staff) ----
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Person, contentDescription = null, tint = GpowerBlue)
+                    Spacer(Modifier.width(8.dp))
+                    Text("My Profile & Password", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = GpowerNavy)
+                }
+                Text(
+                    text = "${session?.email ?: ""} (${session?.role?.uppercase() ?: ""})",
+                    fontSize = 12.sp,
+                    color = Color(0xFF64748B),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pFirstName,
+                        onValueChange = { pFirstName = it; pError = "" },
+                        label = { Text("First Name") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = pLastName,
+                        onValueChange = { pLastName = it; pError = "" },
+                        label = { Text("Last Name") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                OutlinedTextField(
+                    value = pPhone,
+                    onValueChange = { pPhone = it; pError = "" },
+                    label = { Text("Phone Number (optional)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = pCurrentPass,
+                    onValueChange = { pCurrentPass = it; pError = "" },
+                    label = { Text("Current Password (only if changing)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = pNewPass,
+                    onValueChange = { pNewPass = it; pError = "" },
+                    label = { Text("New Password (leave blank to keep)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (pError.isNotBlank()) {
+                    Text(pError, color = GpowerRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        controller.updateOwnProfile(
+                            firstname = pFirstName,
+                            lastname = pLastName,
+                            phone = pPhone,
+                            currentPassword = pCurrentPass,
+                            newPassword = pNewPass,
+                        ) { ok, err ->
+                            if (ok) {
+                                pCurrentPass = ""
+                                pNewPass = ""
+                                pError = ""
+                            } else {
+                                pError = err
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = GpowerBlue),
+                ) {
+                    Icon(Icons.Default.Save, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (busy) "Saving..." else "Update My Profile")
+                }
+            }
+        }
+
         // ---- Store & Receipt Settings (SUPER ADMIN ONLY) ----
         if (session?.isSuperAdmin == true) {
             Card(
@@ -176,14 +293,6 @@ fun SettingsScreen(controller: PosController) {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
-                        value = sLowStockThreshold,
-                        onValueChange = { sLowStockThreshold = it },
-                        label = { Text("Low Stock Alert Threshold (cartons)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
 
                     Text("Store Name Size (Receipt)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     SizeChipRow(selected = sStoreNameSize, onSelect = { sStoreNameSize = it })
@@ -217,6 +326,10 @@ fun SettingsScreen(controller: PosController) {
                                     receiptFooter = sReceiptFooter.trim(),
                                     receiptDisclaimer = sReceiptDisclaimer.trim(),
                                     lowStockThreshold = threshold,
+                                    inventoryAlertsEnabled = sInvAlerts,
+                                    saleAlertsEnabled = sSaleAlerts,
+                                    alertEmail = sAlertEmail.trim(),
+                                    alertTelegram = sAlertTelegram.trim(),
                                     paperWidth = sPaperWidth,
                                     storeNameSize = sStoreNameSize,
                                     totalSize = sTotalSize,
@@ -235,6 +348,73 @@ fun SettingsScreen(controller: PosController) {
                         Icon(Icons.Default.Save, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
                         Text(if (busy) "Saving..." else "Save Store & Receipt Settings")
+                    }
+                }
+            }
+
+            // ---- Alert Settings (SUPER ADMIN ONLY) ----
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = GpowerAmber)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Alert Settings", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = GpowerNavy)
+                    }
+
+                    OutlinedTextField(
+                        value = sLowStockThreshold,
+                        onValueChange = { sLowStockThreshold = it },
+                        label = { Text("Low Stock Alert Threshold (cartons)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    ToggleRow("Low Stock Inventory Alerts", sInvAlerts) { sInvAlerts = it }
+                    ToggleRow("New Sale Notification Alerts", sSaleAlerts) { sSaleAlerts = it }
+
+                    OutlinedTextField(
+                        value = sAlertEmail,
+                        onValueChange = { sAlertEmail = it },
+                        label = { Text("Alert Email Address") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = sAlertTelegram,
+                        onValueChange = { sAlertTelegram = it },
+                        label = { Text("Alert Telegram Chat ID / Handle") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Button(
+                        enabled = !busy,
+                        onClick = {
+                            val threshold = sLowStockThreshold.trim().toIntOrNull()?.coerceAtLeast(1) ?: 10
+                            controller.saveStoreSettings(
+                                storeSettings.copy(
+                                    lowStockThreshold = threshold,
+                                    inventoryAlertsEnabled = sInvAlerts,
+                                    saleAlertsEnabled = sSaleAlerts,
+                                    alertEmail = sAlertEmail.trim(),
+                                    alertTelegram = sAlertTelegram.trim(),
+                                )
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.buttonColors(containerColor = GpowerAmber),
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (busy) "Saving..." else "Save Alert Settings")
                     }
                 }
             }
@@ -492,6 +672,35 @@ fun SettingsScreen(controller: PosController) {
                     Text("Z108 Built-in Thermal Printer", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
 
+                if (!bluetoothGranted) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFFEE2E2),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Nearby Devices permission is OFF — Android blocks the Z108 built-in printer until this is allowed.",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = GpowerRed,
+                            )
+                            Button(
+                                onClick = onRequestBluetoothPermission,
+                                colors = ButtonDefaults.buttonColors(containerColor = GpowerRed),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Default.Bluetooth, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Grant Printer Bluetooth Permission")
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = printerMac,
                     onValueChange = {
@@ -547,7 +756,13 @@ fun SettingsScreen(controller: PosController) {
                 }
 
                 Button(
-                    onClick = { controller.printTestReceipt() },
+                    onClick = {
+                        if (!bluetoothGranted) {
+                            onRequestBluetoothPermission()
+                        } else {
+                            controller.printTestReceipt()
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = GpowerEmerald),
                 ) {
@@ -640,12 +855,12 @@ fun SettingsScreen(controller: PosController) {
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = { controller.checkAppUpdate() },
+                        onClick = { controller.checkAppUpdate(silent = false) },
                         modifier = Modifier.weight(1f),
                     ) {
                         Text("Check Updates")
                     }
-                    if (updateState.status == "available") {
+                    if (updateState.status == "available" || updateState.status == "ready") {
                         Button(
                             onClick = { controller.installAppUpdate() },
                             modifier = Modifier.weight(1f),

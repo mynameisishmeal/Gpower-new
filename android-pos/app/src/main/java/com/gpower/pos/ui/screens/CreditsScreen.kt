@@ -1,5 +1,6 @@
 package com.gpower.pos.ui.screens
 
+import android.app.DatePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -31,6 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,12 +48,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.data.model.CreditRecord
 import com.gpower.pos.data.model.formatNaira
+import com.gpower.pos.data.model.isDateBeforeToday
+import com.gpower.pos.data.model.parseDateDMYToMillis
 import com.gpower.pos.data.model.roundCurrency
 import com.gpower.pos.ui.PosController
 import com.gpower.pos.ui.theme.GpowerAmber
@@ -58,15 +64,17 @@ import com.gpower.pos.ui.theme.GpowerBlue
 import com.gpower.pos.ui.theme.GpowerEmerald
 import com.gpower.pos.ui.theme.GpowerNavy
 import com.gpower.pos.ui.theme.GpowerRed
+import java.util.Calendar
 import java.util.Locale
 
 @Composable
 fun CreditsScreen(controller: PosController) {
+    val context = LocalContext.current
     val credits by controller.credits.collectAsState()
     val session by controller.session.collectAsState()
     val busy by controller.busy.collectAsState()
 
-    var statusFilter by remember { mutableStateOf("all") } // all | pending | partial | paid
+    var statusFilter by remember { mutableStateOf("all") } // all | pending | partial | overdue | paid
     var search by remember { mutableStateOf("") }
 
     var payTarget by remember { mutableStateOf<CreditRecord?>(null) }
@@ -75,18 +83,41 @@ fun CreditsScreen(controller: PosController) {
     var payError by remember { mutableStateOf("") }
 
     val canManageFinance = session?.hasPermission("canManageFinance") == true
+    val serverQueryFilter = if (statusFilter == "overdue") "all" else statusFilter
 
-    LaunchedEffect(statusFilter) {
-        controller.loadCredits(statusFilter)
+    LaunchedEffect(serverQueryFilter) {
+        controller.loadCredits(serverQueryFilter)
     }
 
-    val filtered = remember(credits, search) {
+    fun pickDueDate(credit: CreditRecord) {
+        val cal = Calendar.getInstance()
+        parseDateDMYToMillis(credit.dueDate)?.let { cal.timeInMillis = it }
+        DatePickerDialog(
+            context,
+            { _, y, m, d ->
+                val dmy = "$d-${m + 1}-$y"
+                controller.updateCreditDueDate(credit.id, dmy, serverQueryFilter) { _, err ->
+                    if (err.isNotBlank()) controller.showToast(err)
+                }
+            },
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH),
+            cal.get(Calendar.DAY_OF_MONTH),
+        ).show()
+    }
+
+    val filtered = remember(credits, search, statusFilter) {
         val q = search.trim().lowercase(Locale.US)
-        if (q.isEmpty()) credits
-        else credits.filter { c ->
-            c.customerName.lowercase(Locale.US).contains(q) ||
+        credits.filter { c ->
+            val overdueMatch = if (statusFilter == "overdue") {
+                c.amountRemaining > 0.01 && isDateBeforeToday(c.dueDate)
+            } else true
+            val searchMatch = q.isEmpty() ||
+                c.customerName.lowercase(Locale.US).contains(q) ||
                 c.saleDate.lowercase(Locale.US).contains(q) ||
+                c.dueDate.lowercase(Locale.US).contains(q) ||
                 c.status.lowercase(Locale.US).contains(q)
+            overdueMatch && searchMatch
         }
     }
 
@@ -115,7 +146,7 @@ fun CreditsScreen(controller: PosController) {
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
                 )
-                IconButton(onClick = { controller.loadCredits(statusFilter) }) {
+                IconButton(onClick = { controller.loadCredits(serverQueryFilter) }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                 }
             }
@@ -130,6 +161,7 @@ fun CreditsScreen(controller: PosController) {
                     "all" to "All",
                     "pending" to "Pending",
                     "partial" to "Partial",
+                    "overdue" to "Overdue",
                     "paid" to "Paid",
                 ).forEach { (key, label) ->
                     FilterChip(
@@ -193,6 +225,7 @@ fun CreditsScreen(controller: PosController) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(filtered, key = { it.id }) { credit ->
+                    val isOverdue = credit.amountRemaining > 0.01 && isDateBeforeToday(credit.dueDate)
                     val statusColor = when (credit.status.lowercase(Locale.US)) {
                         "paid" -> GpowerEmerald
                         "partial" -> GpowerAmber
@@ -219,7 +252,7 @@ fun CreditsScreen(controller: PosController) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Top,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -229,19 +262,34 @@ fun CreditsScreen(controller: PosController) {
                                         color = GpowerNavy,
                                     )
                                     Text(
-                                        text = "Sale Date: ${credit.saleDate.ifBlank { "N/A" }}",
+                                        text = "Sale: ${credit.saleDate.ifBlank { "N/A" }}" +
+                                            if (credit.dueDate.isNotBlank()) " • Due: ${credit.dueDate}" else "",
                                         fontSize = 11.sp,
-                                        color = Color(0xFF64748B),
+                                        color = if (isOverdue) GpowerRed else Color(0xFF64748B),
+                                        fontWeight = if (isOverdue) FontWeight.Bold else FontWeight.Normal,
                                     )
                                 }
-                                Surface(shape = RoundedCornerShape(6.dp), color = statusBg) {
-                                    Text(
-                                        text = credit.status.uppercase(Locale.US),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = statusColor,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    )
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (isOverdue) {
+                                        Surface(shape = RoundedCornerShape(6.dp), color = GpowerRed) {
+                                            Text(
+                                                text = "OVERDUE",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    }
+                                    Surface(shape = RoundedCornerShape(6.dp), color = statusBg) {
+                                        Text(
+                                            text = credit.status.uppercase(Locale.US),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = statusColor,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
                                 }
                             }
 
@@ -299,24 +347,38 @@ fun CreditsScreen(controller: PosController) {
                             }
 
                             if (canManageFinance && credit.amountRemaining > 0.01) {
-                                Button(
-                                    onClick = {
-                                        payTarget = credit
-                                        payAmount = if (credit.amountRemaining % 1.0 == 0.0) {
-                                            credit.amountRemaining.toLong().toString()
-                                        } else {
-                                            credit.amountRemaining.toString()
-                                        }
-                                        payMethod = "cash"
-                                        payError = ""
-                                    },
-                                    enabled = !busy,
+                                Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    colors = ButtonDefaults.buttonColors(containerColor = GpowerBlue),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Record Payment", fontSize = 13.sp)
+                                    OutlinedButton(
+                                        onClick = { pickDueDate(credit) },
+                                        enabled = !busy,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    ) {
+                                        Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (credit.dueDate.isBlank()) "Due Date" else "Edit Due", fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            payTarget = credit
+                                            payAmount = if (credit.amountRemaining % 1.0 == 0.0) {
+                                                credit.amountRemaining.toLong().toString()
+                                            } else {
+                                                credit.amountRemaining.toString()
+                                            }
+                                            payMethod = "cash"
+                                            payError = ""
+                                        },
+                                        enabled = !busy,
+                                        modifier = Modifier.weight(1f),
+                                        colors = ButtonDefaults.buttonColors(containerColor = GpowerBlue),
+                                    ) {
+                                        Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Record Payment", fontSize = 13.sp)
+                                    }
                                 }
                             }
                         }
@@ -376,7 +438,7 @@ fun CreditsScreen(controller: PosController) {
                             amt == null || !amt.isFinite() || amt <= 0.0 -> payError = "Enter a valid amount greater than 0"
                             amt > target.amountRemaining + 0.01 -> payError = "Amount cannot exceed ${formatNaira(target.amountRemaining)}"
                             else -> {
-                                controller.recordCreditPayment(target.id, amt, payMethod, statusFilter) { ok, err ->
+                                controller.recordCreditPayment(target.id, amt, payMethod, serverQueryFilter) { ok, err ->
                                     if (ok) payTarget = null else payError = err
                                 }
                             }
