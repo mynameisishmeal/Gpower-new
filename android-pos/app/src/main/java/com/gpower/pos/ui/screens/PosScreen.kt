@@ -1,6 +1,9 @@
 package com.gpower.pos.ui.screens
 
 import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,12 +16,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,9 +33,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contactless
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Print
@@ -77,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.data.model.CartItem
 import com.gpower.pos.data.model.CatalogItem
+import com.gpower.pos.data.model.Customer
 import com.gpower.pos.data.model.PaymentEntry
 import com.gpower.pos.data.model.ReceiptData
 import com.gpower.pos.data.model.formatNaira
@@ -93,7 +103,9 @@ import com.gpower.pos.ui.theme.GpowerRed
 fun PosScreen(
     controller: PosController,
     onOpenCameraScanner: () -> Unit,
+    onRequestBluetoothPermission: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     val catalog by controller.catalog.collectAsState()
     val customers by controller.customers.collectAsState()
     val cart by controller.cart.collectAsState()
@@ -101,11 +113,34 @@ fun PosScreen(
     val selectedCustomer by controller.selectedCustomer.collectAsState()
     val busy by controller.busy.collectAsState()
     val isPrinting by controller.isPrinting.collectAsState()
+    val bluetoothEnabled by controller.bluetoothEnabled.collectAsState()
+    val bluetoothGranted by controller.bluetoothGranted.collectAsState()
+    val bluetoothReady = bluetoothEnabled && bluetoothGranted
     val activeServer by controller.activeServer.collectAsState()
     val session by controller.session.collectAsState()
     val canReprint = session?.hasPermission("canReprint") == true
     val offlineApproval by controller.offlineApproval.collectAsState()
     val pendingOfflineApproval by controller.pendingOfflineApproval.collectAsState()
+
+    fun openEnableBluetooth() {
+        if (!bluetoothGranted) {
+            onRequestBluetoothPermission()
+            return
+        }
+        val launched = runCatching {
+            context.startActivity(
+                Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
 
     var searchQuery by remember { mutableStateOf("") }
     var typeFilter by remember { mutableStateOf("All") } // All | Cartons | Kilos
@@ -127,6 +162,58 @@ fun PosScreen(
     val total = controller.cartTotal()
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Hard Bluetooth Printer Guard Strip (selling is blocked while Bluetooth is OFF)
+        if (!bluetoothReady) {
+            Surface(
+                color = Color(0xFFDC2626),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Default.BluetoothDisabled,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (!bluetoothGranted) {
+                                "Bluetooth permission OFF — selling blocked until allowed"
+                            } else {
+                                "Bluetooth is OFF — turn ON Bluetooth to print & sell"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 2,
+                        )
+                    }
+                    Button(
+                        onClick = { openEnableBluetooth() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = GpowerRed),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp),
+                    ) {
+                        Text(
+                            text = if (!bluetoothGranted) "Allow" else "Turn On",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                        )
+                    }
+                }
+            }
+        }
+
         // Offline Mode Approval Status Strip (shown automatically whenever server/DB is unreachable)
         if (!activeServer.isOnline) {
             Surface(
@@ -303,15 +390,36 @@ fun PosScreen(
                         }
                     }
                     Button(
-                        onClick = { showCheckoutDialog = true },
+                        onClick = {
+                            if (!bluetoothReady) {
+                                controller.showToast(
+                                    if (!bluetoothGranted) {
+                                        "Allow Bluetooth permission before selling"
+                                    } else {
+                                        "Bluetooth is OFF — turn ON Bluetooth to make a sale"
+                                    }
+                                )
+                                openEnableBluetooth()
+                            } else {
+                                showCheckoutDialog = true
+                            }
+                        },
                         enabled = cart.isNotEmpty() && !busy,
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = GpowerEmerald),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (bluetoothReady) GpowerEmerald else GpowerRed
+                        ),
                         modifier = Modifier.height(48.dp),
                     ) {
-                        Icon(Icons.Default.ShoppingCart, contentDescription = null)
+                        Icon(
+                            imageVector = if (bluetoothReady) Icons.Default.ShoppingCart else Icons.Default.BluetoothDisabled,
+                            contentDescription = null,
+                        )
                         Spacer(Modifier.width(6.dp))
-                        Text("Checkout (${cart.size})", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (bluetoothReady) "Checkout (${cart.size})" else "Bluetooth OFF",
+                            fontWeight = FontWeight.Bold,
+                        )
                     }
                 }
             }
@@ -322,12 +430,15 @@ fun PosScreen(
         CheckoutModal(
             controller = controller,
             cart = cart,
-            customers = customers.map { it.name },
+            customers = customers,
             subtotal = subtotal,
             discount = discount,
             total = total,
             selectedCustomer = selectedCustomer,
             busy = busy,
+            bluetoothReady = bluetoothReady,
+            bluetoothGranted = bluetoothGranted,
+            onEnableBluetooth = { openEnableBluetooth() },
             onDismiss = { showCheckoutDialog = false },
             onComplete = { payments ->
                 controller.completeSale(payments) { receipt ->
@@ -606,12 +717,15 @@ private fun CatalogItemCard(
 private fun CheckoutModal(
     controller: PosController,
     cart: List<CartItem>,
-    customers: List<String>,
+    customers: List<Customer>,
     subtotal: Double,
     discount: Double,
     total: Double,
     selectedCustomer: String,
     busy: Boolean,
+    bluetoothReady: Boolean,
+    bluetoothGranted: Boolean,
+    onEnableBluetooth: () -> Unit,
     onDismiss: () -> Unit,
     onComplete: (List<PaymentEntry>) -> Unit,
 ) {
@@ -621,7 +735,8 @@ private fun CheckoutModal(
     var discountText by remember(discount) {
         mutableStateOf(if (discount > 0) formatQty(discount) else "")
     }
-    var customerSearch by remember { mutableStateOf(selectedCustomer) }
+    var customerDropdownOpen by remember { mutableStateOf(false) }
+    var customerFilterQuery by remember { mutableStateOf("") }
     var splitMode by remember { mutableStateOf(false) }
     var primaryMethod by remember { mutableStateOf("cash") }
     val splitEntries = remember {
@@ -632,6 +747,24 @@ private fun CheckoutModal(
     }
     var nfcTapPromptOpen by remember { mutableStateOf(false) }
     var tappedCardSummary by remember { mutableStateOf<String?>(null) }
+
+    val creditSelected = (!splitMode && primaryMethod == "credit") ||
+        (splitMode && splitEntries.any { it.first == "credit" && (it.second.toDoubleOrNull() ?: 0.0) > 0.0 })
+
+    val filteredCustomers = remember(customers, customerFilterQuery) {
+        val q = customerFilterQuery.trim().lowercase()
+        if (q.isEmpty()) {
+            customers
+        } else {
+            customers.filter { c ->
+                c.name.lowercase().contains(q) || c.phone.lowercase().contains(q)
+            }
+        }
+    }
+    val trimmedQuery = customerFilterQuery.trim()
+    val exactCustomerMatch = remember(customers, trimmedQuery) {
+        trimmedQuery.isNotEmpty() && customers.any { it.name.equals(trimmedQuery, ignoreCase = true) }
+    }
 
     DisposableEffect(nfcTapPromptOpen) {
         if (nfcTapPromptOpen && activity != null) {
@@ -654,6 +787,42 @@ private fun CheckoutModal(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (!bluetoothReady) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFFEE2E2),
+                        border = BorderStroke(1.dp, GpowerRed),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (!bluetoothGranted) {
+                                    "Bluetooth permission required to sell & print."
+                                } else {
+                                    "Bluetooth is OFF. Turn ON Bluetooth to complete this sale."
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = GpowerRed,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Button(
+                                onClick = onEnableBluetooth,
+                                colors = ButtonDefaults.buttonColors(containerColor = GpowerRed),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = Modifier.height(30.dp),
+                            ) {
+                                Text(if (!bluetoothGranted) "Allow" else "Turn On", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+
                 // Cart items editor (supports decimal quantities + 1-tap Delete if customer changes mind)
                 cart.forEach { ci ->
                     Row(
@@ -720,33 +889,210 @@ private fun CheckoutModal(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                OutlinedTextField(
-                    value = customerSearch,
-                    onValueChange = {
-                        customerSearch = it
-                        controller.setSelectedCustomer(it)
-                    },
-                    label = { Text("Customer Name (required for Credit)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                // Searchable Customer Dropdown (matches Desktop SearchableSelect + phone search + custom new customer)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = if (creditSelected) "Customer Name (Required for Credit)" else "Customer Name (Optional)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (creditSelected && selectedCustomer.isBlank()) GpowerRed else Color(0xFF475569),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.White,
+                        border = BorderStroke(
+                            width = if (customerDropdownOpen || (creditSelected && selectedCustomer.isBlank())) 1.5.dp else 1.dp,
+                            color = when {
+                                creditSelected && selectedCustomer.isBlank() -> GpowerRed
+                                customerDropdownOpen -> GpowerBlue
+                                else -> Color(0xFFCBD5E1)
+                            },
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { customerDropdownOpen = !customerDropdownOpen },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Default.Person,
+                                    contentDescription = null,
+                                    tint = if (selectedCustomer.isNotBlank()) GpowerBlue else Color(0xFF64748B),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = selectedCustomer.ifBlank { "Walk-in Customer" },
+                                    fontSize = 14.sp,
+                                    fontWeight = if (selectedCustomer.isNotBlank()) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selectedCustomer.isNotBlank()) GpowerNavy else Color(0xFF64748B),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (selectedCustomer.isNotBlank()) {
+                                    IconButton(
+                                        onClick = {
+                                            controller.setSelectedCustomer("")
+                                            customerFilterQuery = ""
+                                        },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Clear customer",
+                                            tint = Color(0xFF64748B),
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = if (customerDropdownOpen) Icons.Default.KeyboardArrowUp else Icons.Default.ArrowDropDown,
+                                    contentDescription = "Toggle customer dropdown",
+                                    tint = Color(0xFF475569),
+                                )
+                            }
+                        }
+                    }
 
-                if (customerSearch.isNotBlank()) {
-                    val matches = customers.filter { it.contains(customerSearch, ignoreCase = true) }.take(4)
-                    if (matches.isNotEmpty() && !matches.contains(customerSearch)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            matches.forEach { name ->
-                                Surface(
-                                    color = Color(0xFFF1F5F9),
+                    if (customerDropdownOpen) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFFF8FAFC),
+                            border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = customerFilterQuery,
+                                    onValueChange = { customerFilterQuery = it },
+                                    placeholder = { Text("Search name, phone, or type new...", fontSize = 12.sp) },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    trailingIcon = {
+                                        if (customerFilterQuery.isNotEmpty()) {
+                                            IconButton(
+                                                onClick = { customerFilterQuery = "" },
+                                                modifier = Modifier.size(28.dp),
+                                            ) {
+                                                Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(8.dp),
+                                )
+
+                                LazyColumn(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
-                                            customerSearch = name
-                                            controller.setSelectedCustomer(name)
-                                        },
+                                        .heightIn(max = 190.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Text(name, modifier = Modifier.padding(8.dp), fontSize = 13.sp)
+                                    item(key = "__walk_in__") {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (selectedCustomer.isBlank()) Color(0xFFDBEAFE) else Color.White,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    controller.setSelectedCustomer("")
+                                                    customerFilterQuery = ""
+                                                    customerDropdownOpen = false
+                                                },
+                                        ) {
+                                            Text(
+                                                text = "Walk-in Customer",
+                                                fontSize = 13.sp,
+                                                fontWeight = if (selectedCustomer.isBlank()) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selectedCustomer.isBlank()) GpowerBlue else GpowerNavy,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            )
+                                        }
+                                    }
+
+                                    if (trimmedQuery.isNotEmpty() && !exactCustomerMatch) {
+                                        item(key = "__custom__") {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = Color(0xFFECFDF5),
+                                                border = BorderStroke(1.dp, Color(0xFF6EE7B7)),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        controller.setSelectedCustomer(trimmedQuery)
+                                                        customerFilterQuery = ""
+                                                        customerDropdownOpen = false
+                                                    },
+                                            ) {
+                                                Text(
+                                                    text = "+ Use \"$trimmedQuery\" (New Customer)",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = GpowerEmerald,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (filteredCustomers.isEmpty()) {
+                                        item(key = "__empty__") {
+                                            Text(
+                                                text = if (customers.isEmpty()) "No saved customers yet" else "No matching customers",
+                                                fontSize = 12.sp,
+                                                color = Color(0xFF64748B),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    } else {
+                                        items(filteredCustomers, key = { it.id.ifBlank { it.name } }) { cust ->
+                                            val isSelected = selectedCustomer.equals(cust.name, ignoreCase = true)
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (isSelected) Color(0xFFDBEAFE) else Color.White,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        controller.setSelectedCustomer(cust.name)
+                                                        customerFilterQuery = ""
+                                                        customerDropdownOpen = false
+                                                    },
+                                            ) {
+                                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                                    Text(
+                                                        text = cust.name,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                                        color = if (isSelected) GpowerBlue else GpowerNavy,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    if (cust.phone.isNotBlank()) {
+                                                        Text(
+                                                            text = cust.phone,
+                                                            fontSize = 11.sp,
+                                                            color = Color(0xFF64748B),
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -853,10 +1199,13 @@ private fun CheckoutModal(
                     }
                     onComplete(payments)
                 },
-                enabled = !busy && total > 0,
+                enabled = !busy && total > 0 && bluetoothReady,
                 colors = ButtonDefaults.buttonColors(containerColor = GpowerEmerald),
             ) {
-                Text("Complete & Print", fontWeight = FontWeight.Bold)
+                Text(
+                    if (bluetoothReady) "Complete & Print" else "Bluetooth OFF",
+                    fontWeight = FontWeight.Bold,
+                )
             }
         },
         dismissButton = {

@@ -89,6 +89,7 @@ class PosController(
     val nfcStatus: StateFlow<NfcHardwareStatus> = nfc.status
     val updateState: StateFlow<AppUpdateState> = updater.state
     val isPrinting: StateFlow<Boolean> = printer.isPrinting
+    val bluetoothEnabled: StateFlow<Boolean> = printer.bluetoothEnabled
 
     private val _session = MutableStateFlow<UserSession?>(sessionStore.getSession())
     val session: StateFlow<UserSession?> = _session.asStateFlow()
@@ -251,6 +252,7 @@ class PosController(
     }
 
     fun refreshPairedPrinters() {
+        printer.refreshBluetoothState()
         _bluetoothGranted.value = printer.hasBluetoothPermission()
         _pairedPrinters.value = printer.listPairedPrinters()
     }
@@ -738,6 +740,12 @@ class PosController(
         payments: List<PaymentEntry>,
         onSuccess: (ReceiptData) -> Unit,
     ) {
+        val btBlockError = printer.checkPrinterReadyForSale()
+        if (btBlockError != null) {
+            _bluetoothGranted.value = printer.hasBluetoothPermission()
+            showToast(btBlockError)
+            return
+        }
         val items = _cart.value
         if (items.isEmpty()) {
             showToast("Cart is empty")
@@ -827,6 +835,12 @@ class PosController(
         payments: List<PaymentEntry>,
         onSuccess: (ReceiptData) -> Unit,
     ) {
+        val btBlockError = printer.checkPrinterReadyForSale()
+        if (btBlockError != null) {
+            _bluetoothGranted.value = printer.hasBluetoothPermission()
+            showToast(btBlockError)
+            return
+        }
         val items = _cart.value
         if (items.isEmpty()) return
         val subtotal = cartSubtotal()
@@ -900,7 +914,8 @@ class PosController(
             autoResetToWelcomeStore = _storeSettings.value.storeName,
         )
 
-        if (sessionStore.autoPrintReceipts) {
+        val mustPrint = _session.value?.isSuperAdmin != true || sessionStore.autoPrintReceipts
+        if (mustPrint) {
             scope.launch {
                 val printRes = printer.printReceipt(receipt, _storeSettings.value)
                 if (printRes is PrintResult.Error) {
@@ -1900,6 +1915,7 @@ class PosController(
     fun destroy() {
         syncManager.stop()
         customerDisplay.stop()
+        printer.stop()
         api.closeDirectConnection()
         scope.cancel()
     }

@@ -793,9 +793,11 @@ fun SettingsScreen(
                     }
                 }
 
-                ToggleRow("Auto-Print After Checkout", autoPrint) {
-                    autoPrint = it
-                    controller.sessionStore.autoPrintReceipts = it
+                if (session?.isSuperAdmin == true) {
+                    ToggleRow("Auto-Print After Checkout", autoPrint) {
+                        autoPrint = it
+                        controller.sessionStore.autoPrintReceipts = it
+                    }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -6,7 +6,10 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
@@ -52,6 +55,65 @@ class Z108PrinterManager(
     private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val _isPrinting = MutableStateFlow(false)
     val isPrinting: StateFlow<Boolean> = _isPrinting.asStateFlow()
+
+    private val _bluetoothEnabled = MutableStateFlow(isBluetoothEnabled())
+    val bluetoothEnabled: StateFlow<Boolean> = _bluetoothEnabled.asStateFlow()
+
+    private var btReceiverRegistered = false
+    private val btStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
+                val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                _bluetoothEnabled.value = (state == BluetoothAdapter.STATE_ON)
+            }
+        }
+    }
+
+    init {
+        runCatching {
+            ContextCompat.registerReceiver(
+                context.applicationContext,
+                btStateReceiver,
+                IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            btReceiverRegistered = true
+        }
+        refreshBluetoothState()
+    }
+
+    fun stop() {
+        if (btReceiverRegistered) {
+            runCatching { context.applicationContext.unregisterReceiver(btStateReceiver) }
+            btReceiverRegistered = false
+        }
+    }
+
+    fun isBluetoothEnabled(): Boolean {
+        val adapter = getBluetoothAdapter() ?: return false
+        return runCatching { adapter.isEnabled }.getOrDefault(false)
+    }
+
+    fun refreshBluetoothState() {
+        _bluetoothEnabled.value = isBluetoothEnabled()
+    }
+
+    /**
+     * Authoritative pre-sale guard: returns an error message if Bluetooth / printer access is OFF,
+     * or null when ready to sell & print.
+     */
+    fun checkPrinterReadyForSale(): String? {
+        refreshBluetoothState()
+        if (!hasBluetoothPermission()) {
+            return "Bluetooth permission is required before selling. Allow Nearby Devices to continue."
+        }
+        val adapter = getBluetoothAdapter()
+            ?: return "Bluetooth is not available on this device — selling is blocked."
+        if (!runCatching { adapter.isEnabled }.getOrDefault(false)) {
+            return "Bluetooth is OFF. Turn ON Bluetooth so receipts print before making a sale."
+        }
+        return null
+    }
 
     @Volatile
     private var lastPrintFinishedAtMs: Long = 0L

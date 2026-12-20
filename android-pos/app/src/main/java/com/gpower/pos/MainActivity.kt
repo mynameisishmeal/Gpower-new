@@ -690,7 +690,7 @@ private fun GpowerPosApp(
             ) {
                 when (currentRoute) {
                     "dashboard" -> DashboardScreen(controller, onNavigate = { navigateTo(it) })
-                    "sell" -> PosScreen(controller, onOpenCameraScanner)
+                    "sell" -> PosScreen(controller, onOpenCameraScanner, onRequestBluetoothPermission)
                     "inventory" -> InventoryScreen(controller)
                     "history" -> SalesHistoryScreen(controller)
                     "customers" -> CustomersScreen(controller)
@@ -699,7 +699,7 @@ private fun GpowerPosApp(
                     "analytics" -> AnalyticsScreen(controller)
                     "users" -> UsersScreen(controller)
                     "settings" -> SettingsScreen(controller, onRequestBluetoothPermission = onRequestBluetoothPermission)
-                    else -> PosScreen(controller, onOpenCameraScanner)
+                    else -> PosScreen(controller, onOpenCameraScanner, onRequestBluetoothPermission)
                 }
             }
         }
