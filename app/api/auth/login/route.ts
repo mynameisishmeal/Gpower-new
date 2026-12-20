@@ -6,6 +6,10 @@ import { createSession, getSessionCookieOptions } from '@/lib/auth/session';
 import { hashPassword, verifyPassword } from '@/lib/auth/password';
 import { escapeRegex } from '@/lib/dateUtils';
 import { registerDevice, sanitizeDeviceInput } from '@/lib/device';
+import {
+  getDeviceCatalogRestrictions,
+  sanitizeCatalogRestrictions,
+} from '@/lib/catalogVisibility';
 
 export async function POST(request: NextRequest) {
   try {
@@ -83,6 +87,11 @@ export async function POST(request: NextRequest) {
 
     const includeToken = body?.includeToken === true;
     const userIdStr = user._id.toString();
+    const deviceCatalogRestrictions = boundDevice
+      ? await getDeviceCatalogRestrictions(boundDevice.deviceId).catch(() =>
+          sanitizeCatalogRestrictions(null)
+        )
+      : sanitizeCatalogRestrictions(null);
     const response = NextResponse.json<ApiResponse>({
       success: true,
       message: 'Login successful',
@@ -96,7 +105,9 @@ export async function POST(request: NextRequest) {
         phonenumber: user.phonenumber || '',
         permissions: user.permissions,
         allowedDeviceIds: user.allowedDeviceIds || [],
+        catalogRestrictions: sanitizeCatalogRestrictions(user.catalogRestrictions),
         device: boundDevice,
+        deviceCatalogRestrictions,
         ...(includeToken ? { token } : {}),
       },
     });

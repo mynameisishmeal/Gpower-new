@@ -13,6 +13,11 @@ import {
   resolveSalesScope,
 } from '@/lib/auth/salesScope';
 import {
+  buildCatalogVisibilityFilter,
+  isCatalogItemHidden,
+  resolveEffectiveCatalogRestrictions,
+} from '@/lib/catalogVisibility';
+import {
   enumerateDateKeysDMY,
   formatDateDMY,
   formatDateISO,
@@ -274,6 +279,10 @@ export async function GET(request: Request) {
       $convert: { input: '$discount', to: 'double', onError: 0, onNull: 0 },
     };
 
+    const catalogVis = await resolveEffectiveCatalogRestrictions(auth);
+    const visStockFilter = buildCatalogVisibilityFilter(catalogVis, 'Cartons');
+    const visProductFilter = buildCatalogVisibilityFilter(catalogVis, 'Kilos');
+
     const [
       settingsDoc,
       periodSummaryAgg,
@@ -480,14 +489,18 @@ export async function GET(request: Request) {
           },
         },
       ]),
-      Product.countDocuments(),
-      Stock.countDocuments(),
+      Product.countDocuments(visProductFilter),
+      Stock.countDocuments(visStockFilter),
       Customer.countDocuments(),
     ]);
 
     const totalProducts = totalKiloProducts + totalCartonStocks;
     const lowStockThreshold = settingsDoc?.lowStockThreshold ?? 10;
-    const lowStock = await Stock.countDocuments({ stockquantity: { $lt: lowStockThreshold } });
+    const lowStockFilter =
+      Object.keys(visStockFilter).length > 0
+        ? { $and: [{ stockquantity: { $lt: lowStockThreshold } }, visStockFilter] }
+        : { stockquantity: { $lt: lowStockThreshold } };
+    const lowStock = await Stock.countDocuments(lowStockFilter);
 
     // Build chronological trend buckets (day, week, or month)
     const bucketMap = new Map<
@@ -601,8 +614,8 @@ export async function GET(request: Request) {
             ? User.find({}).select('email').sort({ email: 1 }).lean()
             : Promise.resolve([] as Array<{ email?: string }>),
           Sales.distinct('seller', scopeMatch),
-          Stock.find({}).select('stockname').lean(),
-          Product.find({}).select('productname').lean(),
+          Stock.find({}).select('_id stockname category').lean(),
+          Product.find({}).select('_id productname category').lean(),
           Sales.distinct('productname', scopeMatch),
           Customer.find({}).select('_id name').sort({ name: 1 }).lean(),
         ]);
@@ -616,18 +629,29 @@ export async function GET(request: Request) {
       }
 
       const productSet = new Set<string>();
+      const hiddenNamesLower = new Set<string>();
       for (const st of stockDocs) {
-        if (typeof st.stockname === 'string' && st.stockname.trim()) {
-          productSet.add(st.stockname.trim());
+        const name = typeof st.stockname === 'string' ? st.stockname.trim() : '';
+        if (!name) continue;
+        if (isCatalogItemHidden(catalogVis, { id: String(st._id), saleType: 'Cartons', category: st.category })) {
+          hiddenNamesLower.add(name.toLowerCase());
+        } else {
+          productSet.add(name);
         }
       }
       for (const pr of productDocs) {
-        if (typeof pr.productname === 'string' && pr.productname.trim()) {
-          productSet.add(pr.productname.trim());
+        const name = typeof pr.productname === 'string' ? pr.productname.trim() : '';
+        if (!name) continue;
+        if (isCatalogItemHidden(catalogVis, { id: String(pr._id), saleType: 'Kilos', category: pr.category })) {
+          hiddenNamesLower.add(name.toLowerCase());
+        } else {
+          productSet.add(name);
         }
       }
       for (const p of distinctProducts) {
-        if (typeof p === 'string' && p.trim()) productSet.add(p.trim());
+        if (typeof p === 'string' && p.trim() && !hiddenNamesLower.has(p.trim().toLowerCase())) {
+          productSet.add(p.trim());
+        }
       }
 
       filterOptions = {

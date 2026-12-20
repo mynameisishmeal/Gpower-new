@@ -8,6 +8,7 @@ import com.gpower.pos.data.model.ActiveServerStatus
 import com.gpower.pos.data.model.AnalyticsSummary
 import com.gpower.pos.data.model.CartItem
 import com.gpower.pos.data.model.CatalogItem
+import com.gpower.pos.data.model.CatalogRestrictions
 import com.gpower.pos.data.model.CreditRecord
 import com.gpower.pos.data.model.Customer
 import com.gpower.pos.data.model.DashboardStats
@@ -198,6 +199,31 @@ class PosController(
 
     private val _devices = MutableStateFlow<List<DeviceRecord>>(emptyList())
     val devices: StateFlow<List<DeviceRecord>> = _devices.asStateFlow()
+
+    private val _deviceCatalogRestrictions = MutableStateFlow(sessionStore.deviceCatalogRestrictions)
+    val deviceCatalogRestrictions: StateFlow<CatalogRestrictions> = _deviceCatalogRestrictions.asStateFlow()
+
+    private val _effectiveCatalogRestrictions = MutableStateFlow(
+        sessionStore.getEffectiveCatalogRestrictions(_session.value)
+    )
+    val effectiveCatalogRestrictions: StateFlow<CatalogRestrictions> = _effectiveCatalogRestrictions.asStateFlow()
+
+    private fun syncCatalogVisibilityState(activeSession: UserSession? = _session.value) {
+        _deviceCatalogRestrictions.value = sessionStore.deviceCatalogRestrictions
+        val eff = sessionStore.getEffectiveCatalogRestrictions(activeSession)
+        _effectiveCatalogRestrictions.value = eff
+        if (!eff.isEmpty && _cart.value.isNotEmpty()) {
+            val remaining = _cart.value.filterNot { eff.isHidden(it.item) }
+            if (remaining.size != _cart.value.size) {
+                _cart.value = remaining
+                val updatedSub = roundCurrency(remaining.sumOf { it.lineTotal })
+                if (_discount.value > updatedSub) {
+                    _discount.value = updatedSub
+                }
+                syncCustomerDisplayFromCart()
+            }
+        }
+    }
 
     private val _salesScopeLabel = MutableStateFlow("")
     val salesScopeLabel: StateFlow<String> = _salesScopeLabel.asStateFlow()
@@ -451,6 +477,7 @@ class PosController(
                 when (val res = api.login(email, password)) {
                     is ApiResult.Success -> {
                         _session.value = res.data
+                        syncCatalogVisibilityState(res.data)
                         val isOfflineLogin = res.servedBy?.type == "offline"
                         if (isOfflineLogin) {
                             _catalog.value = db.getCatalog()
@@ -475,6 +502,7 @@ class PosController(
     fun logout() {
         sessionStore.clearSession()
         _session.value = null
+        syncCatalogVisibilityState(null)
         _devices.value = emptyList()
         _salesScopeLabel.value = ""
         _dashboardDeviceFilter.value = ""
@@ -653,12 +681,13 @@ class PosController(
                     is ApiResult.Success -> _customers.value = custRes.data
                     else -> _customers.value = db.getCustomers()
                 }
-                // Refresh latest permissions & allowedDeviceIds from MongoDB + sync device name
+                // Refresh latest permissions, allowedDeviceIds & catalogRestrictions from MongoDB + sync device name
                 api.refreshCurrentSession()?.let { refreshedSession ->
                     _session.value = refreshedSession
                 }
                 val resolvedDevName = api.registerCurrentDevice(_session.value?.email ?: "")
                 _currentDeviceName.value = resolvedDevName
+                syncCatalogVisibilityState(_session.value)
                 loadDevices()
                 // Pre-cache Super Admin bcrypt hashes so any Super Admin can approve offline sales during an outage
                 api.syncSuperAdminsForOfflineApproval()
@@ -675,6 +704,10 @@ class PosController(
     // ---- Cart & Customer Display ----
 
     fun addToCart(item: CatalogItem, qtyDelta: Double = 1.0) {
+        if (_effectiveCatalogRestrictions.value.isHidden(item)) {
+            showToast("\"${item.name}\" is hidden on this device or account")
+            return
+        }
         val current = _cart.value.toMutableList()
         val idx = current.indexOfFirst { it.item.uniqueKey == item.uniqueKey }
         if (idx >= 0) {
@@ -778,7 +811,7 @@ class PosController(
                     addToCart(res.data, 1.0)
                     showToast("Added: ${res.data.name} (${formatNaira(res.data.price)})")
                 }
-                is ApiResult.HttpError -> showToast("Barcode not found: $clean")
+                is ApiResult.HttpError -> showToast(res.message.ifBlank { "Barcode not found: $clean" })
                 is ApiResult.NetworkError -> showToast("Offline & barcode $clean not in local cache")
             }
         }
@@ -832,6 +865,12 @@ class PosController(
         val items = _cart.value
         if (items.isEmpty()) {
             showToast("Cart is empty")
+            return
+        }
+        val hiddenItem = items.firstOrNull { _effectiveCatalogRestrictions.value.isHidden(it.item) }
+        if (hiddenItem != null) {
+            showToast("\"${hiddenItem.item.name}\" is hidden and cannot be sold on this device or account")
+            syncCatalogVisibilityState()
             return
         }
         val subtotal = cartSubtotal()
@@ -938,6 +977,12 @@ class PosController(
         }
         val items = _cart.value
         if (items.isEmpty()) return
+        val hiddenItem = items.firstOrNull { _effectiveCatalogRestrictions.value.isHidden(it.item) }
+        if (hiddenItem != null) {
+            showToast("\"${hiddenItem.item.name}\" is hidden and cannot be sold on this device or account")
+            syncCatalogVisibilityState()
+            return
+        }
         val subtotal = cartSubtotal()
         val disc = _discount.value
         val total = cartTotal()
@@ -1092,6 +1137,8 @@ class PosController(
                     res.data.firstOrNull { it.isCurrent }?.let { mine ->
                         sessionStore.deviceName = mine.name
                         _currentDeviceName.value = mine.name
+                        sessionStore.deviceCatalogRestrictions = mine.catalogRestrictions
+                        syncCatalogVisibilityState()
                     }
                 }
                 else -> {}
@@ -1128,6 +1175,46 @@ class PosController(
                     }
                     is ApiResult.NetworkError -> {
                         showToast("Offline — renaming devices requires database connection")
+                        onDone(false, res.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun saveDeviceCatalogRestrictions(
+        deviceId: String,
+        restrictions: CatalogRestrictions,
+        onDone: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
+        if (_session.value?.isSuperAdmin != true) {
+            showToast("Only Super Admins can hide categories or products on devices")
+            onDone(false, "Super Admin access required")
+            return
+        }
+        val clean = restrictions.sanitized()
+        scope.launch {
+            withBusy {
+                when (val res = api.crmOps.updateDeviceRestrictions(deviceId, clean)) {
+                    is ApiResult.Success -> {
+                        if (deviceId == currentDeviceId) {
+                            sessionStore.deviceCatalogRestrictions = res.data
+                            syncCatalogVisibilityState()
+                        }
+                        loadDevices()
+                        val count = res.data.totalRuleCount
+                        showToast(
+                            if (count > 0) "Device visibility saved ($count hidden rule${if (count == 1) "" else "s"})"
+                            else "Device visibility cleared — all products visible"
+                        )
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> {
+                        showToast(res.message)
+                        onDone(false, res.message)
+                    }
+                    is ApiResult.NetworkError -> {
+                        showToast("Offline — updating device visibility requires database connection")
                         onDone(false, res.message)
                     }
                 }
@@ -1430,12 +1517,13 @@ class PosController(
         scope.launch {
             val threshold = _storeSettings.value.lowStockThreshold.coerceAtLeast(1)
             val salesScope = resolveScope(deviceFilter, sellerScope)
-            when (val res = api.crmOps.fetchDashboardStats(threshold, salesScope)) {
+            val restrictions = _effectiveCatalogRestrictions.value
+            when (val res = api.crmOps.fetchDashboardStats(threshold, salesScope, restrictions)) {
                 is ApiResult.Success -> _dashboardStats.value = res.data
                 is ApiResult.HttpError -> showToast(res.message)
                 is ApiResult.NetworkError -> {
                     // Build lightweight local dashboard fallback from SQLite cache when offline
-                    val localCat = db.getCatalog()
+                    val localCat = db.getCatalog().filterNot { restrictions.isHidden(it) }
                     val todayRows = (buildPendingSaleRows(setOf(todayDMY()), "") + db.getCachedSalesForDate(todayDMY()))
                         .filter { salesScope.matchesRow(it) }
                     val payMap = mutableMapOf<String, Double>()
@@ -1525,6 +1613,7 @@ class PosController(
         quantity: Double,
         weight: Double,
         barcode: String,
+        category: String = "",
         onDone: (Boolean, String) -> Unit,
     ) {
         if (_session.value?.hasPermission("canManageInventory") != true) {
@@ -1535,9 +1624,9 @@ class PosController(
             withBusy {
                 val actor = _session.value?.email ?: "admin"
                 val res = if (isCarton) {
-                    api.crmOps.createStock(name, price, quantity, weight, barcode, actor)
+                    api.crmOps.createStock(name, price, quantity, weight, barcode, actor, category)
                 } else {
-                    api.crmOps.createProduct(name, price, weight, barcode, actor)
+                    api.crmOps.createProduct(name, price, weight, barcode, actor, category)
                 }
                 when (res) {
                     is ApiResult.Success -> {
@@ -1559,6 +1648,7 @@ class PosController(
         quantity: Double,
         weight: Double,
         barcode: String,
+        category: String = "",
         onDone: (Boolean, String) -> Unit,
     ) {
         if (_session.value?.hasPermission("canManageInventory") != true) {
@@ -1568,9 +1658,9 @@ class PosController(
         scope.launch {
             withBusy {
                 val res = if (item.isCarton) {
-                    api.crmOps.updateStock(item.id, name, price, quantity, weight, barcode)
+                    api.crmOps.updateStock(item.id, name, price, quantity, weight, barcode, category)
                 } else {
-                    api.crmOps.updateProduct(item.id, name, price, weight, barcode)
+                    api.crmOps.updateProduct(item.id, name, price, weight, barcode, category)
                 }
                 when (res) {
                     is ApiResult.Success -> {
@@ -1580,6 +1670,48 @@ class PosController(
                     }
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
+                }
+            }
+        }
+    }
+
+    fun bulkAssignCategory(
+        items: List<CatalogItem>,
+        category: String,
+        onDone: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
+        if (_session.value?.hasPermission("canManageInventory") != true) {
+            onDone(false, "Permission required to manage inventory")
+            return
+        }
+        val stockIds = items.filter { it.isCarton }.map { it.id }
+        val productIds = items.filter { !it.isCarton }.map { it.id }
+        if (stockIds.isEmpty() && productIds.isEmpty()) {
+            onDone(false, "Select at least one item")
+            return
+        }
+        val cleanCat = normalizeName(category).take(60)
+        scope.launch {
+            withBusy {
+                when (val res = api.crmOps.bulkAssignCategory(stockIds, productIds, cleanCat)) {
+                    is ApiResult.Success -> {
+                        api.syncCatalog().let { if (it is ApiResult.Success) _catalog.value = it.data }
+                        val msg = if (cleanCat.isNotEmpty()) {
+                            "Assigned ${items.size} item(s) to \"$cleanCat\""
+                        } else {
+                            "Cleared category on ${items.size} item(s)"
+                        }
+                        showToast(msg)
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> {
+                        showToast(res.message)
+                        onDone(false, res.message)
+                    }
+                    is ApiResult.NetworkError -> {
+                        showToast("Offline — bulk categorizing requires database connection")
+                        onDone(false, res.message)
+                    }
                 }
             }
         }
@@ -1943,19 +2075,27 @@ class PosController(
         userId: String,
         permissions: Map<String, Boolean>,
         allowedDeviceIds: List<String>? = null,
+        catalogRestrictions: CatalogRestrictions? = null,
         onDone: (Boolean) -> Unit,
     ) {
         val actor = _session.value
         if (actor?.isSuperAdmin != true) {
-            showToast("Only a Super Admin can modify permissions and device access")
+            showToast("Only a Super Admin can modify permissions and visibility rules")
             onDone(false)
             return
         }
         scope.launch {
             withBusy {
-                when (val res = api.crmOps.updateUserPermissions(userId, permissions, allowedDeviceIds)) {
+                when (
+                    val res = api.crmOps.updateUserPermissions(
+                        id = userId,
+                        permissions = permissions,
+                        allowedDeviceIds = allowedDeviceIds,
+                        catalogRestrictions = catalogRestrictions,
+                    )
+                ) {
                     is ApiResult.Success -> {
-                        showToast("Permissions & device access saved")
+                        showToast("Permissions, device access & product visibility saved")
                         loadUsers()
                         onDone(true)
                     }

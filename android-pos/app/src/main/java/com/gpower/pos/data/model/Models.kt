@@ -1,11 +1,110 @@
 package com.gpower.pos.data.model
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToLong
+
+data class CatalogRestrictions(
+    val hiddenSaleTypes: List<String> = emptyList(), // "Cartons" | "Kilos"
+    val hiddenCategories: List<String> = emptyList(),
+    val hiddenStockIds: List<String> = emptyList(),
+    val hiddenProductIds: List<String> = emptyList(),
+) {
+    val isEmpty: Boolean
+        get() = hiddenSaleTypes.isEmpty() &&
+            hiddenCategories.isEmpty() &&
+            hiddenStockIds.isEmpty() &&
+            hiddenProductIds.isEmpty()
+
+    val totalRuleCount: Int
+        get() = hiddenSaleTypes.size + hiddenCategories.size + hiddenStockIds.size + hiddenProductIds.size
+
+    fun sanitized(): CatalogRestrictions {
+        val types = hiddenSaleTypes.filter { it == "Cartons" || it == "Kilos" }.distinct()
+        val seenCats = mutableSetOf<String>()
+        val cats = mutableListOf<String>()
+        for (c in hiddenCategories) {
+            val clean = normalizeName(c).take(60)
+            val lower = clean.lowercase(Locale.US)
+            if (clean.isNotEmpty() && seenCats.add(lower)) {
+                cats.add(clean)
+            }
+        }
+        return CatalogRestrictions(
+            hiddenSaleTypes = types,
+            hiddenCategories = cats.take(200),
+            hiddenStockIds = hiddenStockIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(500),
+            hiddenProductIds = hiddenProductIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(500),
+        )
+    }
+
+    fun union(other: CatalogRestrictions): CatalogRestrictions {
+        if (this.isEmpty) return other.sanitized()
+        if (other.isEmpty) return this.sanitized()
+        return CatalogRestrictions(
+            hiddenSaleTypes = hiddenSaleTypes + other.hiddenSaleTypes,
+            hiddenCategories = hiddenCategories + other.hiddenCategories,
+            hiddenStockIds = hiddenStockIds + other.hiddenStockIds,
+            hiddenProductIds = hiddenProductIds + other.hiddenProductIds,
+        ).sanitized()
+    }
+
+    fun isHidden(saleType: String, itemId: String, category: String): Boolean {
+        if (isEmpty) return false
+        if (saleType in hiddenSaleTypes) return true
+        val cleanCat = normalizeName(category).lowercase(Locale.US)
+        if (cleanCat.isNotEmpty() && hiddenCategories.any { it.equals(cleanCat, ignoreCase = true) }) {
+            return true
+        }
+        if (itemId.isNotBlank()) {
+            if (saleType == "Cartons" && itemId in hiddenStockIds) return true
+            if (saleType == "Kilos" && itemId in hiddenProductIds) return true
+        }
+        return false
+    }
+
+    fun isHidden(item: CatalogItem): Boolean = isHidden(item.type, item.id, item.category)
+
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("hiddenSaleTypes", JSONArray(hiddenSaleTypes))
+        put("hiddenCategories", JSONArray(hiddenCategories))
+        put("hiddenStockIds", JSONArray(hiddenStockIds))
+        put("hiddenProductIds", JSONArray(hiddenProductIds))
+    }
+
+    companion object {
+        val EMPTY = CatalogRestrictions()
+
+        fun fromJsonObject(obj: JSONObject?): CatalogRestrictions {
+            if (obj == null) return EMPTY
+            fun arr(key: String): List<String> {
+                val a = obj.optJSONArray(key) ?: return emptyList()
+                val out = mutableListOf<String>()
+                for (i in 0 until a.length()) {
+                    val v = a.optString(i, "").trim()
+                    if (v.isNotEmpty()) out.add(v)
+                }
+                return out
+            }
+            return CatalogRestrictions(
+                hiddenSaleTypes = arr("hiddenSaleTypes"),
+                hiddenCategories = arr("hiddenCategories"),
+                hiddenStockIds = arr("hiddenStockIds"),
+                hiddenProductIds = arr("hiddenProductIds"),
+            ).sanitized()
+        }
+
+        fun fromJsonString(raw: String?): CatalogRestrictions {
+            if (raw.isNullOrBlank()) return EMPTY
+            return runCatching { fromJsonObject(JSONObject(raw)) }.getOrDefault(EMPTY)
+        }
+    }
+}
 
 data class DeviceRecord(
     val deviceId: String,
@@ -14,6 +113,7 @@ data class DeviceRecord(
     val lastSellerEmail: String = "",
     val lastSeenAt: Long = 0L,
     val isCurrent: Boolean = false,
+    val catalogRestrictions: CatalogRestrictions = CatalogRestrictions.EMPTY,
 )
 
 data class UserSession(
@@ -26,6 +126,7 @@ data class UserSession(
     val token: String,
     val permissions: Map<String, Boolean> = emptyMap(),
     val allowedDeviceIds: List<String> = emptyList(),
+    val catalogRestrictions: CatalogRestrictions = CatalogRestrictions.EMPTY,
 ) {
     val displayName: String
         get() = listOf(firstname, lastname).filter { it.isNotBlank() }.joinToString(" ").ifBlank { email }
@@ -60,6 +161,7 @@ data class CatalogItem(
     val id: String,
     val type: String, // "Cartons" or "Kilos"
     val name: String,
+    val category: String = "",
     val barcode: String = "",
     val price: Double,
     val availableQuantity: Double? = null, // null for Kilos catalog items
@@ -214,6 +316,7 @@ data class StaffUser(
     val role: String = "worker",
     val permissions: Map<String, Boolean> = emptyMap(),
     val allowedDeviceIds: List<String> = emptyList(),
+    val catalogRestrictions: CatalogRestrictions = CatalogRestrictions.EMPTY,
 ) {
     val displayName: String
         get() = listOf(firstname, lastname).filter { it.isNotBlank() }.joinToString(" ").ifBlank { email }

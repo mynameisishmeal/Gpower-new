@@ -22,6 +22,7 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => null);
     const rawStockname = typeof body?.stockname === 'string' ? body.stockname : '';
     const stockname = normalizeName(rawStockname);
+    const category = typeof body?.category === 'string' ? normalizeName(body.category).slice(0, 60) : '';
     const barcode = typeof body?.barcode === 'string' ? body.barcode.trim() : '';
     const stockprice = parseFiniteNumber(body?.stockprice);
     const stockquantity = parseFiniteNumber(body?.stockquantity);
@@ -83,6 +84,7 @@ export async function POST(request: Request) {
 
     const stock = await Stock.create({
       stockname,
+      ...(category ? { category } : {}),
       ...(barcode ? { barcode } : {}),
       email: auth.user.email,
       stockprice,

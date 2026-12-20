@@ -8,8 +8,15 @@ const emptyToUndefined = (value: unknown): string | undefined => {
   return trimmed.length > 0 ? trimmed : undefined;
 };
 
+const emptyNormalized = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const clean = normalizeName(value).slice(0, 60);
+  return clean.length > 0 ? clean : undefined;
+};
+
 const StockSchema = new Schema<IStock>({
   stockname: { type: String, required: true, trim: true, set: normalizeName, index: true },
+  category: { type: String, trim: true, set: emptyNormalized, index: true },
   barcode: {
     type: String,
     trim: true,

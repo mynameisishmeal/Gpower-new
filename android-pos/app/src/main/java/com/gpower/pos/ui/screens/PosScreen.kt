@@ -120,6 +120,7 @@ fun PosScreen(
     val bluetoothReady = bluetoothEnabled && bluetoothGranted
     val activeServer by controller.activeServer.collectAsState()
     val session by controller.session.collectAsState()
+    val effectiveRestrictions by controller.effectiveCatalogRestrictions.collectAsState()
     val canReprint = session?.hasPermission("canReprint") == true
     val offlineApproval by controller.offlineApproval.collectAsState()
     val pendingOfflineApproval by controller.pendingOfflineApproval.collectAsState()
@@ -146,6 +147,7 @@ fun PosScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var typeFilter by remember { mutableStateOf("All") } // All | Cartons | Kilos
+    var categoryFilter by remember { mutableStateOf("All") } // All | <category>
     var showCheckoutDialog by remember { mutableStateOf(false) }
     var completedReceipt by remember { mutableStateOf<ReceiptData?>(null) }
 
@@ -154,14 +156,49 @@ fun PosScreen(
         if (cart.isEmpty()) showCheckoutDialog = false
     }
 
-    val filteredCatalog = remember(catalog, searchQuery, typeFilter) {
+    val visibleCatalog = remember(catalog, effectiveRestrictions) {
+        catalog.filterNot { effectiveRestrictions.isHidden(it) }
+    }
+
+    val availableTypeTabs = remember(effectiveRestrictions.hiddenSaleTypes) {
+        buildList {
+            add("All")
+            if ("Cartons" !in effectiveRestrictions.hiddenSaleTypes) add("Cartons")
+            if ("Kilos" !in effectiveRestrictions.hiddenSaleTypes) add("Kilos")
+        }
+    }
+
+    LaunchedEffect(availableTypeTabs) {
+        if (typeFilter !in availableTypeTabs) {
+            typeFilter = if (availableTypeTabs.size == 2) availableTypeTabs[1] else "All"
+        }
+    }
+
+    val availableCategories = remember(visibleCatalog, typeFilter) {
+        visibleCatalog
+            .filter { typeFilter == "All" || it.type == typeFilter }
+            .map { it.category.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+    }
+
+    LaunchedEffect(availableCategories) {
+        if (categoryFilter != "All" && availableCategories.none { it.equals(categoryFilter, ignoreCase = true) }) {
+            categoryFilter = "All"
+        }
+    }
+
+    val filteredCatalog = remember(visibleCatalog, searchQuery, typeFilter, categoryFilter) {
         val q = searchQuery.trim().lowercase()
-        catalog.filter { item ->
+        visibleCatalog.filter { item ->
             val typeOk = typeFilter == "All" || item.type == typeFilter
+            val catOk = categoryFilter == "All" || item.category.equals(categoryFilter, ignoreCase = true)
             val searchOk = q.isEmpty() ||
                 item.name.lowercase().contains(q) ||
+                item.category.lowercase().contains(q) ||
                 item.barcode.lowercase().contains(q)
-            typeOk && searchOk
+            typeOk && catOk && searchOk
         }
     }
 
@@ -319,13 +356,40 @@ fun PosScreen(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("All", "Cartons", "Kilos").forEach { tab ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                availableTypeTabs.forEach { tab ->
                     FilterChip(
                         selected = typeFilter == tab,
                         onClick = { typeFilter = tab },
                         label = { Text(tab) },
                     )
+                }
+            }
+
+            if (availableCategories.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = categoryFilter == "All",
+                        onClick = { categoryFilter = "All" },
+                        label = { Text("All Categories", fontSize = 11.sp) },
+                    )
+                    availableCategories.forEach { cat ->
+                        FilterChip(
+                            selected = categoryFilter.equals(cat, ignoreCase = true),
+                            onClick = { categoryFilter = cat },
+                            label = { Text(cat, fontSize = 11.sp) },
+                        )
+                    }
                 }
             }
         }
@@ -334,11 +398,21 @@ fun PosScreen(
         Box(modifier = Modifier.weight(1f)) {
             if (filteredCatalog.isEmpty()) {
                 Column(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text("No products found", color = Color.Gray, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (catalog.isNotEmpty() && visibleCatalog.isEmpty()) {
+                            "All products are hidden on this device or account"
+                        } else {
+                            "No products found"
+                        },
+                        color = Color.Gray,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(onClick = { controller.refreshAllData() }) {
                         Text("Refresh Catalog")
@@ -703,6 +777,23 @@ private fun CatalogItemCard(
                 overflow = TextOverflow.Ellipsis,
                 color = GpowerNavy,
             )
+
+            if (item.category.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(5.dp),
+                    color = Color(0xFFF1F5F9),
+                ) {
+                    Text(
+                        text = item.category,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF475569),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
 
             Text(
                 text = formatNaira(item.price),

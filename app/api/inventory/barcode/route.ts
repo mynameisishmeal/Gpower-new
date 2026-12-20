@@ -5,6 +5,11 @@ import dbConnect from '@/lib/mongodb';
 import Stock from '@/models/Stock';
 import Product from '@/models/Product';
 import { checkAnyServerPermission, checkServerPermission } from '@/lib/auth/serverAuth';
+import {
+  canBypassVisibilityForInventory,
+  isCatalogItemHidden,
+  resolveEffectiveCatalogRestrictions,
+} from '@/lib/catalogVisibility';
 
 /**
  * Generates a valid 13-digit EAN-13 barcode using the GS1 in-store prefix "20"
@@ -46,22 +51,39 @@ export async function GET(request: Request) {
 
     await dbConnect();
 
+    const bypass = canBypassVisibilityForInventory(auth, request);
+    const visibility = bypass ? null : await resolveEffectiveCatalogRestrictions(auth);
+
     const [stock, product] = await Promise.all([
       Stock.findOne({ barcode: code })
-        .select('_id stockname barcode stockprice stockquantity stockweight')
+        .select('_id stockname category barcode stockprice stockquantity stockweight')
         .lean(),
       Product.findOne({ barcode: code })
-        .select('_id productname barcode productprice productweight')
+        .select('_id productname category barcode productprice productweight')
         .lean(),
     ]);
 
     if (stock) {
+      if (
+        visibility &&
+        isCatalogItemHidden(visibility, {
+          id: String(stock._id),
+          saleType: 'Cartons',
+          category: stock.category,
+        })
+      ) {
+        return NextResponse.json(
+          { success: false, message: `"${stock.stockname}" is not available on this device or account` },
+          { status: 403 }
+        );
+      }
       return NextResponse.json({
         success: true,
         item: {
           id: String(stock._id),
           type: 'Cartons',
           name: stock.stockname,
+          category: stock.category || '',
           barcode: stock.barcode,
           price: stock.stockprice,
           availableQuantity: stock.stockquantity,
@@ -71,12 +93,26 @@ export async function GET(request: Request) {
     }
 
     if (product) {
+      if (
+        visibility &&
+        isCatalogItemHidden(visibility, {
+          id: String(product._id),
+          saleType: 'Kilos',
+          category: product.category,
+        })
+      ) {
+        return NextResponse.json(
+          { success: false, message: `"${product.productname}" is not available on this device or account` },
+          { status: 403 }
+        );
+      }
       return NextResponse.json({
         success: true,
         item: {
           id: String(product._id),
           type: 'Kilos',
           name: product.productname,
+          category: product.category || '',
           barcode: product.barcode,
           price: product.productprice,
           availableQuantity: null,

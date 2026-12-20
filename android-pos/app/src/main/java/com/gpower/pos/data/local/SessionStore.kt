@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import com.gpower.pos.BuildConfig
+import com.gpower.pos.data.model.CatalogRestrictions
 import com.gpower.pos.data.model.StoreSettings
 import com.gpower.pos.data.model.UserSession
 import org.json.JSONArray
@@ -31,6 +32,7 @@ class SessionStore(context: Context) {
             .putString(KEY_TOKEN, session.token)
             .putString(KEY_PERMISSIONS, permsJson.toString())
             .putString(KEY_ALLOWED_DEVICES, allowedArr.toString())
+            .putString(KEY_USER_CATALOG_RESTRICTIONS, session.catalogRestrictions.toJsonObject().toString())
             .apply()
     }
 
@@ -70,6 +72,9 @@ class SessionStore(context: Context) {
             token = token,
             permissions = perms,
             allowedDeviceIds = allowedDevices,
+            catalogRestrictions = CatalogRestrictions.fromJsonString(
+                prefs.getString(KEY_USER_CATALOG_RESTRICTIONS, null)
+            ),
         )
     }
 
@@ -84,9 +89,25 @@ class SessionStore(context: Context) {
             .remove(KEY_TOKEN)
             .remove(KEY_PERMISSIONS)
             .remove(KEY_ALLOWED_DEVICES)
+            .remove(KEY_USER_CATALOG_RESTRICTIONS)
             .remove(KEY_ALERT_EMAIL)
             .remove(KEY_ALERT_TELEGRAM)
             .apply()
+    }
+
+    var deviceCatalogRestrictions: CatalogRestrictions
+        get() = CatalogRestrictions.fromJsonString(
+            prefs.getString(KEY_DEVICE_CATALOG_RESTRICTIONS, null)
+        )
+        set(value) {
+            prefs.edit()
+                .putString(KEY_DEVICE_CATALOG_RESTRICTIONS, value.sanitized().toJsonObject().toString())
+                .apply()
+        }
+
+    fun getEffectiveCatalogRestrictions(session: UserSession? = getSession()): CatalogRestrictions {
+        if (session == null || session.isSuperAdmin) return CatalogRestrictions.EMPTY
+        return session.catalogRestrictions.union(deviceCatalogRestrictions)
     }
 
     /**
@@ -231,6 +252,8 @@ class SessionStore(context: Context) {
         private const val KEY_TOKEN = "jwt_token"
         private const val KEY_PERMISSIONS = "user_permissions"
         private const val KEY_ALLOWED_DEVICES = "user_allowed_devices"
+        private const val KEY_USER_CATALOG_RESTRICTIONS = "user_catalog_restrictions"
+        private const val KEY_DEVICE_CATALOG_RESTRICTIONS = "device_catalog_restrictions"
         private const val KEY_DEVICE_ID = "pos_device_id"
         private const val KEY_DEVICE_NAME = "pos_device_name"
         private val DEVICE_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,64}$")

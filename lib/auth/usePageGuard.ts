@@ -3,6 +3,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { bindDeviceIfNeeded } from '@/lib/deviceClient';
+import { ICatalogRestrictions } from '@/types';
 
 interface PageGuardOptions {
   requiredRole?: 'sadmin' | 'admin' | 'worker';
@@ -20,6 +21,7 @@ interface GuardUser {
   lastname?: string;
   permissions?: Record<string, boolean>;
   device?: { deviceId?: string; deviceName?: string; deviceType?: string };
+  effectiveCatalogRestrictions?: ICatalogRestrictions;
 }
 
 const ROLE_LEVEL: Record<string, number> = {

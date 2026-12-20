@@ -1,3 +1,10 @@
+export interface ICatalogRestrictions {
+  hiddenSaleTypes?: ('Cartons' | 'Kilos')[];
+  hiddenCategories?: string[];
+  hiddenStockIds?: string[];
+  hiddenProductIds?: string[];
+}
+
 // User Types
 export interface IUser {
   _id?: string;
@@ -28,6 +35,7 @@ export interface IUser {
     canViewOthersSales?: boolean;
   };
   allowedDeviceIds?: string[];
+  catalogRestrictions?: ICatalogRestrictions;
   city?: string;
   birthday?: number;
   birthmonth?: number;
@@ -42,6 +50,7 @@ export interface IUser {
 export interface IStock {
   _id?: string;
   stockname: string;
+  category?: string;
   barcode?: string;
   email?: string;
   stockprice: number;
@@ -56,6 +65,7 @@ export interface IProduct {
   unique_id?: number;
   email?: string;
   productname: string;
+  category?: string;
   barcode?: string;
   productprice: number;
   productquantity?: number;

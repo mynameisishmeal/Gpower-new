@@ -1,4 +1,5 @@
 import mongoose, { Schema, Model } from 'mongoose';
+import { ICatalogRestrictions } from '@/types';
 
 export interface IDevice {
   _id?: string;
@@ -8,6 +9,7 @@ export interface IDevice {
   firstSeenAt?: Date;
   lastSeenAt?: Date;
   lastSellerEmail?: string;
+  catalogRestrictions?: ICatalogRestrictions;
 }
 
 const DeviceSchema = new Schema<IDevice>({
@@ -17,6 +19,12 @@ const DeviceSchema = new Schema<IDevice>({
   firstSeenAt: { type: Date, default: Date.now },
   lastSeenAt: { type: Date, default: Date.now },
   lastSellerEmail: { type: String, trim: true, lowercase: true },
+  catalogRestrictions: {
+    hiddenSaleTypes: { type: [String], default: [] },
+    hiddenCategories: { type: [String], default: [] },
+    hiddenStockIds: { type: [String], default: [] },
+    hiddenProductIds: { type: [String], default: [] },
+  },
 });
 
 const Device: Model<IDevice> =

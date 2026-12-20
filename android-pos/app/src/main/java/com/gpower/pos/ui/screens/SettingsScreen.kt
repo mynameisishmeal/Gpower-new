@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -66,6 +67,7 @@ import com.gpower.pos.data.model.ServerEndpoint
 import com.gpower.pos.data.model.StoreSettings
 import com.gpower.pos.data.network.FailoverApiClient
 import com.gpower.pos.ui.PosController
+import com.gpower.pos.ui.components.CatalogVisibilityPickerDialog
 import com.gpower.pos.ui.theme.GpowerAmber
 import com.gpower.pos.ui.theme.GpowerBlue
 import com.gpower.pos.ui.theme.GpowerEmerald
@@ -88,11 +90,14 @@ fun SettingsScreen(
     val bluetoothGranted by controller.bluetoothGranted.collectAsState()
     val updateState by controller.updateState.collectAsState()
     val currentDeviceName by controller.currentDeviceName.collectAsState()
+    val catalog by controller.catalog.collectAsState()
+    val deviceCatalogRestrictions by controller.deviceCatalogRestrictions.collectAsState()
     val busy by controller.busy.collectAsState()
     val isPrinting by controller.isPrinting.collectAsState()
     val canManagePrinters = session?.hasPermission("canManagePrinters") == true || session?.isSuperAdmin == true
 
     var terminalNameDraft by remember(currentDeviceName) { mutableStateOf(currentDeviceName) }
+    var showTerminalVisibilityPicker by remember { mutableStateOf(false) }
 
     // Self-service Profile & Password states (All signed-in users)
     var pFirstName by remember { mutableStateOf(session?.firstname ?: "") }
@@ -340,8 +345,41 @@ fun SettingsScreen(
                             Text("Save")
                         }
                     }
+                    val hiddenRuleCount = deviceCatalogRestrictions.totalRuleCount
+                    OutlinedButton(
+                        enabled = !busy,
+                        onClick = { showTerminalVisibilityPicker = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = GpowerRed)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (hiddenRuleCount > 0) {
+                                "Hidden Items on This Terminal ($hiddenRuleCount rule${if (hiddenRuleCount == 1) "" else "s"})"
+                            } else {
+                                "Hide Categories / Products on This Terminal"
+                            },
+                            color = if (hiddenRuleCount > 0) GpowerRed else GpowerNavy,
+                        )
+                    }
                 }
             }
+        }
+
+        if (showTerminalVisibilityPicker && session?.isSuperAdmin == true) {
+            CatalogVisibilityPickerDialog(
+                targetLabel = "$currentDeviceName (This Terminal)",
+                initialValue = deviceCatalogRestrictions,
+                catalog = catalog,
+                busy = busy,
+                confirmLabel = "Save Terminal Visibility",
+                onDismiss = { showTerminalVisibilityPicker = false },
+                onConfirm = { next ->
+                    controller.saveDeviceCatalogRestrictions(controller.currentDeviceId, next) { ok, _ ->
+                        if (ok) showTerminalVisibilityPicker = false
+                    }
+                },
+            )
         }
 
         // ---- Store & Receipt Settings (SUPER ADMIN ONLY) ----

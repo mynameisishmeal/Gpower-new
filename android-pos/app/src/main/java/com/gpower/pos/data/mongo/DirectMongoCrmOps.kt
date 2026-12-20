@@ -2,6 +2,7 @@ package com.gpower.pos.data.mongo
 
 import com.gpower.pos.data.model.AnalyticsSummary
 import com.gpower.pos.data.model.CatalogItem
+import com.gpower.pos.data.model.CatalogRestrictions
 import com.gpower.pos.data.model.CreditPaymentRecord
 import com.gpower.pos.data.model.CreditRecord
 import com.gpower.pos.data.model.CustomerStat
@@ -237,6 +238,9 @@ class DirectMongoCrmOps(
                 val list = docs.map { d ->
                     val id = d.str("deviceId")
                     val lastSeen = d["lastSeenAt"]?.takeIf { it.isDateTime }?.asDateTime()?.value ?: 0L
+                    val devVis = DirectMongoRepository.parseBsonCatalogRestrictions(
+                        d["catalogRestrictions"]?.takeIf { it.isDocument }?.asDocument()
+                    )
                     DeviceRecord(
                         deviceId = id,
                         name = d.str("name").ifBlank { id },
@@ -244,6 +248,7 @@ class DirectMongoCrmOps(
                         lastSellerEmail = d.str("lastSellerEmail"),
                         lastSeenAt = lastSeen,
                         isCurrent = id == cleanCur,
+                        catalogRestrictions = devVis,
                     )
                 }
                 ApiResult.Success(list)
@@ -277,6 +282,46 @@ class DirectMongoCrmOps(
             ApiResult.Success(cleanName)
         } catch (e: Exception) {
             ApiResult.NetworkError("Could not rename device: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun updateDeviceRestrictions(
+        deviceId: String,
+        restrictions: CatalogRestrictions,
+    ): ApiResult<CatalogRestrictions> = withContext(Dispatchers.IO) {
+        val cleanId = deviceId.trim()
+        if (cleanId.isBlank()) {
+            return@withContext ApiResult.HttpError(400, "Valid device ID is required")
+        }
+        val clean = restrictions.sanitized()
+        try {
+            val resp = wire.runCommand(
+                BsonDocument("update", BsonString("devices"))
+                    .append(
+                        "updates",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("deviceId", BsonString(cleanId)))
+                                    .append(
+                                        "u",
+                                        BsonDocument(
+                                            "\$set",
+                                            BsonDocument(
+                                                "catalogRestrictions",
+                                                DirectMongoRepository.toBsonCatalogRestrictions(clean)
+                                            )
+                                        )
+                                    )
+                            )
+                        )
+                    )
+            )
+            if (resp.getNumber("n", BsonInt32(0)).intValue() <= 0) {
+                return@withContext ApiResult.HttpError(404, "Device not found")
+            }
+            ApiResult.Success(clean)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not update device visibility: ${e.message ?: "offline"}")
         }
     }
 
@@ -337,8 +382,10 @@ class DirectMongoCrmOps(
         weight: Double,
         barcode: String,
         actorEmail: String,
+        category: String = "",
     ): ApiResult<String> = withContext(Dispatchers.IO) {
         val cleanName = normalizeName(name)
+        val cleanCategory = normalizeName(category).take(60)
         if (cleanName.isBlank()) return@withContext ApiResult.HttpError(400, "Stock name is required")
         if (!price.isFinite() || price < 0) return@withContext ApiResult.HttpError(400, "Price must be >= 0")
         if (!quantity.isFinite() || quantity < 0) return@withContext ApiResult.HttpError(400, "Quantity must be >= 0")
@@ -356,6 +403,9 @@ class DirectMongoCrmOps(
                 .append("stockweight", BsonDouble(roundCurrency(weight)))
                 .append("email", BsonString(actorEmail))
                 .append("regtime", BsonDateTime(System.currentTimeMillis()))
+            if (cleanCategory.isNotEmpty()) {
+                doc.append("category", BsonString(cleanCategory))
+            }
             if (cleanBarcode.isNotEmpty()) {
                 doc.append("barcode", BsonString(cleanBarcode))
             }
@@ -380,9 +430,11 @@ class DirectMongoCrmOps(
         quantity: Double,
         weight: Double,
         barcode: String,
+        category: String = "",
     ): ApiResult<Boolean> = withContext(Dispatchers.IO) {
         if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid stock ID")
         val cleanName = normalizeName(name)
+        val cleanCategory = normalizeName(category).take(60)
         if (cleanName.isBlank()) return@withContext ApiResult.HttpError(400, "Stock name is required")
         if (!price.isFinite() || price < 0 || !quantity.isFinite() || quantity < 0 || !weight.isFinite() || weight < 0) {
             return@withContext ApiResult.HttpError(400, "Price, quantity, and weight must be >= 0")
@@ -396,11 +448,20 @@ class DirectMongoCrmOps(
                 .append("stockprice", BsonDouble(roundCurrency(price)))
                 .append("stockquantity", BsonDouble(roundCurrency(quantity)))
                 .append("stockweight", BsonDouble(roundCurrency(weight)))
-            val updateDoc = BsonDocument("\$set", setDoc)
+            val unsetDoc = BsonDocument()
+            if (cleanCategory.isNotEmpty()) {
+                setDoc.append("category", BsonString(cleanCategory))
+            } else {
+                unsetDoc.append("category", BsonString(""))
+            }
             if (cleanBarcode.isNotEmpty()) {
                 setDoc.append("barcode", BsonString(cleanBarcode))
             } else {
-                updateDoc.append("\$unset", BsonDocument("barcode", BsonString("")))
+                unsetDoc.append("barcode", BsonString(""))
+            }
+            val updateDoc = BsonDocument("\$set", setDoc)
+            if (unsetDoc.isNotEmpty()) {
+                updateDoc.append("\$unset", unsetDoc)
             }
 
             val resp = wire.runCommand(
@@ -453,8 +514,10 @@ class DirectMongoCrmOps(
         weight: Double,
         barcode: String,
         actorEmail: String,
+        category: String = "",
     ): ApiResult<String> = withContext(Dispatchers.IO) {
         val cleanName = normalizeName(name)
+        val cleanCategory = normalizeName(category).take(60)
         if (cleanName.isBlank()) return@withContext ApiResult.HttpError(400, "Product name is required")
         if (!price.isFinite() || price < 0) return@withContext ApiResult.HttpError(400, "Price must be >= 0")
         if (!weight.isFinite() || weight < 0) return@withContext ApiResult.HttpError(400, "Weight must be >= 0")
@@ -471,6 +534,9 @@ class DirectMongoCrmOps(
                 .append("productquantity", BsonDouble(0.0))
                 .append("email", BsonString(actorEmail))
                 .append("regtime", BsonDateTime(System.currentTimeMillis()))
+            if (cleanCategory.isNotEmpty()) {
+                doc.append("category", BsonString(cleanCategory))
+            }
             if (cleanBarcode.isNotEmpty()) {
                 doc.append("barcode", BsonString(cleanBarcode))
             }
@@ -494,9 +560,11 @@ class DirectMongoCrmOps(
         price: Double,
         weight: Double,
         barcode: String,
+        category: String = "",
     ): ApiResult<Boolean> = withContext(Dispatchers.IO) {
         if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid product ID")
         val cleanName = normalizeName(name)
+        val cleanCategory = normalizeName(category).take(60)
         if (cleanName.isBlank()) return@withContext ApiResult.HttpError(400, "Product name is required")
         if (!price.isFinite() || price < 0 || !weight.isFinite() || weight < 0) {
             return@withContext ApiResult.HttpError(400, "Price and weight must be >= 0")
@@ -509,11 +577,20 @@ class DirectMongoCrmOps(
             val setDoc = BsonDocument("productname", BsonString(cleanName))
                 .append("productprice", BsonDouble(roundCurrency(price)))
                 .append("productweight", BsonDouble(roundCurrency(weight)))
-            val updateDoc = BsonDocument("\$set", setDoc)
+            val unsetDoc = BsonDocument()
+            if (cleanCategory.isNotEmpty()) {
+                setDoc.append("category", BsonString(cleanCategory))
+            } else {
+                unsetDoc.append("category", BsonString(""))
+            }
             if (cleanBarcode.isNotEmpty()) {
                 setDoc.append("barcode", BsonString(cleanBarcode))
             } else {
-                updateDoc.append("\$unset", BsonDocument("barcode", BsonString("")))
+                unsetDoc.append("barcode", BsonString(""))
+            }
+            val updateDoc = BsonDocument("\$set", setDoc)
+            if (unsetDoc.isNotEmpty()) {
+                updateDoc.append("\$unset", unsetDoc)
             }
 
             val resp = wire.runCommand(
@@ -534,6 +611,68 @@ class DirectMongoCrmOps(
             ApiResult.HttpError(400, e.message)
         } catch (e: Exception) {
             ApiResult.NetworkError("Could not update product: ${e.message ?: "offline"}")
+        }
+    }
+
+    suspend fun bulkAssignCategory(
+        stockIds: List<String>,
+        productIds: List<String>,
+        category: String,
+    ): ApiResult<Int> = withContext(Dispatchers.IO) {
+        val cleanCat = normalizeName(category).take(60)
+        val validStocks = stockIds.map { it.trim() }.filter { ObjectId.isValid(it) }.distinct().take(500)
+        val validProducts = productIds.map { it.trim() }.filter { ObjectId.isValid(it) }.distinct().take(500)
+        if (validStocks.isEmpty() && validProducts.isEmpty()) {
+            return@withContext ApiResult.HttpError(400, "Select at least one stock or product item")
+        }
+        val updateOp = if (cleanCat.isNotEmpty()) {
+            BsonDocument("\$set", BsonDocument("category", BsonString(cleanCat)))
+        } else {
+            BsonDocument("\$unset", BsonDocument("category", BsonString("")))
+        }
+        try {
+            var totalUpdated = 0
+            if (validStocks.isNotEmpty()) {
+                val resp = wire.runCommand(
+                    BsonDocument("update", BsonString("stocks"))
+                        .append(
+                            "updates",
+                            BsonArray(
+                                listOf(
+                                    BsonDocument(
+                                        "q",
+                                        BsonDocument("_id", BsonDocument("\$in", BsonArray(validStocks.map { BsonObjectId(ObjectId(it)) })))
+                                    )
+                                        .append("u", updateOp)
+                                        .append("multi", BsonBoolean.TRUE)
+                                )
+                            )
+                        )
+                )
+                totalUpdated += resp.getNumber("n", BsonInt32(0)).intValue()
+            }
+            if (validProducts.isNotEmpty()) {
+                val resp = wire.runCommand(
+                    BsonDocument("update", BsonString("products"))
+                        .append(
+                            "updates",
+                            BsonArray(
+                                listOf(
+                                    BsonDocument(
+                                        "q",
+                                        BsonDocument("_id", BsonDocument("\$in", BsonArray(validProducts.map { BsonObjectId(ObjectId(it)) })))
+                                    )
+                                        .append("u", updateOp)
+                                        .append("multi", BsonBoolean.TRUE)
+                                )
+                            )
+                        )
+                )
+                totalUpdated += resp.getNumber("n", BsonInt32(0)).intValue()
+            }
+            ApiResult.Success(totalUpdated)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not update categories: ${e.message ?: "offline"}")
         }
     }
 
@@ -1449,6 +1588,7 @@ class DirectMongoCrmOps(
     suspend fun fetchDashboardStats(
         lowStockThreshold: Int = 10,
         scope: SalesScopeSpec? = null,
+        restrictions: CatalogRestrictions = CatalogRestrictions.EMPTY,
     ): ApiResult<DashboardStats> =
         withContext(Dispatchers.IO) {
             if (scope?.forbidden == true) {
@@ -1477,6 +1617,7 @@ class DirectMongoCrmOps(
                 val stocks = wire.findAll(
                     collection = "stocks",
                     projection = BsonDocument("stockname", BsonInt32(1))
+                        .append("category", BsonInt32(1))
                         .append("stockquantity", BsonInt32(1))
                         .append("stockprice", BsonInt32(1))
                         .append("stockweight", BsonInt32(1))
@@ -1515,14 +1656,18 @@ class DirectMongoCrmOps(
                 var totalUnits = 0.0
                 val lowStock = mutableListOf<CatalogItem>()
                 for (st in stocks) {
+                    val stockId = st.objectIdHex("_id")
+                    val stockCat = normalizeName(st.str("category"))
+                    if (restrictions.isHidden("Cartons", stockId, stockCat)) continue
                     val qty = st.doubleOr("stockquantity", 0.0)
                     totalUnits += qty
                     if (qty < lowStockThreshold.toDouble()) {
                         lowStock.add(
                             CatalogItem(
-                                id = st.objectIdHex("_id"),
+                                id = stockId,
                                 type = "Cartons",
                                 name = st.str("stockname").trim(),
+                                category = stockCat,
                                 barcode = st.str("barcode"),
                                 price = st.doubleOr("stockprice", 0.0),
                                 availableQuantity = qty,
@@ -2010,6 +2155,9 @@ class DirectMongoCrmOps(
                     role = d.str("role").ifBlank { "worker" },
                     permissions = perms,
                     allowedDeviceIds = d.strList("allowedDeviceIds"),
+                    catalogRestrictions = DirectMongoRepository.parseBsonCatalogRestrictions(
+                        d["catalogRestrictions"]?.takeIf { it.isDocument }?.asDocument()
+                    ),
                 )
             }
             ApiResult.Success(list)
@@ -2138,6 +2286,7 @@ class DirectMongoCrmOps(
         id: String,
         permissions: Map<String, Boolean>,
         allowedDeviceIds: List<String>? = null,
+        catalogRestrictions: CatalogRestrictions? = null,
     ): ApiResult<Boolean> =
         withContext(Dispatchers.IO) {
             if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid user ID")
@@ -2153,6 +2302,12 @@ class DirectMongoCrmOps(
                 if (allowedDeviceIds != null) {
                     val cleanIds = allowedDeviceIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                     setDoc.append("allowedDeviceIds", BsonArray(cleanIds.map { BsonString(it) }))
+                }
+                if (catalogRestrictions != null) {
+                    setDoc.append(
+                        "catalogRestrictions",
+                        DirectMongoRepository.toBsonCatalogRestrictions(catalogRestrictions)
+                    )
                 }
                 if (setDoc.isEmpty()) return@withContext ApiResult.Success(true)
                 wire.runCommand(

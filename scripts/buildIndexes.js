@@ -34,6 +34,7 @@ async function buildIndexes() {
     // Stock indexes
     console.log('Building Stock indexes...');
     await db.collection('stocks').createIndex({ stockname: 1 });
+    await db.collection('stocks').createIndex({ category: 1 });
     await db.collection('stocks').createIndex({ stockquantity: 1 });
     await db.collection('stocks').createIndex({ regtime: -1 });
     await db.collection('stocks').createIndex({ stockname: 1, regtime: -1 });
@@ -43,6 +44,7 @@ async function buildIndexes() {
     // Product indexes
     console.log('Building Product indexes...');
     await db.collection('products').createIndex({ productname: 1 });
+    await db.collection('products').createIndex({ category: 1 });
     await db.collection('products').createIndex({ regtime: -1 });
     await db.collection('products').createIndex({ productname: 1, regtime: -1 });
     await db.collection('products').createIndex({ barcode: 1 }, { unique: true, sparse: true });

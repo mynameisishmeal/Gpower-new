@@ -89,6 +89,7 @@ fun AnalyticsScreen(controller: PosController) {
     val catalog by controller.catalog.collectAsState()
     val customers by controller.customers.collectAsState()
     val session by controller.session.collectAsState()
+    val effectiveRestrictions by controller.effectiveCatalogRestrictions.collectAsState()
     val devices by controller.devices.collectAsState()
     val currentDeviceName by controller.currentDeviceName.collectAsState()
     val busy by controller.busy.collectAsState()
@@ -117,6 +118,20 @@ fun AnalyticsScreen(controller: PosController) {
         "all" -> if (canViewAllDevices) "All Devices" else "All Permitted"
         "current" -> "This Device"
         else -> devices.firstOrNull { it.deviceId == deviceFilter }?.name ?: "Selected Device"
+    }
+
+    val visibleSaleTypeFilters = remember(effectiveRestrictions.hiddenSaleTypes) {
+        buildList {
+            add("all" to "All Types")
+            if ("Cartons" !in effectiveRestrictions.hiddenSaleTypes) add("Cartons" to "Cartons")
+            if ("Kilos" !in effectiveRestrictions.hiddenSaleTypes) add("Kilos" to "Kilos")
+        }
+    }
+
+    LaunchedEffect(effectiveRestrictions.hiddenSaleTypes) {
+        if (saleTypeFilter != "all" && saleTypeFilter in effectiveRestrictions.hiddenSaleTypes) {
+            saleTypeFilter = "all"
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -270,7 +285,7 @@ fun AnalyticsScreen(controller: PosController) {
                         label = { Text(lbl, fontSize = 11.sp) },
                     )
                 }
-                listOf("all" to "All Types", "Cartons" to "Cartons", "Kilos" to "Kilos").forEach { (k, lbl) ->
+                visibleSaleTypeFilters.forEach { (k, lbl) ->
                     FilterChip(
                         selected = saleTypeFilter == k,
                         onClick = { saleTypeFilter = k },
@@ -701,10 +716,14 @@ fun AnalyticsScreen(controller: PosController) {
     if (activePicker != null) {
         val kind = activePicker!!
         var pickerQuery by remember(kind) { mutableStateOf("") }
-        val options: List<String> = remember(kind, summary.availableSellers, catalog, customers) {
+        val options: List<String> = remember(kind, summary.availableSellers, catalog, effectiveRestrictions, customers) {
             when (kind) {
                 "seller" -> summary.availableSellers
-                "product" -> catalog.map { it.name }.distinct().sorted()
+                "product" -> catalog
+                    .filterNot { effectiveRestrictions.isHidden(it) }
+                    .map { it.name }
+                    .distinct()
+                    .sorted()
                 else -> customers.map { it.name }.distinct().sorted()
             }
         }

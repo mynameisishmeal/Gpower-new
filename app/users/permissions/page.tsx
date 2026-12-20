@@ -5,6 +5,12 @@ import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
 import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 import {
+  CatalogVisibilityPicker,
+  countRestrictionRules,
+  type VisibilityCatalogItem,
+} from '@/components/CatalogVisibilityPicker';
+import { ICatalogRestrictions } from '@/types';
+import {
   Shield,
   Save,
   Search,
@@ -21,6 +27,9 @@ import {
   UserCheck,
   Loader2,
   Smartphone,
+  EyeOff,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 
 interface UserPermissions {
@@ -51,6 +60,7 @@ interface ManagedUser {
   role: string;
   permissions?: UserPermissions;
   allowedDeviceIds?: string[];
+  catalogRestrictions?: ICatalogRestrictions;
 }
 
 interface DeviceRow {
@@ -59,6 +69,23 @@ interface DeviceRow {
   type: string;
   lastSeenAt?: string;
   lastSellerEmail?: string;
+  catalogRestrictions?: ICatalogRestrictions;
+}
+
+const EMPTY_RESTRICTIONS: Required<ICatalogRestrictions> = {
+  hiddenSaleTypes: [],
+  hiddenCategories: [],
+  hiddenStockIds: [],
+  hiddenProductIds: [],
+};
+
+function normalizeRestrictions(r?: ICatalogRestrictions | null): Required<ICatalogRestrictions> {
+  return {
+    hiddenSaleTypes: Array.isArray(r?.hiddenSaleTypes) ? [...r.hiddenSaleTypes] : [],
+    hiddenCategories: Array.isArray(r?.hiddenCategories) ? [...r.hiddenCategories] : [],
+    hiddenStockIds: Array.isArray(r?.hiddenStockIds) ? [...r.hiddenStockIds] : [],
+    hiddenProductIds: Array.isArray(r?.hiddenProductIds) ? [...r.hiddenProductIds] : [],
+  };
 }
 
 const DEFAULT_PERMISSIONS: UserPermissions = {
@@ -96,12 +123,21 @@ export default function PermissionsPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [devices, setDevices] = useState<DeviceRow[]>([]);
   const [allowedDeviceIds, setAllowedDeviceIds] = useState<string[]>([]);
+  const [userRestrictions, setUserRestrictions] = useState<Required<ICatalogRestrictions>>(EMPTY_RESTRICTIONS);
+  const [catalogItems, setCatalogItems] = useState<VisibilityCatalogItem[]>([]);
+  const [catalogCategories, setCatalogCategories] = useState<string[]>([]);
   const [deviceNameDrafts, setDeviceNameDrafts] = useState<Record<string, string>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [expandedDeviceId, setExpandedDeviceId] = useState<string | null>(null);
+  const [deviceRestrictionsDrafts, setDeviceRestrictionsDrafts] = useState<
+    Record<string, Required<ICatalogRestrictions>>
+  >({});
+  const [savingDeviceVisId, setSavingDeviceVisId] = useState<string | null>(null);
 
   const handleUserSelect = useCallback((user: ManagedUser) => {
     setSelectedUser(user);
     setAllowedDeviceIds(Array.isArray(user.allowedDeviceIds) ? user.allowedDeviceIds : []);
+    setUserRestrictions(normalizeRestrictions(user.catalogRestrictions));
     setDeviceNameDrafts({});
     setPermissions({
       ...DEFAULT_PERMISSIONS,
@@ -148,22 +184,114 @@ export default function PermissionsPage() {
   useEffect(() => {
     if (!isAuthorized) return;
     let active = true;
-    const loadDevices = async () => {
+    const loadDevicesAndCatalog = async () => {
       try {
-        const res = await fetch('/api/devices/list', { cache: 'no-store' });
-        const data = await res.json().catch(() => ({}));
-        if (active && res.ok && Array.isArray(data.devices)) {
-          setDevices(data.devices as DeviceRow[]);
+        const [devRes, stockRes, prodRes] = await Promise.all([
+          fetch('/api/devices/list', { cache: 'no-store' }),
+          fetch('/api/stock/list?forInventory=1', { cache: 'no-store' }),
+          fetch('/api/products/list?forInventory=1', { cache: 'no-store' }),
+        ]);
+        const [devData, stockData, prodData] = await Promise.all([
+          devRes.json().catch(() => ({})),
+          stockRes.json().catch(() => ({})),
+          prodRes.json().catch(() => ({})),
+        ]);
+        if (!active) return;
+        if (devRes.ok && Array.isArray(devData.devices)) {
+          setDevices(devData.devices as DeviceRow[]);
         }
+        const items: VisibilityCatalogItem[] = [];
+        const catMap = new Map<string, string>();
+        if (stockRes.ok && Array.isArray(stockData.stocks)) {
+          for (const s of stockData.stocks as Array<{
+            _id: string;
+            stockname?: string;
+            category?: string;
+          }>) {
+            const cat = typeof s.category === 'string' ? s.category.trim() : '';
+            if (cat && !catMap.has(cat.toLowerCase())) catMap.set(cat.toLowerCase(), cat);
+            items.push({
+              id: String(s._id),
+              name: String(s.stockname || ''),
+              saleType: 'Cartons',
+              category: cat,
+            });
+          }
+        }
+        if (prodRes.ok && Array.isArray(prodData.products)) {
+          for (const p of prodData.products as Array<{
+            _id: string;
+            productname?: string;
+            category?: string;
+          }>) {
+            const cat = typeof p.category === 'string' ? p.category.trim() : '';
+            if (cat && !catMap.has(cat.toLowerCase())) catMap.set(cat.toLowerCase(), cat);
+            items.push({
+              id: String(p._id),
+              name: String(p.productname || ''),
+              saleType: 'Kilos',
+              category: cat,
+            });
+          }
+        }
+        items.sort((a, b) => a.name.localeCompare(b.name));
+        setCatalogItems(items);
+        setCatalogCategories(Array.from(catMap.values()).sort((a, b) => a.localeCompare(b)));
       } catch {
-        // device list is optional for the rest of the permissions form
+        // non-fatal
       }
     };
-    void loadDevices();
+    void loadDevicesAndCatalog();
     return () => {
       active = false;
     };
   }, [isAuthorized]);
+
+  const toggleDeviceVisibilityPanel = (device: DeviceRow) => {
+    if (expandedDeviceId === device.deviceId) {
+      setExpandedDeviceId(null);
+      return;
+    }
+    setDeviceRestrictionsDrafts((prev) => ({
+      ...prev,
+      [device.deviceId]: prev[device.deviceId] ?? normalizeRestrictions(device.catalogRestrictions),
+    }));
+    setExpandedDeviceId(device.deviceId);
+  };
+
+  const saveDeviceVisibility = async (device: DeviceRow) => {
+    if (savingDeviceVisId === device.deviceId) return;
+    const draft =
+      deviceRestrictionsDrafts[device.deviceId] ?? normalizeRestrictions(device.catalogRestrictions);
+    setSavingDeviceVisId(device.deviceId);
+    try {
+      const res = await fetch('/api/devices/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: device.deviceId,
+          catalogRestrictions: draft,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        const saved = normalizeRestrictions(data.device?.catalogRestrictions ?? draft);
+        setDevices((prev) =>
+          prev.map((d) =>
+            d.deviceId === device.deviceId ? { ...d, catalogRestrictions: saved } : d
+          )
+        );
+        setDeviceRestrictionsDrafts((prev) => ({ ...prev, [device.deviceId]: saved }));
+        showToast(`Catalog visibility updated for ${device.name}!`, 'success');
+      } else {
+        showToast(data.message || 'Failed to update device catalog visibility', 'error');
+      }
+    } catch {
+      showToast('Network error saving device visibility', 'error');
+    } finally {
+      setSavingDeviceVisId(null);
+    }
+  };
 
   const toggleDeviceAccess = (deviceId: string) => {
     setAllowedDeviceIds((prev) =>
@@ -290,6 +418,7 @@ export default function PermissionsPage() {
     const targetName = selectedUser.firstname || selectedUser.email || 'user';
     const snapshotPermissions = { ...permissions };
     const snapshotDeviceIds = [...allowedDeviceIds];
+    const snapshotRestrictions = normalizeRestrictions(userRestrictions);
 
     setSaving(true);
     try {
@@ -300,24 +429,35 @@ export default function PermissionsPage() {
           userId: targetId,
           permissions: snapshotPermissions,
           allowedDeviceIds: snapshotDeviceIds,
+          catalogRestrictions: snapshotRestrictions,
         }),
       });
 
       const data = await res.json().catch(() => ({}));
 
       if (res.ok && data.success) {
-        showToast(`Permissions updated for ${targetName}!`, 'success');
+        showToast(`Permissions & visibility updated for ${targetName}!`, 'success');
         setUsers((prev) =>
           prev.map((u) =>
             u._id === targetId
-              ? { ...u, permissions: snapshotPermissions, allowedDeviceIds: snapshotDeviceIds }
+              ? {
+                  ...u,
+                  permissions: snapshotPermissions,
+                  allowedDeviceIds: snapshotDeviceIds,
+                  catalogRestrictions: snapshotRestrictions,
+                }
               : u
           )
         );
         // Only update selectedUser if the admin hasn't switched to another user mid-save
         setSelectedUser((prev) =>
           prev && prev._id === targetId
-            ? { ...prev, permissions: snapshotPermissions, allowedDeviceIds: snapshotDeviceIds }
+            ? {
+                ...prev,
+                permissions: snapshotPermissions,
+                allowedDeviceIds: snapshotDeviceIds,
+                catalogRestrictions: snapshotRestrictions,
+              }
             : prev
         );
       } else {
@@ -708,6 +848,16 @@ export default function PermissionsPage() {
                     </div>
 
                     <div className="rounded-xl border border-rose-200/80 bg-rose-50/20 p-4">
+                      <CatalogVisibilityPicker
+                        value={userRestrictions}
+                        onChange={setUserRestrictions}
+                        items={catalogItems}
+                        categories={catalogCategories}
+                        targetLabel={selectedUser.firstname || selectedUser.email || 'this user'}
+                      />
+                    </div>
+
+                    <div className="rounded-xl border border-rose-200/80 bg-rose-50/20 p-4">
                       <div className="flex items-center gap-2 mb-3">
                         <Shield className="w-4 h-4 text-rose-600" />
                         <h3 className="text-sm font-bold text-slate-900">
@@ -779,47 +929,110 @@ export default function PermissionsPage() {
                 No devices registered yet. Devices appear here automatically after someone signs in.
               </p>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="space-y-3">
                 {devices.map((d) => {
                   const draft = deviceNameDrafts[d.deviceId] ?? '';
                   const isRenaming = renamingId === d.deviceId;
+                  const isExpanded = expandedDeviceId === d.deviceId;
+                  const activeRules = countRestrictionRules(d.catalogRestrictions);
+                  const draftVis =
+                    deviceRestrictionsDrafts[d.deviceId] ??
+                    normalizeRestrictions(d.catalogRestrictions);
+                  const isSavingVis = savingDeviceVisId === d.deviceId;
+
                   return (
                     <div
                       key={d.deviceId}
-                      className="flex flex-wrap items-center gap-2 bg-slate-50/70 border border-slate-200 rounded-xl px-3.5 py-2.5"
+                      className="bg-slate-50/70 border border-slate-200 rounded-xl p-3.5 space-y-3"
                     >
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-slate-900 truncate">
-                          {d.name}{' '}
-                          <span className="text-[10px] font-semibold text-slate-500 uppercase bg-white border border-slate-200 px-1.5 py-0.5 rounded">
-                            {d.type}
-                          </span>
-                        </p>
-                        <p className="text-[11px] text-slate-500 truncate">
-                          Last seller: {d.lastSellerEmail || '—'} · ID: {d.deviceId.slice(-8)}
-                        </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-semibold text-slate-900 truncate">
+                              {d.name}
+                            </p>
+                            <span className="text-[10px] font-semibold text-slate-500 uppercase bg-white border border-slate-200 px-1.5 py-0.5 rounded">
+                              {d.type}
+                            </span>
+                            {activeRules > 0 && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full">
+                                <EyeOff className="w-3 h-3" />
+                                {activeRules} hidden
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500 truncate">
+                            Last seller: {d.lastSellerEmail || '—'} · ID: {d.deviceId.slice(-8)}
+                          </p>
+                        </div>
+                        <input
+                          type="text"
+                          value={draft}
+                          maxLength={60}
+                          placeholder="New name…"
+                          onChange={(e) =>
+                            setDeviceNameDrafts((prev) => ({
+                              ...prev,
+                              [d.deviceId]: e.target.value,
+                            }))
+                          }
+                          className="w-36 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void renameDevice(d.deviceId)}
+                          disabled={isRenaming || !draft.trim()}
+                          className="text-xs px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 font-semibold cursor-pointer"
+                        >
+                          {isRenaming ? 'Saving…' : 'Rename'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleDeviceVisibilityPanel(d)}
+                          className={`text-xs px-3 py-1.5 rounded-lg font-semibold border transition flex items-center gap-1.5 cursor-pointer ${
+                            isExpanded
+                              ? 'bg-rose-600 text-white border-rose-700'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          <EyeOff className="w-3.5 h-3.5" />
+                          <span>Hide Items</span>
+                          {isExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
                       </div>
-                      <input
-                        type="text"
-                        value={draft}
-                        maxLength={60}
-                        placeholder="New name…"
-                        onChange={(e) =>
-                          setDeviceNameDrafts((prev) => ({
-                            ...prev,
-                            [d.deviceId]: e.target.value,
-                          }))
-                        }
-                        className="w-36 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => void renameDevice(d.deviceId)}
-                        disabled={isRenaming || !draft.trim()}
-                        className="text-xs px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 font-semibold cursor-pointer"
-                      >
-                        {isRenaming ? 'Saving…' : 'Rename'}
-                      </button>
+
+                      {isExpanded && (
+                        <div className="pt-3 border-t border-slate-200 space-y-3">
+                          <CatalogVisibilityPicker
+                            value={draftVis}
+                            onChange={(next) =>
+                              setDeviceRestrictionsDrafts((prev) => ({
+                                ...prev,
+                                [d.deviceId]: next,
+                              }))
+                            }
+                            items={catalogItems}
+                            categories={catalogCategories}
+                            targetLabel={d.name}
+                            compact={true}
+                          />
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => void saveDeviceVisibility(d)}
+                              disabled={isSavingVis}
+                              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Save className="w-3.5 h-3.5" />
+                              {isSavingVis ? 'Saving Device Rules…' : `Save Hidden Rules for ${d.name}`}
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

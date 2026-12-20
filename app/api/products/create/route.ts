@@ -22,6 +22,7 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => null);
     const rawProductname = typeof body?.productname === 'string' ? body.productname : '';
     const productname = normalizeName(rawProductname);
+    const category = typeof body?.category === 'string' ? normalizeName(body.category).slice(0, 60) : '';
     const barcode = typeof body?.barcode === 'string' ? body.barcode.trim() : '';
     const productprice = parseFiniteNumber(body?.productprice);
     const productweight = parseFiniteNumber(body?.productweight);
@@ -79,6 +80,7 @@ export async function POST(request: Request) {
 
     const product = await Product.create({
       productname,
+      ...(category ? { category } : {}),
       ...(barcode ? { barcode } : {}),
       email: auth.user.email,
       productprice,

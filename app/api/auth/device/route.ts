@@ -4,6 +4,7 @@ import { createSession, getSessionCookieOptions } from '@/lib/auth/session';
 import dbConnect from '@/lib/mongodb';
 import Device from '@/models/Device';
 import { registerDevice, sanitizeDeviceInput } from '@/lib/device';
+import { getDeviceCatalogRestrictions, sanitizeCatalogRestrictions } from '@/lib/catalogVisibility';
 
 export const dynamic = 'force-dynamic';
 
@@ -63,6 +64,9 @@ export async function POST(request: NextRequest) {
     }
 
     const device = await registerDevice(input, userEmail);
+    const deviceCatalogRestrictions = await getDeviceCatalogRestrictions(device.deviceId).catch(
+      () => sanitizeCatalogRestrictions(null)
+    );
 
     const token = await createSession({
       userId: String(auth.user._id),
@@ -76,6 +80,7 @@ export async function POST(request: NextRequest) {
     const response = NextResponse.json({
       success: true,
       device,
+      deviceCatalogRestrictions,
       ...(body?.includeToken === true ? { token } : {}),
     });
     response.cookies.set('session', token, getSessionCookieOptions(request));

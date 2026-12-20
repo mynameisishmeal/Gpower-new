@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LockPerson
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,8 +60,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.data.model.ALL_PERMISSIONS_META
+import com.gpower.pos.data.model.CatalogRestrictions
+import com.gpower.pos.data.model.DeviceRecord
 import com.gpower.pos.data.model.StaffUser
 import com.gpower.pos.ui.PosController
+import com.gpower.pos.ui.components.CatalogVisibilityPickerDialog
 import com.gpower.pos.ui.theme.GpowerBlue
 import com.gpower.pos.ui.theme.GpowerEmerald
 import com.gpower.pos.ui.theme.GpowerNavy
@@ -102,6 +106,7 @@ private fun defaultPermissionsForRole(role: String): Map<String, Boolean> {
 fun UsersScreen(controller: PosController) {
     val users by controller.staffUsers.collectAsState()
     val devices by controller.devices.collectAsState()
+    val catalog by controller.catalog.collectAsState()
     val session by controller.session.collectAsState()
     val busy by controller.busy.collectAsState()
 
@@ -121,9 +126,12 @@ fun UsersScreen(controller: PosController) {
     var permTarget by remember { mutableStateOf<StaffUser?>(null) }
     var permDraft by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var allowedDevicesDraft by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var userRestrictionsDraft by remember { mutableStateOf(CatalogRestrictions.EMPTY) }
+    var showUserVisibilityPicker by remember { mutableStateOf(false) }
 
     var showDevicesDialog by remember { mutableStateOf(false) }
     var renameDrafts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var deviceVisibilityTarget by remember { mutableStateOf<DeviceRecord?>(null) }
 
     var deleteCandidate by remember { mutableStateOf<StaffUser?>(null) }
 
@@ -285,12 +293,22 @@ fun UsersScreen(controller: PosController) {
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = if (roleNorm == "sadmin") "Full access (all permissions)"
-                                    else "$enabledPermCount / ${ALL_PERMISSIONS_META.size} permissions enabled",
-                                    fontSize = 11.sp,
-                                    color = Color(0xFF64748B),
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (roleNorm == "sadmin") "Full access (all permissions)"
+                                        else "$enabledPermCount / ${ALL_PERMISSIONS_META.size} permissions enabled",
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF64748B),
+                                    )
+                                    if (roleNorm != "sadmin" && user.catalogRestrictions.totalRuleCount > 0) {
+                                        Text(
+                                            text = "${user.catalogRestrictions.totalRuleCount} hidden product/category rule(s)",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = GpowerRed,
+                                        )
+                                    }
+                                }
 
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -308,6 +326,7 @@ fun UsersScreen(controller: PosController) {
                                                     }
                                                 }
                                                 allowedDevicesDraft = user.allowedDeviceIds.toSet()
+                                                userRestrictionsDraft = user.catalogRestrictions
                                             },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         ) {
@@ -586,6 +605,59 @@ fun UsersScreen(controller: PosController) {
                             }
                         }
                     }
+
+                    // Super Admin: Hide entire categories, types, or specific products for this user
+                    if (actorIsSuperAdmin) {
+                        HorizontalDivider(color = Color(0xFFE2E8F0), modifier = Modifier.padding(top = 8.dp))
+                        Column(
+                            modifier = Modifier.padding(top = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Hidden Categories & Products",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = GpowerRed,
+                                )
+                                if (userRestrictionsDraft.totalRuleCount > 0) {
+                                    Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFFEE2E2)) {
+                                        Text(
+                                            text = "${userRestrictionsDraft.totalRuleCount} hidden",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = GpowerRed,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "Hide Cartons, Kilos, custom categories, or specific items from this user everywhere except Inventory lists.",
+                                fontSize = 11.sp,
+                                color = Color(0xFF64748B),
+                            )
+                            OutlinedButton(
+                                onClick = { showUserVisibilityPicker = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = GpowerRed, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (userRestrictionsDraft.totalRuleCount > 0) {
+                                        "Edit Hidden Items (${userRestrictionsDraft.totalRuleCount})"
+                                    } else {
+                                        "Hide Categories / Products"
+                                    },
+                                    fontSize = 12.sp,
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -597,6 +669,7 @@ fun UsersScreen(controller: PosController) {
                             userId = target.id,
                             permissions = permDraft,
                             allowedDeviceIds = if (actorIsSuperAdmin) allowedDevicesDraft.toList() else null,
+                            catalogRestrictions = if (actorIsSuperAdmin) userRestrictionsDraft else null,
                         ) { ok ->
                             if (ok) permTarget = null
                         }
@@ -611,7 +684,21 @@ fun UsersScreen(controller: PosController) {
         )
     }
 
-    // ---- Registered Devices Rename Dialog (Super Admin) ----
+    if (showUserVisibilityPicker && permTarget != null && actorIsSuperAdmin) {
+        CatalogVisibilityPickerDialog(
+            targetLabel = permTarget!!.displayName,
+            initialValue = userRestrictionsDraft,
+            catalog = catalog,
+            confirmLabel = "Apply",
+            onDismiss = { showUserVisibilityPicker = false },
+            onConfirm = { next ->
+                userRestrictionsDraft = next
+                showUserVisibilityPicker = false
+            },
+        )
+    }
+
+    // ---- Registered Devices Rename & Visibility Dialog (Super Admin) ----
     if (showDevicesDialog && actorIsSuperAdmin) {
         AlertDialog(
             onDismissRequest = { if (!busy) showDevicesDialog = false },
@@ -620,7 +707,7 @@ fun UsersScreen(controller: PosController) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 360.dp)
+                        .heightIn(max = 380.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -629,7 +716,8 @@ fun UsersScreen(controller: PosController) {
                     } else {
                         devices.forEach { dev ->
                             val draftName = renameDrafts[dev.deviceId] ?: dev.name
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val hiddenRules = dev.catalogRestrictions.totalRuleCount
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     text = "${dev.type.uppercase()}${if (dev.isCurrent) " • THIS DEVICE" else ""} • ${dev.lastSellerEmail.ifBlank { dev.deviceId }}",
                                     fontSize = 10.sp,
@@ -657,6 +745,24 @@ fun UsersScreen(controller: PosController) {
                                         Text("Save", fontSize = 11.sp)
                                     }
                                 }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = { deviceVisibilityTarget = dev },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = GpowerRed, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (hiddenRules > 0) {
+                                            "Hidden Items ($hiddenRules rule${if (hiddenRules == 1) "" else "s"})"
+                                        } else {
+                                            "Hide Categories / Products on Device"
+                                        },
+                                        fontSize = 11.sp,
+                                        color = if (hiddenRules > 0) GpowerRed else GpowerNavy,
+                                    )
+                                }
                             }
                             HorizontalDivider(color = Color(0xFFF1F5F9))
                         }
@@ -665,6 +771,23 @@ fun UsersScreen(controller: PosController) {
             },
             confirmButton = {
                 TextButton(enabled = !busy, onClick = { showDevicesDialog = false }) { Text("Close") }
+            },
+        )
+    }
+
+    if (deviceVisibilityTarget != null && actorIsSuperAdmin) {
+        val dev = deviceVisibilityTarget!!
+        CatalogVisibilityPickerDialog(
+            targetLabel = dev.name + if (dev.isCurrent) " (This Device)" else "",
+            initialValue = dev.catalogRestrictions,
+            catalog = catalog,
+            busy = busy,
+            confirmLabel = "Save Device Visibility",
+            onDismiss = { deviceVisibilityTarget = null },
+            onConfirm = { next ->
+                controller.saveDeviceCatalogRestrictions(dev.deviceId, next) { ok, _ ->
+                    if (ok) deviceVisibilityTarget = null
+                }
             },
         )
     }

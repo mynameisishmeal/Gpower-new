@@ -21,12 +21,34 @@ export default function CreateProductPage() {
 
   const [formData, setFormData] = useState({
     productname: '',
+    category: '',
     barcode: '',
     productprice: '',
     productweight: '',
   });
+  const [existingCategories, setExistingCategories] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [generatingBarcode, setGeneratingBarcode] = useState(false);
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    let active = true;
+    const loadCategories = async () => {
+      try {
+        const res = await fetch('/api/inventory/categories');
+        const data = await res.json().catch(() => ({}));
+        if (active && res.ok && Array.isArray(data.categories)) {
+          setExistingCategories(data.categories);
+        }
+      } catch {
+        // non-fatal
+      }
+    };
+    void loadCategories();
+    return () => {
+      active = false;
+    };
+  }, [isAuthorized]);
 
   const handleGenerateBarcode = async () => {
     if (generatingBarcode) return;
@@ -80,6 +102,7 @@ export default function CreateProductPage() {
         body: JSON.stringify({
           ...formData,
           productname: cleanName,
+          category: normalizeName(formData.category),
           barcode: cleanBarcode,
         }),
       });
@@ -165,6 +188,37 @@ export default function CreateProductPage() {
                 <p className="text-xs text-gray-500 mt-1">
                   Leading, trailing, and extra spaces are automatically blocked.
                 </p>
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Category (Optional — e.g. Turkey, Fish, Chicken, Drinks)
+                </label>
+                <input
+                  type="text"
+                  list="product-category-suggestions"
+                  maxLength={60}
+                  placeholder="Type a new category or pick an existing one"
+                  className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                  value={formData.category}
+                  onChange={(e) =>
+                    setFormData({
+                      ...formData,
+                      category: sanitizeNameWhileTyping(e.target.value),
+                    })
+                  }
+                  onBlur={() =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      category: normalizeName(prev.category),
+                    }))
+                  }
+                />
+                <datalist id="product-category-suggestions">
+                  {existingCategories.map((cat) => (
+                    <option key={cat} value={cat} />
+                  ))}
+                </datalist>
               </div>
 
               <div>

@@ -2,6 +2,7 @@ package com.gpower.pos.data.mongo
 
 import at.favre.lib.crypto.bcrypt.BCrypt
 import com.gpower.pos.data.model.CatalogItem
+import com.gpower.pos.data.model.CatalogRestrictions
 import com.gpower.pos.data.model.Customer
 import com.gpower.pos.data.model.PaymentEntry
 import com.gpower.pos.data.model.SaleHistoryRow
@@ -152,6 +153,9 @@ class DirectMongoRepository(
             val rawRole = userDoc.str("role").trim().lowercase(Locale.US)
             val normalizedRole = if (rawRole == "super admin") "sadmin" else rawRole.ifBlank { "worker" }
             val allowedDevices = userDoc.strList("allowedDeviceIds")
+            val userRestrictions = parseBsonCatalogRestrictions(
+                userDoc["catalogRestrictions"]?.takeIf { it.isDocument }?.asDocument()
+            )
 
             val session = UserSession(
                 id = userDoc.objectIdHex("_id"),
@@ -163,6 +167,7 @@ class DirectMongoRepository(
                 token = DIRECT_SESSION_TOKEN,
                 permissions = perms,
                 allowedDeviceIds = allowedDevices,
+                catalogRestrictions = userRestrictions,
             )
             ApiResult.Success(DirectLoginOutcome(session = session, passwordHash = effectiveHash))
         } catch (e: IOException) {
@@ -197,6 +202,9 @@ class DirectMongoRepository(
                 }
                 val rawRole = doc.str("role").trim().lowercase(Locale.US)
                 val normalizedRole = if (rawRole == "super admin") "sadmin" else rawRole.ifBlank { "worker" }
+                val userRestrictions = parseBsonCatalogRestrictions(
+                    doc["catalogRestrictions"]?.takeIf { it.isDocument }?.asDocument()
+                )
                 ApiResult.Success(
                     UserSession(
                         id = doc.objectIdHex("_id"),
@@ -208,6 +216,7 @@ class DirectMongoRepository(
                         token = currentToken,
                         permissions = perms,
                         allowedDeviceIds = doc.strList("allowedDeviceIds"),
+                        catalogRestrictions = userRestrictions,
                     )
                 )
             } catch (e: Exception) {
@@ -223,10 +232,10 @@ class DirectMongoRepository(
         deviceId: String,
         fallbackName: String,
         sellerEmail: String = "",
-    ): String = withContext(Dispatchers.IO) {
+    ): Pair<String, CatalogRestrictions?> = withContext(Dispatchers.IO) {
         val cleanId = deviceId.trim()
         val cleanFallback = fallbackName.trim().replace(Regex("\\s+"), " ").take(60).ifBlank { "Android POS" }
-        if (!wire.isConfigured() || cleanId.isBlank()) return@withContext cleanFallback
+        if (!wire.isConfigured() || cleanId.isBlank()) return@withContext (cleanFallback to null)
         runCatching {
             val nowMs = System.currentTimeMillis()
             val setDoc = BsonDocument("type", BsonString("android"))
@@ -252,8 +261,12 @@ class DirectMongoRepository(
                     .append("new", BsonBoolean.TRUE)
             )
             val doc = resp["value"]?.takeIf { it.isDocument }?.asDocument()
-            doc?.str("name")?.trim()?.ifBlank { cleanFallback } ?: cleanFallback
-        }.getOrDefault(cleanFallback)
+            val resolvedName = doc?.str("name")?.trim()?.ifBlank { cleanFallback } ?: cleanFallback
+            val devRestrictions = parseBsonCatalogRestrictions(
+                doc?.get("catalogRestrictions")?.takeIf { it.isDocument }?.asDocument()
+            )
+            resolvedName to devRestrictions
+        }.getOrDefault(cleanFallback to null)
     }
 
     /**
@@ -446,6 +459,7 @@ class DirectMongoRepository(
                         id = doc.objectIdHex("_id"),
                         type = "Cartons",
                         name = name,
+                        category = normalizeName(doc.str("category")),
                         barcode = doc.str("barcode"),
                         price = doc.doubleOr("stockprice", 0.0),
                         availableQuantity = doc.doubleOr("stockquantity", 0.0),
@@ -462,6 +476,7 @@ class DirectMongoRepository(
                         id = doc.objectIdHex("_id"),
                         type = "Kilos",
                         name = name,
+                        category = normalizeName(doc.str("category")),
                         barcode = doc.str("barcode"),
                         price = doc.doubleOr("productprice", 0.0),
                         availableQuantity = null,
@@ -516,6 +531,7 @@ class DirectMongoRepository(
                         id = stockDoc.objectIdHex("_id"),
                         type = "Cartons",
                         name = stockDoc.str("stockname").trim(),
+                        category = normalizeName(stockDoc.str("category")),
                         barcode = stockDoc.str("barcode"),
                         price = stockDoc.doubleOr("stockprice", 0.0),
                         availableQuantity = stockDoc.doubleOr("stockquantity", 0.0),
@@ -530,6 +546,7 @@ class DirectMongoRepository(
                         id = prodDoc.objectIdHex("_id"),
                         type = "Kilos",
                         name = prodDoc.str("productname").trim(),
+                        category = normalizeName(prodDoc.str("category")),
                         barcode = prodDoc.str("barcode"),
                         price = prodDoc.doubleOr("productprice", 0.0),
                         availableQuantity = null,
@@ -622,6 +639,7 @@ class DirectMongoRepository(
         deviceId: String = "",
         deviceName: String = "",
         deviceType: String = "android",
+        restrictions: CatalogRestrictions = CatalogRestrictions.EMPTY,
     ): ApiResult<SaleCreateResponse> = withContext(Dispatchers.IO) {
         if (!wire.isConfigured()) {
             return@withContext ApiResult.NetworkError("Direct MongoDB is not configured")
@@ -841,6 +859,12 @@ class DirectMongoRepository(
                     val oid = stockDoc["_id"]!!.asObjectId().value
                     val stockKey = oid.toHexString()
                     val displayName = stockDoc.str("stockname").trim().ifBlank { trimmedName }
+                    if (restrictions.isHidden("Cartons", stockKey, stockDoc.str("category"))) {
+                        return@withContext ApiResult.HttpError(
+                            403,
+                            "\"$displayName\" is hidden and cannot be sold on this device or account"
+                        )
+                    }
                     val available = stockDoc.doubleOr("stockquantity", 0.0)
                     val prevNeeded = requiredCartons[stockKey]?.totalNeeded ?: 0.0
                     val totalNeeded = roundCurrency(prevNeeded + qty)
@@ -880,6 +904,13 @@ class DirectMongoRepository(
                     }
 
                     val displayName = prodDoc.str("productname").trim().ifBlank { trimmedName }
+                    val prodKey = prodDoc.objectIdHex("_id")
+                    if (restrictions.isHidden("Kilos", prodKey, prodDoc.str("category"))) {
+                        return@withContext ApiResult.HttpError(
+                            403,
+                            "\"$displayName\" is hidden and cannot be sold on this device or account"
+                        )
+                    }
                     val unitPrice = prodDoc.doubleOr("productprice", 0.0)
                     normalizedItems.add(
                         NormalizedItem(
@@ -1521,6 +1552,25 @@ class DirectMongoRepository(
 
         fun escapeRegex(value: String): String {
             return value.replace(Regex("[.*+?^\${}()|\\[\\]\\\\]")) { "\\${it.value}" }
+        }
+
+        fun parseBsonCatalogRestrictions(doc: BsonDocument?): CatalogRestrictions {
+            if (doc == null) return CatalogRestrictions.EMPTY
+            return CatalogRestrictions(
+                hiddenSaleTypes = doc.strList("hiddenSaleTypes"),
+                hiddenCategories = doc.strList("hiddenCategories"),
+                hiddenStockIds = doc.strList("hiddenStockIds"),
+                hiddenProductIds = doc.strList("hiddenProductIds"),
+            ).sanitized()
+        }
+
+        fun toBsonCatalogRestrictions(restrictions: CatalogRestrictions): BsonDocument {
+            val clean = restrictions.sanitized()
+            return BsonDocument()
+                .append("hiddenSaleTypes", BsonArray(clean.hiddenSaleTypes.map { BsonString(it) }))
+                .append("hiddenCategories", BsonArray(clean.hiddenCategories.map { BsonString(it) }))
+                .append("hiddenStockIds", BsonArray(clean.hiddenStockIds.map { BsonString(it) }))
+                .append("hiddenProductIds", BsonArray(clean.hiddenProductIds.map { BsonString(it) }))
         }
 
         private fun BsonDocument.str(key: String): String {

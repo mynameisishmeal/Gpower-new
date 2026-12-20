@@ -13,6 +13,10 @@ import { ApiResponse, IPaymentMethod } from '@/types';
 import { checkServerPermission, isSuperAdminRole } from '@/lib/auth/serverAuth';
 import { resolveDeviceTag } from '@/lib/device';
 import {
+  isCatalogItemHidden,
+  resolveEffectiveCatalogRestrictions,
+} from '@/lib/catalogVisibility';
+import {
   escapeRegex,
   formatDateDMY,
   formatTime12h,
@@ -257,7 +261,10 @@ export async function POST(request: NextRequest) {
     }
 
     // Device attribution comes from the signed session (never from the request body)
-    const deviceTag = await resolveDeviceTag(auth.device?.deviceId);
+    const [deviceTag, catalogVisibility] = await Promise.all([
+      resolveDeviceTag(auth.device?.deviceId),
+      resolveEffectiveCatalogRestrictions(auth),
+    ]);
     const trimmedCustomerName = normalizeName(customerName);
 
     // 1. Validate every item against DB records and compute authoritative server-side prices/totals
@@ -329,6 +336,21 @@ export async function POST(request: NextRequest) {
 
         const stockId = String(stock._id);
         const displayName = stock.stockname.trim() || trimmedName;
+        if (
+          isCatalogItemHidden(catalogVisibility, {
+            id: stockId,
+            saleType: 'Cartons',
+            category: stock.category,
+          })
+        ) {
+          return NextResponse.json<ApiResponse>(
+            {
+              success: false,
+              message: `"${displayName}" is hidden and cannot be sold on this device or account`,
+            },
+            { status: 403 }
+          );
+        }
         const prevEntry = requiredCartonTotals.get(stockId);
         const totalNeeded = roundCurrency((prevEntry?.totalNeeded || 0) + qty);
         if (totalNeeded > Number((stock.stockquantity + 1e-6).toFixed(6))) {
@@ -372,6 +394,21 @@ export async function POST(request: NextRequest) {
         }
 
         const displayName = product.productname.trim() || trimmedName;
+        if (
+          isCatalogItemHidden(catalogVisibility, {
+            id: String(product._id),
+            saleType: 'Kilos',
+            category: product.category,
+          })
+        ) {
+          return NextResponse.json<ApiResponse>(
+            {
+              success: false,
+              message: `"${displayName}" is hidden and cannot be sold on this device or account`,
+            },
+            { status: 403 }
+          );
+        }
         const unitPrice = product.productprice;
         normalizedItems.push({
           name: displayName,

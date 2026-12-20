@@ -1,16 +1,18 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { Edit, Trash2, Plus, Package, Loader2, Search, X } from 'lucide-react';
+import { Edit, Trash2, Plus, Package, Loader2, Search, X, Tag, EyeOff } from 'lucide-react';
 import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
 import { useConfirmModal } from '@/components/ConfirmModal';
 import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
+import { normalizeName } from '@/lib/dateUtils';
 
 interface ProductItem {
   _id: string;
   productname: string;
+  category?: string;
   productprice: number;
   productweight: number;
 }
@@ -24,17 +26,25 @@ export default function ProductsPage() {
     redirectTo: '/dashboard',
   });
 
-  const canManage = isSuperAdminRole(role) || permissions?.canManageInventory === true;
+  const isSuperAdmin = isSuperAdminRole(role);
+  const canManage = isSuperAdmin || permissions?.canManageInventory === true;
 
   const [products, setProducts] = useState<ProductItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkCategory, setBulkCategory] = useState('');
+  const [savingBulkCat, setSavingBulkCat] = useState(false);
 
   const fetchProducts = useCallback(
     async (signal?: AbortSignal) => {
       try {
-        const res = await fetch('/api/products/list', { signal });
+        const res = await fetch('/api/products/list?forInventory=1', {
+          signal,
+          cache: 'no-store',
+        });
         const data = await res.json().catch(() => ({}));
         if (signal?.aborted) return;
         if (!res.ok) {
@@ -95,13 +105,63 @@ export default function ProductsPage() {
     );
   };
 
+  const toggleSelectProduct = (id: string) => {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleBulkAssignCategory = async (categoryValue: string) => {
+    if (!canManage || selectedIds.length === 0 || savingBulkCat) return;
+    setSavingBulkCat(true);
+    try {
+      const cleanCat = normalizeName(categoryValue);
+      const res = await fetch('/api/inventory/categories', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productIds: selectedIds, category: cleanCat }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        showToast(
+          cleanCat
+            ? `Assigned "${cleanCat}" to ${selectedIds.length} product(s)`
+            : `Cleared category on ${selectedIds.length} product(s)`,
+          'success'
+        );
+        setSelectedIds([]);
+        setBulkCategory('');
+        await fetchProducts();
+      } else {
+        showToast(data.message || 'Failed to update category', 'error');
+      }
+    } catch {
+      showToast('Network error updating categories', 'error');
+    } finally {
+      setSavingBulkCat(false);
+    }
+  };
+
+  const availableCategories = Array.from(
+    new Set(products.map((p) => (p.category || '').trim()).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b));
+
   const filteredProducts = products.filter((product) => {
+    if (categoryFilter === '__uncategorized__' && (product.category || '').trim()) {
+      return false;
+    }
+    if (
+      categoryFilter !== 'all' &&
+      categoryFilter !== '__uncategorized__' &&
+      (product.category || '').trim().toLowerCase() !== categoryFilter.toLowerCase()
+    ) {
+      return false;
+    }
     if (!searchTerm.trim()) return true;
     const term = searchTerm.toLowerCase().trim();
     const nameMatch = (product.productname || '').toLowerCase().includes(term);
+    const catMatch = (product.category || '').toLowerCase().includes(term);
     const priceMatch = String(product.productprice ?? '').includes(term);
     const weightMatch = String(product.productweight ?? '').includes(term);
-    return nameMatch || priceMatch || weightMatch;
+    return nameMatch || catMatch || priceMatch || weightMatch;
   });
 
   if (authLoading || !isAuthorized) {
@@ -129,38 +189,109 @@ export default function ProductsPage() {
                 </div>
               </div>
 
-              {canManage && (
-                <Link
-                  href="/products/create"
-                  className="bg-blue-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-blue-700 shadow-sm hover:shadow flex items-center gap-2 transition-all cursor-pointer"
-                >
-                  <Plus className="h-5 w-5" />
-                  Create Product
-                </Link>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {isSuperAdmin && (
+                  <Link
+                    href="/users/permissions"
+                    className="bg-rose-50 text-rose-700 border border-rose-200 px-4 py-3 rounded-lg font-semibold hover:bg-rose-100 flex items-center gap-2 transition-all text-sm"
+                  >
+                    <EyeOff className="h-4 w-4" />
+                    Hide Per User / Device
+                  </Link>
+                )}
+                {canManage && (
+                  <Link
+                    href="/products/create"
+                    className="bg-blue-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-blue-700 shadow-sm hover:shadow flex items-center gap-2 transition-all cursor-pointer"
+                  >
+                    <Plus className="h-5 w-5" />
+                    Create Product
+                  </Link>
+                )}
+              </div>
             </div>
 
-            {/* Search Bar */}
-            <div className="relative mb-6">
-              <Search className="absolute left-3.5 top-1/2 transform -translate-y-1/2 h-5 w-5 text-gray-400 pointer-events-none" />
-              <input
-                type="text"
-                placeholder="Search products by name, price, or weight..."
-                className="w-full pl-11 pr-10 py-3 bg-white border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all text-sm shadow-sm placeholder:text-gray-400"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-              />
-              {searchTerm && (
+            {/* Search & Category Filter Bar */}
+            <div className="flex flex-col sm:flex-row gap-3 mb-4">
+              <div className="relative flex-1">
+                <Search className="absolute left-3.5 top-1/2 transform -translate-y-1/2 h-5 w-5 text-gray-400 pointer-events-none" />
+                <input
+                  type="text"
+                  placeholder="Search products by name, category, price, or weight..."
+                  className="w-full pl-11 pr-10 py-3 bg-white border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-all text-sm shadow-sm placeholder:text-gray-400"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                />
+                {searchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchTerm('')}
+                    className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors p-1 rounded-full hover:bg-gray-100 cursor-pointer"
+                    title="Clear search"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                className="sm:w-56 px-3.5 py-3 bg-white border border-gray-300 rounded-xl text-sm font-medium text-gray-700 focus:ring-2 focus:ring-blue-500 outline-none"
+              >
+                <option value="all">All Categories</option>
+                <option value="__uncategorized__">Uncategorized</option>
+                {availableCategories.map((cat) => (
+                  <option key={cat} value={cat}>
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {canManage && selectedIds.length > 0 && (
+              <div className="mb-4 p-3 bg-indigo-50 border border-indigo-200 rounded-xl flex flex-wrap items-center gap-2">
+                <Tag className="h-4 w-4 text-indigo-600" />
+                <span className="text-xs font-bold text-indigo-900">
+                  {selectedIds.length} selected
+                </span>
+                <input
+                  type="text"
+                  list="bulk-product-categories"
+                  value={bulkCategory}
+                  onChange={(e) => setBulkCategory(e.target.value)}
+                  placeholder="Category name (e.g. Turkey, Fish)..."
+                  className="flex-1 min-w-[180px] px-3 py-1.5 text-xs bg-white border border-indigo-200 rounded-lg outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                <datalist id="bulk-product-categories">
+                  {availableCategories.map((cat) => (
+                    <option key={cat} value={cat} />
+                  ))}
+                </datalist>
                 <button
                   type="button"
-                  onClick={() => setSearchTerm('')}
-                  className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors p-1 rounded-full hover:bg-gray-100 cursor-pointer"
-                  title="Clear search"
+                  disabled={savingBulkCat || !bulkCategory.trim()}
+                  onClick={() => void handleBulkAssignCategory(bulkCategory)}
+                  className="px-3 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-bold hover:bg-indigo-700 disabled:opacity-40 cursor-pointer"
                 >
-                  <X className="h-4 w-4" />
+                  {savingBulkCat ? 'Saving...' : 'Assign Category'}
                 </button>
-              )}
-            </div>
+                <button
+                  type="button"
+                  disabled={savingBulkCat}
+                  onClick={() => void handleBulkAssignCategory('')}
+                  className="px-3 py-1.5 bg-white text-gray-700 border border-gray-300 rounded-lg text-xs font-semibold hover:bg-gray-100 disabled:opacity-40 cursor-pointer"
+                >
+                  Clear Category
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="text-xs text-gray-500 hover:text-gray-800 px-2 py-1 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
 
             {/* Search feedback counter */}
             {searchTerm && (
@@ -230,7 +361,28 @@ export default function ProductsPage() {
                   <table className="w-full border-separate border-spacing-0 rounded-lg overflow-hidden">
                     <thead>
                       <tr className="bg-gray-50">
+                        {canManage && (
+                          <th className="p-3 w-10">
+                            <input
+                              type="checkbox"
+                              aria-label="Select all visible products"
+                              checked={
+                                filteredProducts.length > 0 &&
+                                filteredProducts.every((p) => selectedIds.includes(p._id))
+                              }
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setSelectedIds(filteredProducts.map((p) => p._id));
+                                } else {
+                                  setSelectedIds([]);
+                                }
+                              }}
+                              className="h-4 w-4 cursor-pointer"
+                            />
+                          </th>
+                        )}
                         <th className="p-3 text-left font-semibold text-gray-700">Name</th>
+                        <th className="p-3 text-left font-semibold text-gray-700">Category</th>
                         <th className="p-3 text-left font-semibold text-gray-700">Price (per KG)</th>
                         <th className="p-3 text-left font-semibold text-gray-700">Weight (KG)</th>
                         {canManage && (
@@ -244,7 +396,26 @@ export default function ProductsPage() {
                           key={product._id}
                           className="border-t hover:bg-gray-50/70 transition-colors"
                         >
+                          {canManage && (
+                            <td className="p-3">
+                              <input
+                                type="checkbox"
+                                checked={selectedIds.includes(product._id)}
+                                onChange={() => toggleSelectProduct(product._id)}
+                                className="h-4 w-4 cursor-pointer"
+                              />
+                            </td>
+                          )}
                           <td className="p-3 font-medium text-gray-900">{product.productname}</td>
+                          <td className="p-3">
+                            {product.category ? (
+                              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                                {product.category}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-gray-400">—</span>
+                            )}
+                          </td>
                           <td className="p-3 font-mono">
                             ₦{Number(product.productprice || 0).toLocaleString()}/kg
                           </td>

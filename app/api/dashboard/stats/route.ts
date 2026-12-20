@@ -6,6 +6,10 @@ import User from '@/models/User';
 import Settings from '@/models/Settings';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
 import { applyScope, resolveSalesScope } from '@/lib/auth/salesScope';
+import {
+  buildCatalogVisibilityFilter,
+  resolveEffectiveCatalogRestrictions,
+} from '@/lib/catalogVisibility';
 import { formatDateDMY, roundCurrency } from '@/lib/dateUtils';
 
 export async function GET(request: Request) {
@@ -70,9 +74,13 @@ export async function GET(request: Request) {
     ]);
 
     const lowStockThreshold = settingsDoc?.lowStockThreshold ?? 10;
-    const lowStock = await Stock.countDocuments({
-      stockquantity: { $lt: lowStockThreshold },
-    });
+    const visibility = await resolveEffectiveCatalogRestrictions(auth);
+    const visStockFilter = buildCatalogVisibilityFilter(visibility, 'Cartons');
+    const lowStockFilter =
+      Object.keys(visStockFilter).length > 0
+        ? { $and: [{ stockquantity: { $lt: lowStockThreshold } }, visStockFilter] }
+        : { stockquantity: { $lt: lowStockThreshold } };
+    const lowStock = await Stock.countDocuments(lowStockFilter);
 
     const aggRow = salesAgg[0];
 

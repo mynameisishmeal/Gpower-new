@@ -12,6 +12,7 @@ import { usePageGuard } from '@/lib/auth/usePageGuard';
 interface Product {
   _id: string;
   productname: string;
+  category?: string;
   productprice: number;
   productweight: number;
   productquantity: number;
@@ -20,6 +21,7 @@ interface Product {
 interface Stock {
   _id: string;
   stockname: string;
+  category?: string;
   stockprice: number;
   stockweight: number;
   stockquantity: number;
@@ -70,6 +72,7 @@ export default function SellMixedPage() {
   const [quantity, setQuantity] = useState('1');
   const [discount, setDiscount] = useState('');
   const [saleType, setSaleType] = useState<'carton' | 'piece'>('carton');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [printerMode, setPrinterMode] = useState<'wireless' | 'wired' | 'test'>('wireless');
   const [wiredPrinterName, setWiredPrinterName] = useState<string>('');
   const [bluetoothConnected, setBluetoothConnected] = useState(false);
@@ -301,6 +304,16 @@ export default function SellMixedPage() {
     );
   };
 
+  const hiddenTypes = currentUser?.effectiveCatalogRestrictions?.hiddenSaleTypes || [];
+  const cartonsHidden = hiddenTypes.includes('Cartons');
+  const kilosHidden = hiddenTypes.includes('Kilos');
+  const effectiveSaleType: 'carton' | 'piece' =
+    saleType === 'carton' && cartonsHidden && !kilosHidden
+      ? 'piece'
+      : saleType === 'piece' && kilosHidden && !cartonsHidden
+      ? 'carton'
+      : saleType;
+
   const addToCart = () => {
     if (!selectedItem) return;
 
@@ -310,7 +323,7 @@ export default function SellMixedPage() {
       return;
     }
 
-    if (saleType === 'carton') {
+    if (effectiveSaleType === 'carton') {
       const item = stock.find((s) => s._id === selectedItem);
       if (!item) return;
 
@@ -784,14 +797,37 @@ export default function SellMixedPage() {
     );
   }
 
-  const stockOptions = stock.map((s) => ({
+  const activeTypeCategories = Array.from(
+    new Set(
+      (effectiveSaleType === 'carton' ? stock : products)
+        .map((it) => (it.category || '').trim())
+        .filter(Boolean)
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
+  const effectiveCategoryFilter =
+    categoryFilter === 'all' || activeTypeCategories.includes(categoryFilter)
+      ? categoryFilter
+      : 'all';
+
+  const visibleStock =
+    effectiveCategoryFilter === 'all'
+      ? stock
+      : stock.filter((s) => (s.category || '').trim() === effectiveCategoryFilter);
+
+  const visibleProducts =
+    effectiveCategoryFilter === 'all'
+      ? products
+      : products.filter((p) => (p.category || '').trim() === effectiveCategoryFilter);
+
+  const stockOptions = visibleStock.map((s) => ({
     value: s._id,
-    label: `${s.stockname} | ₦${s.stockprice} | ${s.stockquantity} Cartons`,
+    label: `${s.stockname}${s.category ? ` [${s.category}]` : ''} | ₦${s.stockprice} | ${s.stockquantity} Cartons`,
   }));
 
-  const productOptions = products.map((p) => ({
+  const productOptions = visibleProducts.map((p) => ({
     value: p._id,
-    label: `${p.productname} | ₦${p.productprice}/kg`,
+    label: `${p.productname}${p.category ? ` [${p.category}]` : ''} | ₦${p.productprice}/kg`,
   }));
 
   const checkoutDisabled =
@@ -1015,39 +1051,93 @@ export default function SellMixedPage() {
                   />
                 </div>
 
-                <div className="flex gap-2 mb-4">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSaleType('carton');
-                      setSelectedItem('');
-                    }}
-                    className={`flex-1 px-4 py-2 rounded-lg ${
-                      saleType === 'carton' ? 'bg-blue-600 text-white' : 'bg-gray-200'
-                    }`}
-                  >
-                    Carton
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSaleType('piece');
-                      setSelectedItem('');
-                    }}
-                    className={`flex-1 px-4 py-2 rounded-lg ${
-                      saleType === 'piece' ? 'bg-green-600 text-white' : 'bg-gray-200'
-                    }`}
-                  >
-                    Kilo (KG)
-                  </button>
-                </div>
+                {cartonsHidden && kilosHidden ? (
+                  <div className="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800 font-semibold">
+                    All product categories are currently hidden for this device or account. Ask a Super Admin to enable products in Permissions.
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex gap-2 mb-3">
+                      {!cartonsHidden && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSaleType('carton');
+                            setCategoryFilter('all');
+                            setSelectedItem('');
+                          }}
+                          className={`flex-1 px-4 py-2 rounded-lg font-medium ${
+                            effectiveSaleType === 'carton'
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-gray-200 text-gray-800'
+                          }`}
+                        >
+                          Carton
+                        </button>
+                      )}
+                      {!kilosHidden && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSaleType('piece');
+                            setCategoryFilter('all');
+                            setSelectedItem('');
+                          }}
+                          className={`flex-1 px-4 py-2 rounded-lg font-medium ${
+                            effectiveSaleType === 'piece'
+                              ? 'bg-green-600 text-white'
+                              : 'bg-gray-200 text-gray-800'
+                          }`}
+                        >
+                          Kilo (KG)
+                        </button>
+                      )}
+                    </div>
 
-                <SearchableSelect
-                  options={saleType === 'carton' ? stockOptions : productOptions}
-                  value={selectedItem}
-                  onChange={setSelectedItem}
-                  placeholder={`Select ${saleType === 'carton' ? 'Stock' : 'Product'}`}
-                />
+                    {activeTypeCategories.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mb-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCategoryFilter('all');
+                            setSelectedItem('');
+                          }}
+                          className={`px-2.5 py-1 rounded-full text-xs font-semibold border cursor-pointer ${
+                            effectiveCategoryFilter === 'all'
+                              ? 'bg-slate-800 text-white border-slate-800'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          All Categories
+                        </button>
+                        {activeTypeCategories.map((cat) => (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => {
+                              setCategoryFilter(cat);
+                              setSelectedItem('');
+                            }}
+                            className={`px-2.5 py-1 rounded-full text-xs font-semibold border cursor-pointer ${
+                              effectiveCategoryFilter === cat
+                                ? 'bg-amber-600 text-white border-amber-600'
+                                : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                            }`}
+                          >
+                            {cat}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <SearchableSelect
+                      options={effectiveSaleType === 'carton' ? stockOptions : productOptions}
+                      value={selectedItem}
+                      onChange={setSelectedItem}
+                      placeholder={`Select ${effectiveSaleType === 'carton' ? 'Stock' : 'Product'}`}
+                    />
+                  </>
+                )}
 
                 <div className="flex items-center gap-2 mb-4">
                   <button

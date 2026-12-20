@@ -4,6 +4,7 @@ import connectDB from '@/lib/mongodb';
 import User from '@/models/User';
 import { requireSuperAdmin } from '@/lib/auth/serverAuth';
 import { isValidDeviceId } from '@/lib/device';
+import { sanitizeCatalogRestrictions } from '@/lib/catalogVisibility';
 
 const ALLOWED_PERMISSION_KEYS = [
   'canViewDashboard',
@@ -43,7 +44,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) {
+    if (
+      permissions !== undefined &&
+      (!permissions || typeof permissions !== 'object' || Array.isArray(permissions))
+    ) {
       return NextResponse.json(
         { success: false, message: 'Valid permissions object is required' },
         { status: 400 }
@@ -52,9 +56,11 @@ export async function POST(req: NextRequest) {
 
     // Build dot-notation $set so partial permission payloads never wipe unspecified keys
     const setOps: Record<string, unknown> = {};
-    for (const key of ALLOWED_PERMISSION_KEYS) {
-      if (typeof (permissions as Record<string, unknown>)[key] === 'boolean') {
-        setOps[`permissions.${key}`] = (permissions as Record<string, boolean>)[key];
+    if (permissions && typeof permissions === 'object') {
+      for (const key of ALLOWED_PERMISSION_KEYS) {
+        if (typeof (permissions as Record<string, unknown>)[key] === 'boolean') {
+          setOps[`permissions.${key}`] = (permissions as Record<string, boolean>)[key];
+        }
       }
     }
 
@@ -69,9 +75,14 @@ export async function POST(req: NextRequest) {
       ).slice(0, 100);
     }
 
+    // Super Admin assigns which categories, sale types, or specific items are hidden for this user
+    if (body?.catalogRestrictions !== undefined) {
+      setOps.catalogRestrictions = sanitizeCatalogRestrictions(body.catalogRestrictions);
+    }
+
     if (Object.keys(setOps).length === 0) {
       return NextResponse.json(
-        { success: false, message: 'No valid permission flags provided' },
+        { success: false, message: 'No valid permission or visibility updates provided' },
         { status: 400 }
       );
     }

@@ -5,6 +5,7 @@ import com.gpower.pos.data.local.SessionStore
 import com.gpower.pos.data.model.ActiveServerStatus
 import com.gpower.pos.data.model.CartItem
 import com.gpower.pos.data.model.CatalogItem
+import com.gpower.pos.data.model.CatalogRestrictions
 import com.gpower.pos.data.model.Customer
 import com.gpower.pos.data.model.PaymentEntry
 import com.gpower.pos.data.model.SaleHistoryRow
@@ -436,10 +437,13 @@ class FailoverApiClient(
         val deviceId = sessionStore.getOrCreateDeviceId()
         val fallback = sessionStore.deviceName
         if (directRepo.isConfigured()) {
-            val resolved = directRepo.registerAndResolveDevice(deviceId, fallback, sellerEmail)
-            if (resolved.isNotBlank()) {
-                sessionStore.deviceName = resolved
-                return resolved
+            val (resolvedName, devRestrictions) = directRepo.registerAndResolveDevice(deviceId, fallback, sellerEmail)
+            if (devRestrictions != null) {
+                sessionStore.deviceCatalogRestrictions = devRestrictions
+                if (resolvedName.isNotBlank()) {
+                    sessionStore.deviceName = resolvedName
+                    return resolvedName
+                }
             }
         }
         val body = buildDevicePayloadJson().apply { put("includeToken", true) }
@@ -448,6 +452,10 @@ class FailoverApiClient(
             val devObj = httpRes.data.optJSONObject("device")
             val serverName = devObj?.optString("deviceName", "")?.trim().orEmpty()
             if (serverName.isNotEmpty()) sessionStore.deviceName = serverName
+            val devVisObj = httpRes.data.optJSONObject("deviceCatalogRestrictions")
+            if (devVisObj != null) {
+                sessionStore.deviceCatalogRestrictions = CatalogRestrictions.fromJsonObject(devVisObj)
+            }
             val newToken = httpRes.data.optString("token", "").trim()
             val cur = sessionStore.getSession()
             if (newToken.isNotEmpty() && cur != null) {
@@ -459,14 +467,61 @@ class FailoverApiClient(
 
     suspend fun refreshCurrentSession(): UserSession? {
         val current = sessionStore.getSession() ?: return null
-        if (!directRepo.isConfigured() || current.id.isBlank()) return current
-        return when (val res = directRepo.refreshUserSession(current.id, current.token)) {
-            is ApiResult.Success -> {
-                sessionStore.saveSession(res.data)
-                res.data
+        if (directRepo.isConfigured() && current.id.isNotBlank()) {
+            when (val res = directRepo.refreshUserSession(current.id, current.token)) {
+                is ApiResult.Success -> {
+                    sessionStore.saveSession(res.data)
+                    return res.data
+                }
+                else -> {}
             }
-            else -> current
         }
+        val meRes = executeWithFailover("/api/auth/me", "GET")
+        if (meRes is ApiResult.Success) {
+            val obj = meRes.data
+            val devVisObj = obj.optJSONObject("deviceCatalogRestrictions")
+            if (devVisObj != null) {
+                sessionStore.deviceCatalogRestrictions = CatalogRestrictions.fromJsonObject(devVisObj)
+            }
+            val permsObj = obj.optJSONObject("permissions")
+            val updatedPerms = if (permsObj != null) {
+                mutableMapOf<String, Boolean>().apply {
+                    val keys = permsObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        put(k, permsObj.optBoolean(k, false))
+                    }
+                }
+            } else {
+                current.permissions
+            }
+            val allowedArr = obj.optJSONArray("allowedDeviceIds")
+            val updatedAllowed = if (allowedArr != null) {
+                buildList {
+                    for (i in 0 until allowedArr.length()) {
+                        val v = allowedArr.optString(i, "").trim()
+                        if (v.isNotEmpty()) add(v)
+                    }
+                }
+            } else {
+                current.allowedDeviceIds
+            }
+            val userVisObj = obj.optJSONObject("catalogRestrictions")
+            val userVis = if (userVisObj != null) {
+                CatalogRestrictions.fromJsonObject(userVisObj)
+            } else {
+                current.catalogRestrictions
+            }
+            val updated = current.copy(
+                role = obj.optString("role", current.role).ifBlank { current.role },
+                permissions = updatedPerms,
+                allowedDeviceIds = updatedAllowed,
+                catalogRestrictions = userVis,
+            )
+            sessionStore.saveSession(updated)
+            return updated
+        }
+        return current
     }
 
     suspend fun login(email: String, password: String): ApiResult<UserSession> {
@@ -479,12 +534,15 @@ class FailoverApiClient(
                     markDirectDbActive(latency)
                     sessionStore.saveSession(res.data.session)
                     db.upsertCachedUser(res.data.session, res.data.passwordHash)
-                    val resolvedName = directRepo.registerAndResolveDevice(
+                    val (resolvedName, devRestrictions) = directRepo.registerAndResolveDevice(
                         sessionStore.getOrCreateDeviceId(),
                         sessionStore.deviceName,
                         res.data.session.email,
                     )
                     sessionStore.deviceName = resolvedName
+                    if (devRestrictions != null) {
+                        sessionStore.deviceCatalogRestrictions = devRestrictions
+                    }
                     return ApiResult.Success(res.data.session, directDbEndpoint(true, latency))
                 }
                 is ApiResult.HttpError -> return res // authoritative wrong password / missing user
@@ -534,6 +592,11 @@ class FailoverApiClient(
                 if (resolvedDevName.isNotEmpty()) {
                     sessionStore.deviceName = resolvedDevName
                 }
+                val devVisObj = data.optJSONObject("deviceCatalogRestrictions")
+                if (devVisObj != null) {
+                    sessionStore.deviceCatalogRestrictions = CatalogRestrictions.fromJsonObject(devVisObj)
+                }
+                val userVis = CatalogRestrictions.fromJsonObject(data.optJSONObject("catalogRestrictions"))
                 val session = UserSession(
                     id = data.optString("id", data.optString("_id", "")),
                     email = data.optString("email", email.trim().lowercase()),
@@ -544,6 +607,7 @@ class FailoverApiClient(
                     token = token,
                     permissions = perms,
                     allowedDeviceIds = allowedDevices,
+                    catalogRestrictions = userVis,
                 )
                 sessionStore.saveSession(session)
                 // Store local bcrypt hash (never plaintext) so offline login works later
@@ -573,6 +637,7 @@ class FailoverApiClient(
                         token = DirectMongoRepository.DIRECT_SESSION_TOKEN,
                         permissions = cached.permissions,
                         allowedDeviceIds = cached.allowedDeviceIds,
+                        catalogRestrictions = cached.catalogRestrictions,
                     )
                     sessionStore.saveSession(offlineSession)
                     _activeServer.value = _activeServer.value.copy(isOnline = false, lastCheckedAt = System.currentTimeMillis())
@@ -745,14 +810,20 @@ class FailoverApiClient(
             }
         }
 
-        val stockRes = executeWithFailover("/api/stock/list")
+        val curSession = sessionStore.getSession()
+        val canViewInv = curSession?.isSuperAdmin == true ||
+            curSession?.hasPermission("canViewInventory") == true ||
+            curSession?.hasPermission("canManageInventory") == true
+        val invQuery = if (canViewInv) "?forInventory=1" else ""
+
+        val stockRes = executeWithFailover("/api/stock/list$invQuery")
         if (stockRes !is ApiResult.Success) {
             return when (stockRes) {
                 is ApiResult.HttpError -> stockRes
                 is ApiResult.NetworkError -> stockRes
             }
         }
-        val prodRes = executeWithFailover("/api/products/list")
+        val prodRes = executeWithFailover("/api/products/list$invQuery")
         if (prodRes !is ApiResult.Success) {
             return when (prodRes) {
                 is ApiResult.HttpError -> prodRes
@@ -771,6 +842,7 @@ class FailoverApiClient(
                     id = obj.optString("_id", ""),
                     type = "Cartons",
                     name = name,
+                    category = obj.optString("category", "").trim(),
                     barcode = obj.optString("barcode", ""),
                     price = obj.optDouble("stockprice", 0.0),
                     availableQuantity = obj.optDouble("stockquantity", 0.0),
@@ -789,6 +861,7 @@ class FailoverApiClient(
                     id = obj.optString("_id", ""),
                     type = "Kilos",
                     name = name,
+                    category = obj.optString("category", "").trim(),
                     barcode = obj.optString("barcode", ""),
                     price = obj.optDouble("productprice", 0.0),
                     availableQuantity = null,
@@ -843,14 +916,26 @@ class FailoverApiClient(
     }
 
     suspend fun lookupBarcode(code: String): ApiResult<CatalogItem> {
+        val restrictions = sessionStore.getEffectiveCatalogRestrictions()
+
         // 1. Instant local SQLite hit first (works 100% offline & zero latency)
         val local = db.findCatalogByBarcode(code)
-        if (local != null) return ApiResult.Success(local)
+        if (local != null) {
+            if (restrictions.isHidden(local)) {
+                return ApiResult.HttpError(403, "\"${local.name}\" is hidden on this device or account")
+            }
+            return ApiResult.Success(local)
+        }
 
         // 2. Direct MongoDB Atlas lookup
         if (directRepo.isConfigured()) {
             when (val res = directRepo.lookupBarcode(code)) {
-                is ApiResult.Success -> return res
+                is ApiResult.Success -> {
+                    if (restrictions.isHidden(res.data)) {
+                        return ApiResult.HttpError(403, "\"${res.data.name}\" is hidden on this device or account")
+                    }
+                    return res
+                }
                 is ApiResult.HttpError -> return res
                 is ApiResult.NetworkError -> {}
             }
@@ -866,11 +951,15 @@ class FailoverApiClient(
                     id = obj.optString("id", ""),
                     type = obj.optString("type", "Cartons"),
                     name = obj.optString("name", ""),
+                    category = obj.optString("category", "").trim(),
                     barcode = obj.optString("barcode", code.trim()),
                     price = obj.optDouble("price", 0.0),
                     availableQuantity = if (obj.isNull("availableQuantity")) null else obj.optDouble("availableQuantity"),
                     weight = obj.optDouble("weight", 0.0),
                 )
+                if (restrictions.isHidden(item)) {
+                    return ApiResult.HttpError(403, "\"${item.name}\" is hidden on this device or account")
+                }
                 ApiResult.Success(item, res.servedBy)
             }
             is ApiResult.HttpError -> res
@@ -1011,6 +1100,7 @@ class FailoverApiClient(
                     deviceId = deviceId,
                     deviceName = deviceName,
                     deviceType = deviceType,
+                    restrictions = sessionStore.getEffectiveCatalogRestrictions(),
                 )
             ) {
                 is ApiResult.Success -> {

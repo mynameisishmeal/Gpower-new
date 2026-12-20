@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import Device from '@/models/Device';
 import { requireAuth, isSuperAdminRole } from '@/lib/auth/serverAuth';
+import { sanitizeCatalogRestrictions } from '@/lib/catalogVisibility';
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -52,6 +53,9 @@ export async function GET() {
         lastSeenAt: d.lastSeenAt,
         lastSellerEmail: d.lastSellerEmail || '',
         isCurrent: d.deviceId === currentDeviceId,
+        ...(isSuperAdmin
+          ? { catalogRestrictions: sanitizeCatalogRestrictions(d.catalogRestrictions) }
+          : {}),
       })),
     });
   } catch {

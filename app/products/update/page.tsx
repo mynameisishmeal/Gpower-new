@@ -12,6 +12,7 @@ import { normalizeName, sanitizeNameWhileTyping } from '@/lib/dateUtils';
 interface ProductItem {
   _id: string;
   productname: string;
+  category?: string;
   barcode?: string;
   productprice: number;
   productweight: number;
@@ -31,10 +32,12 @@ function UpdateProductForm() {
 
   const [formData, setFormData] = useState({
     productname: '',
+    category: '',
     barcode: '',
     productprice: '',
     productweight: '',
   });
+  const [existingCategories, setExistingCategories] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [generatingBarcode, setGeneratingBarcode] = useState(false);
   const [fetchingProduct, setFetchingProduct] = useState(Boolean(id));
@@ -62,9 +65,19 @@ function UpdateProductForm() {
       setFetchingProduct(true);
       setLoadError(null);
       try {
-        const res = await fetch('/api/products/list');
+        const [res, catRes] = await Promise.all([
+          fetch('/api/products/list?forInventory=1'),
+          fetch('/api/inventory/categories').catch(() => null),
+        ]);
         const data = await res.json().catch(() => ({}));
         if (!active) return;
+
+        if (catRes?.ok) {
+          const catData = await catRes.json().catch(() => ({}));
+          if (active && Array.isArray(catData.categories)) {
+            setExistingCategories(catData.categories);
+          }
+        }
 
         if (!res.ok) {
           const message = data.error || 'Failed to load product data';
@@ -79,6 +92,7 @@ function UpdateProductForm() {
           setLoadError(null);
           setFormData({
             productname: normalizeName(String(product.productname ?? '')),
+            category: normalizeName(String(product.category ?? '')),
             barcode: String(product.barcode ?? '').replace(/\s+/g, ''),
             productprice: String(product.productprice ?? ''),
             productweight: String(product.productweight ?? ''),
@@ -150,6 +164,7 @@ function UpdateProductForm() {
           id,
           ...formData,
           productname: cleanName,
+          category: normalizeName(formData.category),
           barcode: cleanBarcode,
         }),
       });
@@ -252,6 +267,37 @@ function UpdateProductForm() {
                   <p className="text-xs text-gray-500 mt-1">
                     Leading, trailing, and extra spaces are automatically blocked.
                   </p>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Category (Optional — e.g. Turkey, Fish, Chicken, Drinks)
+                  </label>
+                  <input
+                    type="text"
+                    list="update-product-category-suggestions"
+                    maxLength={60}
+                    placeholder="Type a new category or pick an existing one"
+                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                    value={formData.category}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        category: sanitizeNameWhileTyping(e.target.value),
+                      })
+                    }
+                    onBlur={() =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        category: normalizeName(prev.category),
+                      }))
+                    }
+                  />
+                  <datalist id="update-product-category-suggestions">
+                    {existingCategories.map((cat) => (
+                      <option key={cat} value={cat} />
+                    ))}
+                  </datalist>
                 </div>
 
                 <div>

@@ -29,11 +29,13 @@ function UpdateStockForm() {
 
   const [formData, setFormData] = useState({
     stockname: '',
+    category: '',
     barcode: '',
     stockprice: '',
     stockquantity: '',
     stockweight: '',
   });
+  const [existingCategories, setExistingCategories] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [generatingBarcode, setGeneratingBarcode] = useState(false);
   const [fetchingStock, setFetchingStock] = useState(true);
@@ -53,9 +55,19 @@ function UpdateStockForm() {
       setFetchingStock(true);
       setNotFound(false);
       try {
-        const res = await fetch('/api/stock/list');
+        const [res, catRes] = await Promise.all([
+          fetch('/api/stock/list?forInventory=1'),
+          fetch('/api/inventory/categories').catch(() => null),
+        ]);
         const data = await res.json().catch(() => ({}));
         if (!active) return;
+
+        if (catRes?.ok) {
+          const catData = await catRes.json().catch(() => ({}));
+          if (active && Array.isArray(catData.categories)) {
+            setExistingCategories(catData.categories);
+          }
+        }
 
         if (!res.ok) {
           setNotFound(true);
@@ -70,6 +82,7 @@ function UpdateStockForm() {
         if (stock) {
           setFormData({
             stockname: normalizeName(String(stock.stockname ?? '')),
+            category: normalizeName(String(stock.category ?? '')),
             barcode: String(stock.barcode ?? '').replace(/\s+/g, ''),
             stockprice: String(stock.stockprice ?? ''),
             stockquantity: String(stock.stockquantity ?? ''),
@@ -139,6 +152,7 @@ function UpdateStockForm() {
           id,
           ...formData,
           stockname: cleanName,
+          category: normalizeName(formData.category),
           barcode: cleanBarcode,
         }),
       });
@@ -236,6 +250,36 @@ function UpdateStockForm() {
                   <p className="text-xs text-gray-500 mt-1">
                     Leading, trailing, and extra spaces are automatically blocked.
                   </p>
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-gray-700 mb-2">
+                    Category (Optional — e.g. Turkey, Fish, Chicken, Drinks)
+                  </label>
+                  <input
+                    type="text"
+                    list="update-stock-category-suggestions"
+                    maxLength={60}
+                    placeholder="Type a new category or pick an existing one"
+                    className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
+                    value={formData.category}
+                    onChange={(e) =>
+                      setFormData({
+                        ...formData,
+                        category: sanitizeNameWhileTyping(e.target.value),
+                      })
+                    }
+                    onBlur={() =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        category: normalizeName(prev.category),
+                      }))
+                    }
+                  />
+                  <datalist id="update-stock-category-suggestions">
+                    {existingCategories.map((cat) => (
+                      <option key={cat} value={cat} />
+                    ))}
+                  </datalist>
                 </div>
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">

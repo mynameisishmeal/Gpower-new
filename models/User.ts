@@ -39,6 +39,13 @@ const UserSchema = new Schema<IUser>({
   },
   // Extra devices (besides their own) whose sales this user may view — assigned by Super Admin
   allowedDeviceIds: { type: [String], default: [] },
+  // Categories, sale types, or specific items hidden from this user (Super Admin managed)
+  catalogRestrictions: {
+    hiddenSaleTypes: { type: [String], default: [] },
+    hiddenCategories: { type: [String], default: [] },
+    hiddenStockIds: { type: [String], default: [] },
+    hiddenProductIds: { type: [String], default: [] },
+  },
   city: { type: String },
   birthday: { type: Number },
   birthmonth: { type: Number },

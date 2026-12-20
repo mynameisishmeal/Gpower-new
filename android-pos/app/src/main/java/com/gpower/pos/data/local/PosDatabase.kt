@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.gpower.pos.data.model.CatalogItem
+import com.gpower.pos.data.model.CatalogRestrictions
 import com.gpower.pos.data.model.Customer
 import com.gpower.pos.data.model.PendingSale
 import com.gpower.pos.data.model.SaleHistoryRow
@@ -25,6 +26,7 @@ data class CachedUserRecord(
     val lastname: String,
     val permissions: Map<String, Boolean>,
     val allowedDeviceIds: List<String> = emptyList(),
+    val catalogRestrictions: CatalogRestrictions = CatalogRestrictions.EMPTY,
 )
 
 data class PendingBarcode(
@@ -58,6 +60,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                 id TEXT NOT NULL,
                 type TEXT NOT NULL,
                 name TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT '',
                 barcode TEXT NOT NULL DEFAULT '',
                 price REAL NOT NULL,
                 available_qty REAL,
@@ -127,6 +130,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                 lastname TEXT NOT NULL DEFAULT '',
                 permissions_json TEXT NOT NULL DEFAULT '{}',
                 allowed_devices_json TEXT NOT NULL DEFAULT '[]',
+                catalog_restrictions_json TEXT NOT NULL DEFAULT '{}',
                 updated_at INTEGER NOT NULL
             )
             """.trimIndent()
@@ -181,6 +185,10 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
             runCatching { db.execSQL("ALTER TABLE cached_sales ADD COLUMN device_name TEXT NOT NULL DEFAULT ''") }
             runCatching { db.execSQL("ALTER TABLE cached_sales ADD COLUMN device_type TEXT NOT NULL DEFAULT ''") }
         }
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("ALTER TABLE cached_catalog ADD COLUMN category TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE cached_users ADD COLUMN catalog_restrictions_json TEXT NOT NULL DEFAULT '{}'") }
+        }
     }
 
     // ---- Cached Users (bcrypt-only offline sign-in) ----
@@ -201,6 +209,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
             put("lastname", session.lastname)
             put("permissions_json", permsJson.toString())
             put("allowed_devices_json", allowedArr.toString())
+            put("catalog_restrictions_json", session.catalogRestrictions.toJsonObject().toString())
             put("updated_at", System.currentTimeMillis())
         }
         writableDatabase.insertWithOnConflict("cached_users", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -211,7 +220,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
         if (clean.isBlank()) return null
         readableDatabase.rawQuery(
             """
-            SELECT id, email, password_hash, role, firstname, lastname, permissions_json, allowed_devices_json
+            SELECT id, email, password_hash, role, firstname, lastname, permissions_json, allowed_devices_json, catalog_restrictions_json
             FROM cached_users
             WHERE email = ?
             LIMIT 1
@@ -242,6 +251,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                         }
                     }
                 }
+                val restrictions = CatalogRestrictions.fromJsonString(c.getString(8))
                 return CachedUserRecord(
                     id = c.getString(0),
                     email = c.getString(1),
@@ -251,6 +261,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                     lastname = c.getString(5) ?: "",
                     permissions = perms,
                     allowedDeviceIds = allowedDevices,
+                    catalogRestrictions = restrictions,
                 )
             }
         }
@@ -281,6 +292,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                     put("id", item.id)
                     put("type", item.type)
                     put("name", item.name)
+                    put("category", item.category)
                     put("barcode", effectiveBarcode)
                     put("price", item.price)
                     if (item.availableQuantity != null) {
@@ -331,7 +343,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
     fun getCatalog(): List<CatalogItem> {
         val result = mutableListOf<CatalogItem>()
         readableDatabase.rawQuery(
-            "SELECT id, type, name, barcode, price, available_qty, weight FROM cached_catalog ORDER BY name COLLATE NOCASE ASC",
+            "SELECT id, type, name, category, barcode, price, available_qty, weight FROM cached_catalog ORDER BY name COLLATE NOCASE ASC",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -340,10 +352,11 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                         id = c.getString(0),
                         type = c.getString(1),
                         name = c.getString(2),
-                        barcode = c.getString(3) ?: "",
-                        price = c.getDouble(4),
-                        availableQuantity = if (c.isNull(5)) null else c.getDouble(5),
-                        weight = c.getDouble(6),
+                        category = c.getString(3) ?: "",
+                        barcode = c.getString(4) ?: "",
+                        price = c.getDouble(5),
+                        availableQuantity = if (c.isNull(6)) null else c.getDouble(6),
+                        weight = c.getDouble(7),
                     )
                 )
             }
@@ -355,7 +368,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
         val trimmed = code.trim()
         if (trimmed.isEmpty()) return null
         readableDatabase.rawQuery(
-            "SELECT id, type, name, barcode, price, available_qty, weight FROM cached_catalog WHERE barcode = ? LIMIT 1",
+            "SELECT id, type, name, category, barcode, price, available_qty, weight FROM cached_catalog WHERE barcode = ? LIMIT 1",
             arrayOf(trimmed)
         ).use { c ->
             if (c.moveToFirst()) {
@@ -363,10 +376,11 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                     id = c.getString(0),
                     type = c.getString(1),
                     name = c.getString(2),
-                    barcode = c.getString(3) ?: "",
-                    price = c.getDouble(4),
-                    availableQuantity = if (c.isNull(5)) null else c.getDouble(5),
-                    weight = c.getDouble(6),
+                    category = c.getString(3) ?: "",
+                    barcode = c.getString(4) ?: "",
+                    price = c.getDouble(5),
+                    availableQuantity = if (c.isNull(6)) null else c.getDouble(6),
+                    weight = c.getDouble(7),
                 )
             }
         }
@@ -679,6 +693,6 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
 
     companion object {
         private const val DB_NAME = "gpower_pos.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }

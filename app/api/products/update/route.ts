@@ -45,6 +45,21 @@ export async function PUT(request: Request) {
       updates.productname = name;
     }
 
+    if (body.category !== undefined) {
+      if (body.category === null || body.category === '') {
+        unsets.category = 1;
+      } else if (typeof body.category !== 'string') {
+        return NextResponse.json({ error: 'Category must be a string' }, { status: 400 });
+      } else {
+        const cleanCat = normalizeName(body.category).slice(0, 60);
+        if (!cleanCat) {
+          unsets.category = 1;
+        } else {
+          updates.category = cleanCat;
+        }
+      }
+    }
+
     if (body.barcode !== undefined) {
       if (body.barcode === null || body.barcode === '') {
         unsets.barcode = 1;
