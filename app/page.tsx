@@ -2,16 +2,23 @@
 
 import { useRouter } from 'next/navigation';
 import { useEffect } from 'react';
+import { getDefaultLandingRoute } from '@/lib/auth/usePageGuard';
 
 export default function Home() {
   const router = useRouter();
 
   useEffect(() => {
     let active = true;
-    fetch('/api/auth/me')
-      .then((res) => {
+    fetch('/api/auth/me', { cache: 'no-store' })
+      .then(async (res) => {
         if (!active) return;
-        router.replace(res.ok ? '/dashboard' : '/login');
+        if (!res.ok) {
+          router.replace('/login');
+          return;
+        }
+        const user = await res.json().catch(() => null);
+        if (!active) return;
+        router.replace(getDefaultLandingRoute(user));
       })
       .catch(() => {
         if (active) router.replace('/login');

@@ -7,6 +7,7 @@ import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,6 +67,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -147,6 +149,11 @@ fun PosScreen(
     var showCheckoutDialog by remember { mutableStateOf(false) }
     var completedReceipt by remember { mutableStateOf<ReceiptData?>(null) }
 
+    // Close CheckoutModal cleanly if all items are removed so it never ghost-reopens on next tap
+    LaunchedEffect(cart.isEmpty()) {
+        if (cart.isEmpty()) showCheckoutDialog = false
+    }
+
     val filteredCatalog = remember(catalog, searchQuery, typeFilter) {
         val q = searchQuery.trim().lowercase()
         catalog.filter { item ->
@@ -214,8 +221,8 @@ fun PosScreen(
             }
         }
 
-        // Offline Mode Approval Status Strip (shown automatically whenever server/DB is unreachable)
-        if (!activeServer.isOnline) {
+        // Offline Mode Approval Status Strip (shown whenever server/DB is unreachable or offline mode approved)
+        if (!activeServer.isOnline || offlineApproval.approved) {
             Surface(
                 color = if (offlineApproval.approved) Color(0xFFFEF3C7) else Color(0xFFFEE2E2),
                 modifier = Modifier.fillMaxWidth(),
@@ -472,7 +479,12 @@ fun PosScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(
                         text = if (req.payments.isNotEmpty()) {
                             "Server / internet is currently unreachable. Super Admin approval is required to complete this ${formatNaira(req.total)} sale (${req.itemCount} item(s)) offline. Once network returns, all offline sales sync automatically."
@@ -507,6 +519,7 @@ fun PosScreen(
                                 }
                             },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             visualTransformation = if (showAdminPass) VisualTransformation.None else PasswordVisualTransformation(),
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -732,8 +745,14 @@ private fun CheckoutModal(
     val activity = LocalContext.current as? Activity
     val nfcState by controller.nfcStatus.collectAsState()
 
-    var discountText by remember(discount) {
+    var discountText by remember {
         mutableStateOf(if (discount > 0) formatQty(discount) else "")
+    }
+    LaunchedEffect(discount) {
+        val currentVal = discountText.toDoubleOrNull() ?: 0.0
+        if (kotlin.math.abs(currentVal - discount) > 0.005) {
+            discountText = if (discount > 0) formatQty(discount) else ""
+        }
     }
     var customerDropdownOpen by remember { mutableStateOf(false) }
     var customerFilterQuery by remember { mutableStateOf("") }
@@ -747,6 +766,12 @@ private fun CheckoutModal(
     }
     var nfcTapPromptOpen by remember { mutableStateOf(false) }
     var tappedCardSummary by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(splitMode, primaryMethod) {
+        if (splitMode || primaryMethod != "card") {
+            nfcTapPromptOpen = false
+        }
+    }
 
     val creditSelected = (!splitMode && primaryMethod == "credit") ||
         (splitMode && splitEntries.any { it.first == "credit" && (it.second.toDoubleOrNull() ?: 0.0) > 0.0 })
@@ -966,136 +991,135 @@ private fun CheckoutModal(
                     }
 
                     if (customerDropdownOpen) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFFF8FAFC),
-                            border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                OutlinedTextField(
-                                    value = customerFilterQuery,
-                                    onValueChange = { customerFilterQuery = it },
-                                    placeholder = { Text("Search name, phone, or type new...", fontSize = 12.sp) },
-                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                    trailingIcon = {
-                                        if (customerFilterQuery.isNotEmpty()) {
-                                            IconButton(
-                                                onClick = { customerFilterQuery = "" },
-                                                modifier = Modifier.size(28.dp),
-                                            ) {
-                                                Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                        AlertDialog(
+                            onDismissRequest = { customerDropdownOpen = false },
+                            title = { Text("Select Customer", fontWeight = FontWeight.Bold) },
+                            text = {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = customerFilterQuery,
+                                        onValueChange = { customerFilterQuery = it },
+                                        placeholder = { Text("Search name, phone, or type new...", fontSize = 12.sp) },
+                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        trailingIcon = {
+                                            if (customerFilterQuery.isNotEmpty()) {
+                                                IconButton(
+                                                    onClick = { customerFilterQuery = "" },
+                                                    modifier = Modifier.size(28.dp),
+                                                ) {
+                                                    Icon(Icons.Default.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                                                }
                                             }
-                                        }
-                                    },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(8.dp),
-                                )
+                                        },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
 
-                                LazyColumn(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(max = 190.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    item(key = "__walk_in__") {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = if (selectedCustomer.isBlank()) Color(0xFFDBEAFE) else Color.White,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable {
-                                                    controller.setSelectedCustomer("")
-                                                    customerFilterQuery = ""
-                                                    customerDropdownOpen = false
-                                                },
-                                        ) {
-                                            Text(
-                                                text = "Walk-in Customer",
-                                                fontSize = 13.sp,
-                                                fontWeight = if (selectedCustomer.isBlank()) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (selectedCustomer.isBlank()) GpowerBlue else GpowerNavy,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            )
-                                        }
-                                    }
-
-                                    if (trimmedQuery.isNotEmpty() && !exactCustomerMatch) {
-                                        item(key = "__custom__") {
+                                    LazyColumn(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 260.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        item(key = "__walk_in__") {
                                             Surface(
                                                 shape = RoundedCornerShape(8.dp),
-                                                color = Color(0xFFECFDF5),
-                                                border = BorderStroke(1.dp, Color(0xFF6EE7B7)),
+                                                color = if (selectedCustomer.isBlank()) Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clickable {
-                                                        controller.setSelectedCustomer(trimmedQuery)
+                                                        controller.setSelectedCustomer("")
                                                         customerFilterQuery = ""
                                                         customerDropdownOpen = false
                                                     },
                                             ) {
                                                 Text(
-                                                    text = "+ Use \"$trimmedQuery\" (New Customer)",
+                                                    text = "Walk-in Customer",
                                                     fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = GpowerEmerald,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    fontWeight = if (selectedCustomer.isBlank()) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (selectedCustomer.isBlank()) GpowerBlue else GpowerNavy,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                                                 )
                                             }
                                         }
-                                    }
 
-                                    if (filteredCustomers.isEmpty()) {
-                                        item(key = "__empty__") {
-                                            Text(
-                                                text = if (customers.isEmpty()) "No saved customers yet" else "No matching customers",
-                                                fontSize = 12.sp,
-                                                color = Color(0xFF64748B),
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            )
-                                        }
-                                    } else {
-                                        items(filteredCustomers, key = { it.id.ifBlank { it.name } }) { cust ->
-                                            val isSelected = selectedCustomer.equals(cust.name, ignoreCase = true)
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = if (isSelected) Color(0xFFDBEAFE) else Color.White,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable {
-                                                        controller.setSelectedCustomer(cust.name)
-                                                        customerFilterQuery = ""
-                                                        customerDropdownOpen = false
-                                                    },
-                                            ) {
-                                                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                        if (trimmedQuery.isNotEmpty() && !exactCustomerMatch) {
+                                            item(key = "__custom__") {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = Color(0xFFECFDF5),
+                                                    border = BorderStroke(1.dp, Color(0xFF6EE7B7)),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            controller.setSelectedCustomer(trimmedQuery)
+                                                            customerFilterQuery = ""
+                                                            customerDropdownOpen = false
+                                                        },
+                                                ) {
                                                     Text(
-                                                        text = cust.name,
+                                                        text = "+ Use \"$trimmedQuery\" (New Customer)",
                                                         fontSize = 13.sp,
-                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                                                        color = if (isSelected) GpowerBlue else GpowerNavy,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = GpowerEmerald,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                                                     )
-                                                    if (cust.phone.isNotBlank()) {
+                                                }
+                                            }
+                                        }
+
+                                        if (filteredCustomers.isEmpty()) {
+                                            item(key = "__empty__") {
+                                                Text(
+                                                    text = if (customers.isEmpty()) "No saved customers yet" else "No matching customers",
+                                                    fontSize = 12.sp,
+                                                    color = Color(0xFF64748B),
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                )
+                                            }
+                                        } else {
+                                            items(filteredCustomers, key = { it.id.ifBlank { it.name } }) { cust ->
+                                                val isSelected = selectedCustomer.equals(cust.name, ignoreCase = true)
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (isSelected) Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            controller.setSelectedCustomer(cust.name)
+                                                            customerFilterQuery = ""
+                                                            customerDropdownOpen = false
+                                                        },
+                                                ) {
+                                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                                         Text(
-                                                            text = cust.phone,
-                                                            fontSize = 11.sp,
-                                                            color = Color(0xFF64748B),
+                                                            text = cust.name,
+                                                            fontSize = 13.sp,
+                                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                                            color = if (isSelected) GpowerBlue else GpowerNavy,
                                                             maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
                                                         )
+                                                        if (cust.phone.isNotBlank()) {
+                                                            Text(
+                                                                text = cust.phone,
+                                                                fontSize = 11.sp,
+                                                                color = Color(0xFF64748B),
+                                                                maxLines = 1,
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { customerDropdownOpen = false }) { Text("Close") }
+                            },
+                        )
                     }
                 }
 
@@ -1130,7 +1154,9 @@ private fun CheckoutModal(
 
                 if (!splitMode) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         listOf("cash", "transfer", "card", "credit").forEach { m ->
@@ -1148,8 +1174,13 @@ private fun CheckoutModal(
                         ) {
                             Icon(Icons.Default.Contactless, contentDescription = null)
                             Spacer(Modifier.width(6.dp))
-                            Text(if (nfcTapPromptOpen) "Listening for NFC Tap..." else "Tap Card (Z108 NFC Reader)")
+                            Text(if (nfcTapPromptOpen) "Listening for Card Presence..." else "Card Presence Check (NFC)")
                         }
+                        Text(
+                            text = "Note: NFC checks card presence only — confirm debit on your bank payment terminal.",
+                            fontSize = 11.sp,
+                            color = Color(0xFF64748B),
+                        )
                         if (tappedCardSummary != null) {
                             Text(tappedCardSummary!!, color = GpowerEmerald, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         } else if (nfcTapPromptOpen && !nfcState.enabled) {
@@ -1157,6 +1188,18 @@ private fun CheckoutModal(
                         }
                     }
                 } else {
+                    val splitSum = roundCurrency(splitEntries.sumOf { it.second.toDoubleOrNull() ?: 0.0 })
+                    val splitDiff = roundCurrency(total - splitSum)
+                    Text(
+                        text = when {
+                            kotlin.math.abs(splitDiff) <= 0.01 -> "Split payments balanced (${formatNaira(splitSum)})"
+                            splitDiff > 0 -> "Remaining to allocate: ${formatNaira(splitDiff)}"
+                            else -> "Over-allocated by: ${formatNaira(-splitDiff)}"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (kotlin.math.abs(splitDiff) <= 0.01) GpowerEmerald else GpowerRed,
+                    )
                     splitEntries.forEachIndexed { idx, (method, amtStr) ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1192,14 +1235,19 @@ private fun CheckoutModal(
                     val payments = if (!splitMode) {
                         listOf(PaymentEntry(primaryMethod, total))
                     } else {
-                        splitEntries.mapNotNull { (m, str) ->
+                        val nonZero = splitEntries.mapNotNull { (m, str) ->
                             val v = roundCurrency(str.toDoubleOrNull() ?: 0.0)
                             if (v > 0) PaymentEntry(m, v) else null
+                        }
+                        if (nonZero.isEmpty() && total == 0.0) {
+                            listOf(PaymentEntry("cash", 0.0))
+                        } else {
+                            nonZero
                         }
                     }
                     onComplete(payments)
                 },
-                enabled = !busy && total > 0 && bluetoothReady,
+                enabled = !busy && total >= 0.0 && cart.isNotEmpty() && bluetoothReady,
                 colors = ButtonDefaults.buttonColors(containerColor = GpowerEmerald),
             ) {
                 Text(

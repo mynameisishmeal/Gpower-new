@@ -11,7 +11,7 @@ export interface IDevice {
 }
 
 const DeviceSchema = new Schema<IDevice>({
-  deviceId: { type: String, required: true, unique: true, index: true },
+  deviceId: { type: String, required: true, unique: true },
   name: { type: String, required: true, trim: true },
   type: { type: String, enum: ['android', 'desktop', 'web'], default: 'web' },
   firstSeenAt: { type: Date, default: Date.now },

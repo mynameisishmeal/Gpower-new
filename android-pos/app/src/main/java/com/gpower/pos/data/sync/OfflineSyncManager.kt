@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,7 +34,7 @@ class OfflineSyncManager(
     private val db: PosDatabase,
     private val api: FailoverApiClient,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
     private var periodicJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -51,6 +52,11 @@ class OfflineSyncManager(
     val pendingSales: StateFlow<List<PendingSale>> = _pendingSales.asStateFlow()
 
     fun start() {
+        if (!scope.isActive) {
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        }
+        // Recover any sales left in "syncing" if the device lost battery or was killed mid-upload
+        db.resetSyncingSalesToPending()
         refreshQueueCounts()
         registerNetworkWatcher()
         periodicJob?.cancel()
@@ -91,6 +97,7 @@ class OfflineSyncManager(
             runCatching { cm?.unregisterNetworkCallback(cb) }
         }
         networkCallback = null
+        scope.cancel()
     }
 
     private fun handleNetworkAppeared() {

@@ -27,6 +27,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
+import com.google.mlkit.vision.barcode.BarcodeScanner
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.ExecutorService
@@ -41,6 +42,8 @@ class BarcodeScannerActivity : ComponentActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var cameraExecutor: ExecutorService
     private var camera: Camera? = null
+    private var barcodeScanner: BarcodeScanner? = null
+    private var toneGenerator: ToneGenerator? = null
     private var torchEnabled = false
     private val handled = AtomicBoolean(false)
 
@@ -136,43 +139,48 @@ class BarcodeScannerActivity : ComponentActivity() {
     private fun startCamera() {
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
-            val provider = providerFuture.get()
-            val preview = Preview.Builder().build().also {
-                it.surfaceProvider = previewView.surfaceProvider
-            }
-
-            val scanner = BarcodeScanning.getClient()
-            val analysis = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-
-            analysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                val mediaImage = imageProxy.image
-                if (mediaImage == null || handled.get()) {
-                    imageProxy.close()
-                    return@setAnalyzer
+            try {
+                val provider = providerFuture.get()
+                val preview = Preview.Builder().build().also {
+                    it.surfaceProvider = previewView.surfaceProvider
                 }
-                val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
-                scanner.process(image)
-                    .addOnSuccessListener { barcodes ->
-                        val raw = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue?.trim()
-                        if (!raw.isNullOrBlank() && handled.compareAndSet(false, true)) {
-                            runCatching {
-                                ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
-                                    .startTone(ToneGenerator.TONE_PROP_BEEP, 120)
-                            }
-                            runOnUiThread {
-                                setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_BARCODE, raw))
-                                finish()
+
+                val scanner = BarcodeScanning.getClient()
+                barcodeScanner?.close()
+                barcodeScanner = scanner
+
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .build()
+
+                analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                    val mediaImage = imageProxy.image
+                    if (mediaImage == null || handled.get()) {
+                        imageProxy.close()
+                        return@setAnalyzer
+                    }
+                    val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+                    scanner.process(image)
+                        .addOnSuccessListener { barcodes ->
+                            val raw = barcodes.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue?.trim()
+                            if (!raw.isNullOrBlank() && handled.compareAndSet(false, true)) {
+                                runCatching {
+                                    if (toneGenerator == null) {
+                                        toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
+                                    }
+                                    toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
+                                }
+                                runOnUiThread {
+                                    setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_BARCODE, raw))
+                                    finish()
+                                }
                             }
                         }
-                    }
-                    .addOnCompleteListener {
-                        imageProxy.close()
-                    }
-            }
+                        .addOnCompleteListener {
+                            imageProxy.close()
+                        }
+                }
 
-            try {
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
             } catch (e: Exception) {
@@ -185,6 +193,10 @@ class BarcodeScannerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        runCatching { barcodeScanner?.close() }
+        barcodeScanner = null
+        runCatching { toneGenerator?.release() }
+        toneGenerator = null
         cameraExecutor.shutdown()
     }
 

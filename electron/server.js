@@ -22,6 +22,21 @@ function resolveLogFile() {
 }
 
 const logFile = resolveLogFile();
+const MAX_LOG_BYTES = 5 * 1024 * 1024; // 5 MB cap
+
+try {
+  if (fs.existsSync(logFile) && fs.statSync(logFile).size > MAX_LOG_BYTES) {
+    const prevLog = `${logFile}.old`;
+    try {
+      if (fs.existsSync(prevLog)) fs.unlinkSync(prevLog);
+      fs.renameSync(logFile, prevLog);
+    } catch {
+      fs.truncateSync(logFile, 0);
+    }
+  }
+} catch {
+  // ignore rotation errors
+}
 
 function logToFile(msg) {
   const line = `[${new Date().toISOString()}] ${msg}\n`;
@@ -184,7 +199,9 @@ async function startNextServer({ appDir, preferredPort = 3000 }) {
 
   const server = http.createServer((req, res) => {
     const cleanPath = (req.url || '/').split('?')[0];
-    logToFile(`${req.method} ${cleanPath}`);
+    if (!cleanPath.startsWith('/_next/') && cleanPath !== '/favicon.ico') {
+      logToFile(`${req.method} ${cleanPath}`);
+    }
     Promise.resolve(handle(req, res)).catch((err) => {
       console.error('[Electron Server] Request handler error:', err);
       if (!res.headersSent) {

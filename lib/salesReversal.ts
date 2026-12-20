@@ -13,6 +13,11 @@ export interface SaleReversalResult {
   error?: string;
 }
 
+export interface SaleReversalOptions {
+  /** Explicitly signals a single-row deletion (even when `query` is wrapped in `$and` by applyScope). */
+  singleRow?: boolean;
+}
+
 /**
  * Deletes matching Sales records while safely reversing stock quantities,
  * customer purchase totals, and unpaid linked credit records.
@@ -20,7 +25,8 @@ export interface SaleReversalResult {
  * requests never double-restore stock or double-deduct customer balances.
  */
 export async function reverseAndDeleteSales(
-  query: Record<string, unknown>
+  query: Record<string, unknown>,
+  options: SaleReversalOptions = {}
 ): Promise<SaleReversalResult> {
   const candidates = await Sales.find(query).lean();
   if (candidates.length === 0) {
@@ -28,7 +34,7 @@ export async function reverseAndDeleteSales(
   }
 
   // Prevent single-row deletion on split-payment or credit-linked receipts (must delete full sharedid)
-  if ('_id' in query && candidates.length === 1 && candidates[0].sharedid) {
+  if ((options.singleRow || '_id' in query) && candidates.length === 1 && candidates[0].sharedid) {
     const sid = candidates[0].sharedid;
     const siblingRows = await Sales.find({ sharedid: sid })
       .select('_id paymentmethod')
@@ -69,6 +75,28 @@ export async function reverseAndDeleteSales(
     }
   }
 
+  // Precompute the true full-receipt split factor for every candidate sharedid BEFORE claiming
+  // rows so concurrent deletes claiming partial subsets of a split receipt never double-restore stock.
+  const fullSplitFactorBySharedId = new Map<string, number>();
+  if (candidateSharedIds.length > 0) {
+    const allSiblingRows = await Sales.find({ sharedid: { $in: candidateSharedIds } })
+      .select('sharedid paymentmethod')
+      .lean();
+    const methodsBySid = new Map<string, Set<string>>();
+    for (const r of allSiblingRows) {
+      if (!r.sharedid) continue;
+      let set = methodsBySid.get(r.sharedid);
+      if (!set) {
+        set = new Set<string>();
+        methodsBySid.set(r.sharedid, set);
+      }
+      if (r.paymentmethod) set.add(String(r.paymentmethod));
+    }
+    for (const [sid, set] of methodsBySid) {
+      fullSplitFactorBySharedId.set(sid, Math.max(1, set.size));
+    }
+  }
+
   // Atomically claim and delete each document so concurrent calls never double-reverse
   const deletedRows: typeof candidates = [];
   for (const doc of candidates) {
@@ -95,9 +123,12 @@ export async function reverseAndDeleteSales(
   const productRestores = new Map<string, number>();
   const customerDeductions = new Map<string, number>();
 
-  for (const [, rows] of bySharedId) {
+  for (const [key, rows] of bySharedId) {
     const distinctMethods = new Set(rows.map((r) => r.paymentmethod));
-    const splitFactor = Math.max(1, distinctMethods.size);
+    const splitFactor = Math.max(
+      fullSplitFactorBySharedId.get(key) || 1,
+      distinctMethods.size
+    );
 
     // Sum unrounded quantities per product within this receipt, then divide once by splitFactor
     const receiptCartons = new Map<string, number>();
@@ -131,15 +162,24 @@ export async function reverseAndDeleteSales(
     }
   }
 
-  // Restore stock for deleted carton sales (rounded once after full aggregation; tolerates legacy leading/trailing spaces)
+  // Restore stock for deleted carton sales with atomic 4-decimal rounding to avoid float drift
   for (const [stockname, rawQty] of stockRestores) {
-    const qty = roundCurrency(rawQty);
+    const qty = Number(rawQty.toFixed(4));
     if (qty > 0) {
-      const restored = await Stock.findOneAndUpdate({ stockname }, { $inc: { stockquantity: qty } });
+      const restorePipeline = [
+        {
+          $set: {
+            stockquantity: {
+              $round: [{ $add: [{ $ifNull: ['$stockquantity', 0] }, qty] }, 4],
+            },
+          },
+        },
+      ];
+      const restored = await Stock.findOneAndUpdate({ stockname }, restorePipeline);
       if (!restored && stockname.trim()) {
         await Stock.findOneAndUpdate(
           { stockname: { $regex: new RegExp(`^\\s*${escapeRegex(stockname.trim())}\\s*$`) } },
-          { $inc: { stockquantity: qty } }
+          restorePipeline
         );
       }
     }
@@ -147,16 +187,22 @@ export async function reverseAndDeleteSales(
 
   // Restore product weight only for kilo sales that originally deducted productweight
   for (const [productname, rawQty] of productRestores) {
-    const qty = roundCurrency(rawQty);
+    const qty = Number(rawQty.toFixed(4));
     if (qty > 0) {
-      const restored = await Product.findOneAndUpdate(
-        { productname },
-        { $inc: { productweight: qty } }
-      );
+      const restorePipeline = [
+        {
+          $set: {
+            productweight: {
+              $round: [{ $add: [{ $ifNull: ['$productweight', 0] }, qty] }, 4],
+            },
+          },
+        },
+      ];
+      const restored = await Product.findOneAndUpdate({ productname }, restorePipeline);
       if (!restored && productname.trim()) {
         await Product.findOneAndUpdate(
           { productname: { $regex: new RegExp(`^\\s*${escapeRegex(productname.trim())}\\s*$`) } },
-          { $inc: { productweight: qty } }
+          restorePipeline
         );
       }
     }

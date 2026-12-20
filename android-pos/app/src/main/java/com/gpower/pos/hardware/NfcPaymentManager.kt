@@ -8,6 +8,7 @@ import android.nfc.tech.IsoDep
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 data class NfcHardwareStatus(
     val supported: Boolean = false,
@@ -44,12 +45,10 @@ class NfcPaymentManager(context: Context) : SoftPosPaymentProvider {
     override fun isReady(): Boolean = nfcAdapter != null && nfcAdapter.isEnabled
 
     fun refreshHardwareState(): NfcHardwareStatus {
-        val current = _status.value.copy(
-            supported = nfcAdapter != null,
-            enabled = nfcAdapter?.isEnabled == true,
-        )
-        _status.value = current
-        return current
+        val supported = nfcAdapter != null
+        val enabled = nfcAdapter?.isEnabled == true
+        _status.update { it.copy(supported = supported, enabled = enabled) }
+        return _status.value
     }
 
     fun startCardTapListener(activity: Activity, onCardDetected: (uidHex: String, techSummary: String) -> Unit) {
@@ -63,30 +62,40 @@ class NfcPaymentManager(context: Context) : SoftPosPaymentProvider {
             NfcAdapter.FLAG_READER_NFC_B or
             NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK
 
-        adapter.enableReaderMode(
-            activity,
-            { tag: Tag ->
-                val uidHex = tag.id?.joinToString(":") { b -> "%02X".format(b) }.orEmpty()
-                val isEmvIsoDep = IsoDep.get(tag) != null
-                val techLabel = if (isEmvIsoDep) "Contactless EMV (ISO-DEP)" else "NFC Tag"
-                _status.value = _status.value.copy(
-                    lastDetectedCardUid = uidHex,
-                    lastCardType = techLabel,
+        val started = runCatching {
+            adapter.enableReaderMode(
+                activity,
+                { tag: Tag ->
+                    val uidHex = tag.id?.joinToString(":") { b -> "%02X".format(b) }.orEmpty()
+                    val isEmvIsoDep = IsoDep.get(tag) != null
+                    val techLabel = if (isEmvIsoDep) "Contactless EMV (ISO-DEP)" else "NFC Tag"
+                    _status.update {
+                        it.copy(
+                            lastDetectedCardUid = uidHex,
+                            lastCardType = techLabel,
+                        )
+                    }
+                    onCardDetected(uidHex, techLabel)
+                },
+                flags,
+                null
+            )
+            true
+        }.getOrDefault(false)
+
+        if (started) {
+            _status.update {
+                it.copy(
+                    supported = true,
+                    enabled = true,
+                    listening = true,
                 )
-                onCardDetected(uidHex, techLabel)
-            },
-            flags,
-            null
-        )
-        _status.value = _status.value.copy(
-            supported = true,
-            enabled = true,
-            listening = true,
-        )
+            }
+        }
     }
 
     fun stopCardTapListener(activity: Activity) {
         runCatching { nfcAdapter?.disableReaderMode(activity) }
-        _status.value = _status.value.copy(listening = false)
+        _status.update { it.copy(listening = false) }
     }
 }

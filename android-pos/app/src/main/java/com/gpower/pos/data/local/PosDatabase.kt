@@ -579,6 +579,14 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
     }
 
     @Synchronized
+    fun resetSyncingSalesToPending() {
+        val cv = ContentValues().apply {
+            put("status", "pending")
+        }
+        writableDatabase.update("pending_sales", cv, "status = 'syncing'", null)
+    }
+
+    @Synchronized
     fun deletePendingSale(clientRequestId: String) {
         writableDatabase.delete("pending_sales", "client_request_id = ?", arrayOf(clientRequestId))
     }

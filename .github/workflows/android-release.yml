@@ -69,6 +69,12 @@ jobs:
           APK_SRC="android-pos/app/build/outputs/apk/release/app-release.apk"
           APK_DEST="Gpower-POS-Z108-v${VERSION}.apk"
 
+          GRADLE_VERSION=$(grep -E 'versionName\s*=' android-pos/app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -n "$GRADLE_VERSION" ] && [ "$GRADLE_VERSION" != "$VERSION" ]; then
+            echo "ERROR: Tag version ($VERSION) does not match build.gradle.kts versionName ($GRADLE_VERSION)." >&2
+            exit 1
+          fi
+
           if [ ! -f "$APK_SRC" ]; then
             echo "ERROR: APK not found at $APK_SRC" >&2
             ls -la android-pos/app/build/outputs/apk/release/ || true
@@ -81,6 +87,7 @@ jobs:
             gh release upload "$TAG" "$APK_DEST" --clobber
           else
             gh release create "$TAG" "$APK_DEST" \
+              --latest=false \
               --target "$GITHUB_SHA" \
               --title "Gpower Z108 Android POS ${TAG}" \
               --notes "Native Android POS APK for ZCS Z108 Smart POS (dual screen, silent built-in thermal printing, EAN-13 barcode scan/print, multi-server failover & offline sync)."

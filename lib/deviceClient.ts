@@ -63,19 +63,37 @@ export function getDeviceInfo(): ClientDeviceInfo | null {
  * Sessions created before devices existed (or on a re-installed client) are re-bound to this device
  * so every sale is tagged. Safe to call repeatedly; only talks to the server on a mismatch.
  */
-export async function bindDeviceIfNeeded(serverDeviceId?: string | null): Promise<void> {
+export async function bindDeviceIfNeeded(
+  serverDeviceId?: string | null
+): Promise<ClientDeviceInfo | null> {
   const info = getDeviceInfo();
-  if (!info) return;
-  if (serverDeviceId && serverDeviceId === info.deviceId) return;
+  if (!info) return null;
+  if (serverDeviceId && serverDeviceId === info.deviceId) return null;
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
   try {
-    await fetch('/api/auth/device', {
+    const res = await fetch('/api/auth/device', {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(info),
+      signal: controller.signal,
     });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (data?.success && data.device?.deviceId) {
+      return {
+        deviceId: String(data.device.deviceId),
+        deviceName: String(data.device.deviceName || info.deviceName),
+        deviceType: (data.device.deviceType as ClientDeviceType) || info.deviceType,
+      };
+    }
+    return null;
   } catch {
-    // non-fatal: sales will simply be untagged until the next successful bind
+    // non-fatal: sales will simply use existing binding until the next successful bind
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }

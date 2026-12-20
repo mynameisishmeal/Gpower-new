@@ -106,6 +106,7 @@ export function formatReceiptWithSettings(
       trimmed.startsWith('Date:') ||
       trimmed.startsWith('Time:') ||
       trimmed.startsWith('Seller:') ||
+      trimmed.startsWith('Device:') ||
       trimmed.startsWith('Customer:') ||
       trimmed.startsWith('Sale #:') ||
       trimmed.startsWith('Receipt #:')

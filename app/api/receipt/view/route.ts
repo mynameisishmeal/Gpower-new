@@ -28,7 +28,9 @@ export async function GET(request: Request) {
     if (scopeError || !scope) {
       return scopeError!;
     }
-    const sales = await Sales.find(applyScope({ sharedid: id }, scope)).lean();
+    const sales = await Sales.find(applyScope({ sharedid: id }, scope))
+      .sort({ _id: 1 })
+      .lean();
     if (sales.length === 0) {
       return NextResponse.json({ error: 'Receipt not found', sales: [] }, { status: 404 });
     }

@@ -48,7 +48,7 @@ export async function DELETE(request: Request) {
 
     if (targetIsSuperAdmin) {
       const sadminCount = await User.countDocuments({
-        role: { $in: ['sadmin', 'super admin', 'Super Admin'] },
+        role: { $regex: /^\s*(sadmin|super\s+admin)\s*$/i },
       });
       if (sadminCount <= 1) {
         return NextResponse.json(

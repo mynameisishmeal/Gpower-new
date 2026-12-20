@@ -14,17 +14,19 @@ export async function DELETE(request: Request) {
     }
 
     const { searchParams } = new URL(request.url);
+    const id = searchParams.get('id');
+    const sharedid = searchParams.get('sharedid');
+    const saledate = searchParams.get('saledate');
+    const deviceParam = searchParams.get('deviceId');
+
     const { scope, error: scopeError } = resolveSalesScope(auth, {
-      deviceParam: searchParams.get('deviceId'),
+      deviceParam,
       scopeParam: searchParams.get('scope'),
+      includeLegacy: !deviceParam && Boolean(id || sharedid),
     });
     if (scopeError || !scope) {
       return scopeError!;
     }
-
-    const id = searchParams.get('id');
-    const sharedid = searchParams.get('sharedid');
-    const saledate = searchParams.get('saledate');
 
     const query: Record<string, unknown> = {};
 
@@ -49,7 +51,9 @@ export async function DELETE(request: Request) {
     }
 
     await dbConnect();
-    const result = await reverseAndDeleteSales(applyScope(query, scope));
+    const result = await reverseAndDeleteSales(applyScope(query, scope), {
+      singleRow: Boolean(id),
+    });
 
     if (result.blockedByPaidCredit || result.blockedBySplitReceipt) {
       return NextResponse.json({ success: false, error: result.error }, { status: 409 });

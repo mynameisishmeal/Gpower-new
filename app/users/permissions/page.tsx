@@ -97,10 +97,12 @@ export default function PermissionsPage() {
   const [devices, setDevices] = useState<DeviceRow[]>([]);
   const [allowedDeviceIds, setAllowedDeviceIds] = useState<string[]>([]);
   const [deviceNameDrafts, setDeviceNameDrafts] = useState<Record<string, string>>({});
+  const [renamingId, setRenamingId] = useState<string | null>(null);
 
   const handleUserSelect = useCallback((user: ManagedUser) => {
     setSelectedUser(user);
     setAllowedDeviceIds(Array.isArray(user.allowedDeviceIds) ? user.allowedDeviceIds : []);
+    setDeviceNameDrafts({});
     setPermissions({
       ...DEFAULT_PERMISSIONS,
       ...(user.permissions || {}),
@@ -171,7 +173,8 @@ export default function PermissionsPage() {
 
   const renameDevice = async (deviceId: string) => {
     const name = (deviceNameDrafts[deviceId] || '').trim();
-    if (!name) return;
+    if (!name || renamingId === deviceId) return;
+    setRenamingId(deviceId);
     try {
       const res = await fetch('/api/devices/update', {
         method: 'POST',
@@ -180,7 +183,10 @@ export default function PermissionsPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
-        setDevices((prev) => prev.map((d) => (d.deviceId === deviceId ? { ...d, name } : d)));
+        const savedName = data.device?.name || name;
+        setDevices((prev) =>
+          prev.map((d) => (d.deviceId === deviceId ? { ...d, name: savedName } : d))
+        );
         setDeviceNameDrafts((prev) => {
           const next = { ...prev };
           delete next[deviceId];
@@ -192,6 +198,8 @@ export default function PermissionsPage() {
       }
     } catch {
       showToast('Network error renaming device', 'error');
+    } finally {
+      setRenamingId(null);
     }
   };
 
@@ -251,6 +259,7 @@ export default function PermissionsPage() {
       });
       showToast('Granted Access to All Pages', 'success');
     } else {
+      setAllowedDeviceIds([]);
       setPermissions({
         canViewDashboard: false,
         canSell: false,
@@ -667,11 +676,10 @@ export default function PermissionsPage() {
                             <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
                               {devices.map((d) => {
                                 const checked = allowedDeviceIds.includes(d.deviceId);
-                                const draft = deviceNameDrafts[d.deviceId];
                                 return (
-                                  <div
+                                  <label
                                     key={d.deviceId}
-                                    className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2"
+                                    className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2 cursor-pointer hover:bg-slate-50"
                                   >
                                     <input
                                       type="checkbox"
@@ -690,27 +698,7 @@ export default function PermissionsPage() {
                                         Last seller: {d.lastSellerEmail || '—'}
                                       </p>
                                     </div>
-                                    <input
-                                      type="text"
-                                      value={draft ?? ''}
-                                      placeholder="Rename…"
-                                      onChange={(e) =>
-                                        setDeviceNameDrafts((prev) => ({
-                                          ...prev,
-                                          [d.deviceId]: e.target.value,
-                                        }))
-                                      }
-                                      className="w-28 px-2 py-1 text-xs border border-slate-200 rounded-md"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() => void renameDevice(d.deviceId)}
-                                      disabled={!draft?.trim()}
-                                      className="text-xs px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 disabled:opacity-40"
-                                    >
-                                      Save name
-                                    </button>
-                                  </div>
+                                  </label>
                                 );
                               })}
                             </div>
@@ -774,6 +762,69 @@ export default function PermissionsPage() {
                 </>
               )}
             </div>
+          </div>
+          {/* Always-visible Registered Devices panel (works even with no non-sadmin users or when canViewAllDevices is ON) */}
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-200/80 p-6">
+            <div className="flex items-center gap-2 mb-1">
+              <Smartphone className="w-5 h-5 text-cyan-600" />
+              <h2 className="text-base font-bold text-slate-900">
+                Registered POS Devices &amp; Terminals ({devices.length})
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 mb-4">
+              Give each desktop PC, browser, or Z108 handheld a friendly name (e.g. &ldquo;Counter 1&rdquo;, &ldquo;Main POS&rdquo;) so sales history and receipts stay easy to read.
+            </p>
+            {devices.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                No devices registered yet. Devices appear here automatically after someone signs in.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {devices.map((d) => {
+                  const draft = deviceNameDrafts[d.deviceId] ?? '';
+                  const isRenaming = renamingId === d.deviceId;
+                  return (
+                    <div
+                      key={d.deviceId}
+                      className="flex flex-wrap items-center gap-2 bg-slate-50/70 border border-slate-200 rounded-xl px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold text-slate-900 truncate">
+                          {d.name}{' '}
+                          <span className="text-[10px] font-semibold text-slate-500 uppercase bg-white border border-slate-200 px-1.5 py-0.5 rounded">
+                            {d.type}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          Last seller: {d.lastSellerEmail || '—'} · ID: {d.deviceId.slice(-8)}
+                        </p>
+                      </div>
+                      <input
+                        type="text"
+                        value={draft}
+                        maxLength={60}
+                        placeholder="New name…"
+                        onChange={(e) =>
+                          setDeviceNameDrafts((prev) => ({
+                            ...prev,
+                            [d.deviceId]: e.target.value,
+                          }))
+                        }
+                        className="w-36 px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void renameDevice(d.deviceId)}
+                        disabled={isRenaming || !draft.trim()}
+                        className="text-xs px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 font-semibold cursor-pointer"
+                      >
+                        {isRenaming ? 'Saving…' : 'Rename'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       </div>

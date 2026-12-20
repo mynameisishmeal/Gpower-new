@@ -14,6 +14,7 @@ export interface SearchableSelectProps {
   onChange: (value: string) => void;
   placeholder: string;
   allowCustom?: boolean;
+  disabled?: boolean;
 }
 
 export function SearchableSelect({
@@ -22,6 +23,7 @@ export function SearchableSelect({
   onChange,
   placeholder,
   allowCustom = false,
+  disabled = false,
 }: SearchableSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -70,6 +72,7 @@ export function SearchableSelect({
   }, [isOpen, search, options, allowCustom, onChange]);
 
   const handleToggleOpen = () => {
+    if (disabled) return;
     const next = !isOpen;
     setIsOpen(next);
     if (next) {
@@ -117,8 +120,11 @@ export function SearchableSelect({
     <div ref={containerRef} className="relative mb-4 w-full">
       <button
         type="button"
+        disabled={disabled}
         onClick={handleToggleOpen}
-        className="w-full px-4 py-3 border border-gray-300 rounded-lg cursor-pointer flex items-center justify-between bg-white text-left focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all shadow-sm"
+        className={`w-full px-4 py-3 border border-gray-300 rounded-lg flex items-center justify-between text-left focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all shadow-sm ${
+          disabled ? 'bg-gray-100 cursor-not-allowed opacity-60' : 'bg-white cursor-pointer'
+        }`}
       >
         <span
           className={`truncate text-sm ${
@@ -134,7 +140,7 @@ export function SearchableSelect({
         />
       </button>
 
-      {isOpen && (
+      {isOpen && !disabled && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="absolute z-50 w-full mt-1.5 bg-white border border-gray-300 rounded-xl shadow-2xl max-h-64 overflow-hidden animate-in fade-in zoom-in-95 duration-150"

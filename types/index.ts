@@ -154,6 +154,9 @@ export interface ISession {
   firstname?: string;
   lastname?: string;
   permissions?: Record<string, boolean>;
+  deviceId?: string;
+  deviceName?: string;
+  deviceType?: string;
 }
 
 // API Response Types

@@ -25,6 +25,8 @@ import com.gpower.pos.data.model.SyncStatus
 import com.gpower.pos.data.model.UserSession
 import com.gpower.pos.data.model.currentDateTimeDisplay
 import com.gpower.pos.data.model.formatNaira
+import com.gpower.pos.data.model.millisToDMY
+import com.gpower.pos.data.model.normalizeName
 import com.gpower.pos.data.model.roundCurrency
 import com.gpower.pos.data.model.todayDMY
 import com.gpower.pos.data.mongo.DirectMongoRepository
@@ -54,6 +56,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 data class OfflineApprovalState(
     val approved: Boolean = false,
@@ -65,6 +68,8 @@ data class PendingOfflineApprovalRequest(
     val payments: List<PaymentEntry>,
     val total: Double,
     val itemCount: Int,
+    val clientRequestId: String = "",
+    val payloadJson: String = "",
     val onSuccess: (ReceiptData) -> Unit,
 )
 
@@ -124,8 +129,51 @@ class PosController(
     private val _salesDateDMY = MutableStateFlow(todayDMY())
     val salesDateDMY: StateFlow<String> = _salesDateDMY.asStateFlow()
 
+    private val busyCount = AtomicInteger(0)
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
+
+    private fun beginBusy() {
+        if (busyCount.incrementAndGet() > 0) {
+            _busy.value = true
+        }
+    }
+
+    private fun endBusy() {
+        if (busyCount.decrementAndGet() <= 0) {
+            busyCount.set(0)
+            _busy.value = false
+        }
+    }
+
+    private suspend inline fun <T> withBusy(block: suspend () -> T): T {
+        beginBusy()
+        return try {
+            block()
+        } finally {
+            endBusy()
+        }
+    }
+
+    private fun roleRank(role: String): Int = when (role.trim().lowercase(Locale.US)) {
+        "sadmin", "super admin" -> 3
+        "admin" -> 2
+        else -> 1
+    }
+
+    // Active Sales History & Expense filter memory so mutations/syncs don't wipe active filters
+    private var hasFilteredSalesQuery: Boolean = false
+    private var lastSalesDateList: List<String>? = null
+    private var lastSalesPayment: String = "all"
+    private var lastSalesType: String = "all"
+    private var lastSalesSeller: String = "all"
+    private var lastSalesSearch: String = ""
+    private var lastSalesDevice: String = ""
+    private var lastSalesSellerScope: String = ""
+
+    private var lastExpenseDate: String = ""
+    private var lastExpenseCategory: String = "All"
+    private var lastExpenseDateList: List<String>? = null
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
@@ -213,7 +261,8 @@ class PosController(
                 }
                 if (syncedCount > 0) {
                     _catalog.value = db.getCatalog()
-                    loadSalesHistory(_salesDateDMY.value, "")
+                    reloadSalesHistory()
+                    loadDashboardStats()
                     showToast("Network restored! Synced $syncedCount offline sale(s) online.")
                 } else if (hadApproval) {
                     refreshAllData()
@@ -261,12 +310,13 @@ class PosController(
 
     fun saveServers(list: List<ServerEndpoint>) {
         val cleaned = list
-            .filter { it.url.isNotBlank() }
+            .map { it.copy(url = it.url.trim().trimEnd('/')) }
+            .filter { FailoverApiClient.isValidHttpUrl(it.url) }
             .sortedBy { it.priority }
-            .mapIndexed { idx, ep -> ep.copy(priority = idx + 1, url = ep.url.trim().trimEnd('/')) }
+            .mapIndexed { idx, ep -> ep.copy(priority = idx + 1) }
         db.saveServerEndpoints(cleaned)
         _servers.value = cleaned
-        cleaned.firstOrNull { it.enabled }?.let { sessionStore.activeServerUrl = it.url }
+        sessionStore.activeServerUrl = cleaned.firstOrNull { it.enabled }?.url ?: ""
         scope.launch {
             api.selectBestServer()
         }
@@ -275,6 +325,10 @@ class PosController(
     fun addOrUpdateQuickServer(url: String, label: String = "") {
         val clean = url.trim().trimEnd('/')
         if (clean.isBlank()) return
+        if (!FailoverApiClient.isValidHttpUrl(clean)) {
+            showToast("Enter a valid http:// or https:// server URL")
+            return
+        }
         val existing = _servers.value.toMutableList()
         val matchIdx = existing.indexOfFirst { it.url.equals(clean, ignoreCase = true) }
         val type = if (FailoverApiClient.isLanUrl(clean)) "local-pc" else if (clean.contains("vercel.app")) "vercel" else "custom"
@@ -309,16 +363,13 @@ class PosController(
 
     fun testDirectDb() {
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 val (ok, latency) = api.probeDirectDb()
                 if (ok) {
                     showToast("Direct Database connected (${latency}ms) — works even if all servers are off!")
                 } else {
                     showToast("Could not reach Direct Database right now — check internet or DB address")
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -361,23 +412,19 @@ class PosController(
 
     fun pushServersToCloud() {
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.pushServerEndpointsToCloud(_servers.value)) {
                     is ApiResult.Success -> showToast("Server failover list synced to cloud for all devices!")
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast("Saved locally — will sync when server is reachable")
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
 
     fun syncServersFromCloud() {
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.fetchSettingsAndSyncServers()) {
                     is ApiResult.Success -> {
                         _servers.value = db.getServerEndpoints()
@@ -387,8 +434,6 @@ class PosController(
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast("Unable to reach server right now")
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -397,8 +442,7 @@ class PosController(
 
     fun login(email: String, password: String, onDone: (Boolean, String) -> Unit) {
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 // Ensure we have discovered a reachable LAN/cloud server silently if none active yet
                 if (!activeServer.value.isOnline) {
                     api.selectBestServer()
@@ -412,6 +456,7 @@ class PosController(
                             _catalog.value = db.getCatalog()
                             _customers.value = db.getCustomers()
                             loadSalesHistory(_salesDateDMY.value, "")
+                            loadDashboardStats()
                             syncCustomerDisplayFromCart()
                             onDone(true, "Welcome, ${res.data.displayName} (Offline Mode)")
                         } else {
@@ -423,8 +468,6 @@ class PosController(
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -436,8 +479,31 @@ class PosController(
         _salesScopeLabel.value = ""
         _dashboardDeviceFilter.value = ""
         _dashboardSellerScope.value = ""
+        _dashboardStats.value = DashboardStats()
+        _salesHistory.value = emptyList()
+        _salesHistoryTotal.value = 0.0
+        _salesDateDMY.value = todayDMY()
+        _analyticsSummary.value = AnalyticsSummary()
+        _credits.value = emptyList()
+        _expenses.value = emptyList()
+        _staffUsers.value = emptyList()
+        _customerSales.value = emptyList()
+        _lastReceipt.value = null
         _offlineApproval.value = OfflineApprovalState()
         _pendingOfflineApproval.value = null
+        hasFilteredSalesQuery = false
+        lastSalesDateList = null
+        lastSalesPayment = "all"
+        lastSalesType = "all"
+        lastSalesSeller = "all"
+        lastSalesSearch = ""
+        lastSalesDevice = ""
+        lastSalesSellerScope = ""
+        lastExpenseDate = ""
+        lastExpenseCategory = "All"
+        lastExpenseDateList = null
+        // Reload sanitized settings (alertEmail/alertTelegram stripped by clearSession)
+        _storeSettings.value = sessionStore.getStoreSettings()
         clearCart()
         customerDisplay.updateState(CustomerScreenState.Welcome(_storeSettings.value.storeName))
     }
@@ -480,7 +546,12 @@ class PosController(
         )
         _pendingOfflineApproval.value = null
         if (req != null && req.payments.isNotEmpty()) {
-            saveCurrentCartAsOfflineSale(req.payments, req.onSuccess)
+            saveCurrentCartAsOfflineSale(
+                payments = req.payments,
+                onSuccess = req.onSuccess,
+                existingRequestId = req.clientRequestId,
+                existingPayloadJson = req.payloadJson,
+            )
         } else {
             showToast("Offline selling approved. Sales will auto-sync as soon as network returns.")
         }
@@ -534,7 +605,12 @@ class PosController(
                 _pendingOfflineApproval.value = null
                 onResult(true, "")
                 if (req != null && req.payments.isNotEmpty()) {
-                    saveCurrentCartAsOfflineSale(req.payments, req.onSuccess)
+                    saveCurrentCartAsOfflineSale(
+                        payments = req.payments,
+                        onSuccess = req.onSuccess,
+                        existingRequestId = req.clientRequestId,
+                        existingPayloadJson = req.payloadJson,
+                    )
                 } else {
                     showToast("Offline selling approved by $approverName. Will auto-sync when network returns.")
                 }
@@ -546,8 +622,7 @@ class PosController(
 
     fun refreshAllData() {
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 api.selectBestServer()
                 when (val sRes = api.fetchSettingsAndSyncServers()) {
                     is ApiResult.Success -> {
@@ -590,11 +665,9 @@ class PosController(
                 if (activeServer.value.isOnline && _offlineApproval.value.approved) {
                     _offlineApproval.value = OfflineApprovalState()
                 }
-                loadSalesHistory(_salesDateDMY.value, "")
+                reloadSalesHistory()
                 loadDashboardStats()
                 syncCustomerDisplayFromCart()
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -638,6 +711,11 @@ class PosController(
             current[idx] = current[idx].copy(quantity = rounded)
         }
         _cart.value = current
+        // Keep discount clamped within updated subtotal so removing/reducing items never leaves stale discount
+        val updatedSub = roundCurrency(current.sumOf { it.lineTotal })
+        if (_discount.value > updatedSub) {
+            _discount.value = updatedSub
+        }
         syncCustomerDisplayFromCart()
     }
 
@@ -648,7 +726,7 @@ class PosController(
     }
 
     fun setSelectedCustomer(name: String) {
-        _selectedCustomer.value = name.trim()
+        _selectedCustomer.value = normalizeName(name)
     }
 
     fun clearCart() {
@@ -707,9 +785,12 @@ class PosController(
     }
 
     fun generateBarcodeForItem(item: CatalogItem) {
+        if (_session.value?.hasPermission("canManageInventory") != true) {
+            showToast("Permission required to manage inventory barcodes")
+            return
+        }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.generateBarcodeForItem(item.id, item.type)) {
                     is ApiResult.Success -> {
                         _catalog.value = db.getCatalog()
@@ -719,8 +800,6 @@ class PosController(
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast("Could not generate barcode right now")
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -740,6 +819,10 @@ class PosController(
         payments: List<PaymentEntry>,
         onSuccess: (ReceiptData) -> Unit,
     ) {
+        if (_session.value?.hasPermission("canSell") != true) {
+            showToast("Permission required to process sales")
+            return
+        }
         val btBlockError = printer.checkPrinterReadyForSale()
         if (btBlockError != null) {
             _bluetoothGranted.value = printer.hasBluetoothPermission()
@@ -754,7 +837,7 @@ class PosController(
         val subtotal = cartSubtotal()
         val disc = _discount.value
         val total = cartTotal()
-        val customer = _selectedCustomer.value.trim()
+        val customer = normalizeName(_selectedCustomer.value)
         val seller = _session.value?.email ?: "cashier"
 
         if (payments.any { it.method == "credit" } && customer.isBlank()) {
@@ -772,11 +855,14 @@ class PosController(
         val payloadJson = api.buildSalePayloadJson(items, payments, disc, customer, clientRequestId, offlineSeller = seller)
 
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.submitRawSalePayload(payloadJson, clientRequestId)) {
                     is ApiResult.Success -> {
                         val r = res.data
+                        val hasAuthTotals = r.subtotal > 0.0 || (subtotal == 0.0 && r.total == 0.0)
+                        val authSubtotal = if (hasAuthTotals) r.subtotal else subtotal
+                        val authDiscount = if (hasAuthTotals) r.discount else disc
+                        val authTotal = if (hasAuthTotals) r.total else total
                         val receipt = ReceiptData(
                             saleNo = r.saleNo,
                             sharedId = r.sharedId,
@@ -784,13 +870,14 @@ class PosController(
                             isOfflineQueued = false,
                             dateTime = r.dateTime.ifBlank { currentDateTimeDisplay() },
                             seller = seller,
+                            deviceName = _currentDeviceName.value,
                             customerName = customer,
                             items = items.map {
                                 ReceiptItem(it.item.name, it.item.type, it.item.price, it.quantity, it.lineTotal)
                             },
-                            subtotal = subtotal,
-                            discount = disc,
-                            total = total,
+                            subtotal = authSubtotal,
+                            discount = authDiscount,
+                            total = authTotal,
                             payments = payments,
                         )
                         if (_offlineApproval.value.approved) {
@@ -812,21 +899,27 @@ class PosController(
 
                     is ApiResult.NetworkError -> {
                         // Database & servers are unreachable -> require Super Admin approval before offline selling!
+                        // Reuse the SAME clientRequestId + payloadJson so a timeout after server commit never double-charges!
                         if (_offlineApproval.value.approved) {
-                            saveCurrentCartAsOfflineSale(payments, onSuccess)
+                            saveCurrentCartAsOfflineSale(
+                                payments = payments,
+                                onSuccess = onSuccess,
+                                existingRequestId = clientRequestId,
+                                existingPayloadJson = payloadJson,
+                            )
                         } else {
                             _pendingOfflineApproval.value = PendingOfflineApprovalRequest(
                                 payments = payments,
                                 total = total,
                                 itemCount = items.size,
+                                clientRequestId = clientRequestId,
+                                payloadJson = payloadJson,
                                 onSuccess = onSuccess,
                             )
                             showToast("Server/database unreachable — Super Admin approval required to sell offline")
                         }
                     }
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -834,6 +927,8 @@ class PosController(
     private fun saveCurrentCartAsOfflineSale(
         payments: List<PaymentEntry>,
         onSuccess: (ReceiptData) -> Unit,
+        existingRequestId: String = "",
+        existingPayloadJson: String = "",
     ) {
         val btBlockError = printer.checkPrinterReadyForSale()
         if (btBlockError != null) {
@@ -846,10 +941,12 @@ class PosController(
         val subtotal = cartSubtotal()
         val disc = _discount.value
         val total = cartTotal()
-        val customer = _selectedCustomer.value.trim()
+        val customer = normalizeName(_selectedCustomer.value)
         val seller = _session.value?.email ?: "cashier"
-        val clientRequestId = "z108-${UUID.randomUUID()}"
-        val payloadJson = api.buildSalePayloadJson(items, payments, disc, customer, clientRequestId, offlineSeller = seller)
+        val clientRequestId = existingRequestId.ifBlank { "z108-${UUID.randomUUID()}" }
+        val payloadJson = existingPayloadJson.ifBlank {
+            api.buildSalePayloadJson(items, payments, disc, customer, clientRequestId, offlineSeller = seller)
+        }
 
         val receipt = ReceiptData(
             saleNo = null,
@@ -858,6 +955,7 @@ class PosController(
             isOfflineQueued = true,
             dateTime = currentDateTimeDisplay(),
             seller = seller,
+            deviceName = _currentDeviceName.value,
             customerName = customer,
             items = items.map {
                 ReceiptItem(it.item.name, it.item.type, it.item.price, it.quantity, it.lineTotal)
@@ -886,7 +984,8 @@ class PosController(
         )
         syncManager.refreshQueueCounts()
         finalizeSaleLocally(items, receipt)
-        loadSalesHistory(_salesDateDMY.value, "")
+        reloadSalesHistory()
+        loadDashboardStats()
         showToast("Offline sale saved — will sync automatically as soon as network returns")
         onSuccess(receipt)
     }
@@ -925,10 +1024,11 @@ class PosController(
         }
 
         if (!receipt.isOfflineQueued) {
-            // Refresh stock & today's history in background
+            // Refresh stock, history & dashboard KPIs in background
             scope.launch {
                 api.syncCatalog().let { if (it is ApiResult.Success) _catalog.value = it.data }
-                loadSalesHistory(_salesDateDMY.value, "")
+                reloadSalesHistory()
+                loadDashboardStats()
             }
         }
     }
@@ -1011,8 +1111,7 @@ class PosController(
             return
         }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.renameDevice(deviceId, clean)) {
                     is ApiResult.Success -> {
                         if (deviceId == currentDeviceId) {
@@ -1032,8 +1131,6 @@ class PosController(
                         onDone(false, res.message)
                     }
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1046,12 +1143,56 @@ class PosController(
 
     // ---- Sales History ----
 
+    fun retryFailedOfflineSales() {
+        syncManager.retryFailedSales()
+        showToast("Retrying failed offline sale(s)...")
+    }
+
+    fun discardPendingOfflineSale(clientRequestId: String) {
+        if (_session.value?.isSuperAdmin != true) {
+            showToast("Only a Super Admin can discard queued offline sales")
+            return
+        }
+        syncManager.discardPendingSale(clientRequestId)
+        scope.launch {
+            kotlinx.coroutines.delay(150)
+            reloadSalesHistory()
+            loadDashboardStats()
+        }
+        showToast("Discarded queued offline sale")
+    }
+
+    fun reloadSalesHistory() {
+        if (hasFilteredSalesQuery) {
+            loadSalesHistoryFiltered(
+                dateList = lastSalesDateList,
+                paymentFilter = lastSalesPayment,
+                saleTypeFilter = lastSalesType,
+                sellerFilter = lastSalesSeller,
+                search = lastSalesSearch,
+                deviceFilter = lastSalesDevice,
+                sellerScope = lastSalesSellerScope,
+            )
+        } else {
+            loadSalesHistory(
+                dateDMY = _salesDateDMY.value,
+                search = lastSalesSearch,
+                deviceFilter = lastSalesDevice,
+                sellerScope = lastSalesSellerScope,
+            )
+        }
+    }
+
     fun loadSalesHistory(
         dateDMY: String = _salesDateDMY.value,
         search: String = "",
         deviceFilter: String = "",
         sellerScope: String = "",
     ) {
+        hasFilteredSalesQuery = false
+        lastSalesSearch = search
+        lastSalesDevice = deviceFilter
+        lastSalesSellerScope = sellerScope
         _salesDateDMY.value = dateDMY
         val salesScope = resolveScope(deviceFilter, sellerScope)
         _salesScopeLabel.value = salesScope.label
@@ -1062,11 +1203,7 @@ class PosController(
                 is ApiResult.Success -> res.data.first
                 else -> db.getCachedSalesForDate(dateDMY, search).filter { salesScope.matchesRow(it) }
             }
-            val offlineRows = if (dateDMY == todayDMY()) {
-                buildTodayPendingSaleRows(search).filter { salesScope.matchesRow(it) }
-            } else {
-                emptyList()
-            }
+            val offlineRows = buildPendingSaleRows(setOf(dateDMY), search).filter { salesScope.matchesRow(it) }
             val merged = offlineRows + remoteOrCached
             _salesHistory.value = merged
             _salesHistoryTotal.value = roundCurrency(merged.sumOf { it.productTotal })
@@ -1082,14 +1219,21 @@ class PosController(
         deviceFilter: String = "",
         sellerScope: String = "",
     ) {
+        hasFilteredSalesQuery = true
+        lastSalesDateList = dateList
+        lastSalesPayment = paymentFilter
+        lastSalesType = saleTypeFilter
+        lastSalesSeller = sellerFilter
+        lastSalesSearch = search
+        lastSalesDevice = deviceFilter
+        lastSalesSellerScope = sellerScope
         if (!dateList.isNullOrEmpty()) {
             _salesDateDMY.value = dateList.first()
         }
         val salesScope = resolveScope(deviceFilter, sellerScope)
         _salesScopeLabel.value = salesScope.label
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 val remoteOrCached: List<SaleHistoryRow> = when (
                     val res = api.crmOps.fetchSalesRange(
                         dateList = dateList,
@@ -1106,92 +1250,108 @@ class PosController(
                         emptyList()
                     }
                     is ApiResult.NetworkError -> {
-                        val fallbackDate = dateList?.firstOrNull() ?: todayDMY()
-                        db.getCachedSalesForDate(fallbackDate, search).filter { salesScope.matchesRow(it) }
+                        val dates = dateList?.takeIf { it.isNotEmpty() } ?: listOf(todayDMY())
+                        dates.flatMap { d -> db.getCachedSalesForDate(d, search) }.filter { salesScope.matchesRow(it) }
                     }
                 }
-                val includesToday = dateList == null || dateList.contains(todayDMY())
-                val offlineRows = if (includesToday) {
-                    buildTodayPendingSaleRows(search).filter { row ->
-                        salesScope.matchesRow(row) &&
-                            (paymentFilter == "all" || row.paymentMethod.equals(paymentFilter, ignoreCase = true)) &&
-                            (saleTypeFilter == "all" || row.saleType.equals(saleTypeFilter, ignoreCase = true)) &&
-                            (sellerFilter == "all" || row.seller.equals(sellerFilter, ignoreCase = true))
-                    }
-                } else {
-                    emptyList()
+                val targetDateSet = dateList?.toSet()
+                val offlineRows = buildPendingSaleRows(targetDateSet, search).filter { row ->
+                    salesScope.matchesRow(row) &&
+                        (paymentFilter == "all" || row.paymentMethod.equals(paymentFilter, ignoreCase = true)) &&
+                        (saleTypeFilter == "all" || row.saleType.equals(saleTypeFilter, ignoreCase = true)) &&
+                        (sellerFilter == "all" || row.seller.equals(sellerFilter, ignoreCase = true))
                 }
                 val merged = offlineRows + remoteOrCached
                 _salesHistory.value = merged
                 _salesHistoryTotal.value = roundCurrency(merged.sumOf { it.productTotal })
-            } finally {
-                _busy.value = false
             }
         }
     }
 
-    private fun buildTodayPendingSaleRows(search: String): List<SaleHistoryRow> {
+    private fun buildPendingSaleRows(targetDates: Set<String>?, search: String): List<SaleHistoryRow> {
         val q = search.trim().lowercase(Locale.US)
-        val today = todayDMY()
         val rows = mutableListOf<SaleHistoryRow>()
-        val timeFmt = SimpleDateFormat("h:mm:ss a", Locale.US)
+        val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
         val seller = _session.value?.email ?: "cashier"
 
         for (ps in db.getAllPendingSales().sortedByDescending { it.createdAt }) {
+            val saleDateDMY = millisToDMY(ps.createdAt)
+            if (targetDates != null && saleDateDMY !in targetDates) continue
+
             val payload = runCatching { JSONObject(ps.payloadJson) }.getOrNull() ?: continue
             val dataArr = payload.optJSONArray("data") ?: continue
             val payArr = payload.optJSONArray("paymentDetails")
-            val primaryMethod = payArr?.optJSONObject(0)?.optString("method", "cash") ?: "cash"
             val discountVal = payload.optDouble("discount", 0.0)
             val customer = payload.optString("customerName", ps.customerName)
             val saleTime = timeFmt.format(Date(ps.createdAt))
+            val queuedSeller = payload.optString("offlineSeller", "").trim().lowercase(Locale.US).ifBlank { seller }
 
             val itemCount = dataArr.length()
             if (itemCount == 0) continue
 
-            // Allocate sale total across items for display consistency
+            // Expand split payments so offline sales match live MongoDB payment breakdowns
+            val payEntries = mutableListOf<Pair<String, Double>>()
+            if (payArr != null) {
+                for (p in 0 until payArr.length()) {
+                    val pObj = payArr.optJSONObject(p) ?: continue
+                    val method = pObj.optString("method", "cash").trim().lowercase(Locale.US).ifBlank { "cash" }
+                    val amt = pObj.optDouble("amount", 0.0)
+                    if (amt > 0.0 || payArr.length() == 1) {
+                        payEntries.add(method to amt)
+                    }
+                }
+            }
+            if (payEntries.isEmpty()) {
+                payEntries.add("cash" to ps.totalAmount)
+            }
+
             val rawLineTotals = (0 until itemCount).map { idx ->
                 dataArr.optJSONObject(idx)?.optDouble("Column3", 0.0) ?: 0.0
             }
             val rawSum = rawLineTotals.sum().coerceAtLeast(0.01)
 
-            for (i in 0 until itemCount) {
-                val obj = dataArr.optJSONObject(i) ?: continue
-                val name = obj.optString("Column0", "Item")
-                val price = obj.optDouble("Column1", 0.0)
-                val qty = obj.optDouble("Column2", 1.0)
-                val scaledTotal = if (i == itemCount - 1) {
-                    roundCurrency((ps.totalAmount - (0 until i).sumOf { roundCurrency(ps.totalAmount * rawLineTotals[it] / rawSum) }).coerceAtLeast(0.0))
-                } else {
-                    roundCurrency(ps.totalAmount * rawLineTotals[i] / rawSum)
-                }
-                val queuedSeller = payload.optString("offlineSeller", "").trim().lowercase(Locale.US).ifBlank { seller }
-                val row = SaleHistoryRow(
-                    id = "offline-${ps.clientRequestId}-$i",
-                    saleNo = 0,
-                    sharedId = "offline:${ps.clientRequestId}",
-                    productName = name,
-                    productPrice = price,
-                    productQuantity = qty,
-                    productTotal = scaledTotal,
-                    paymentMethod = primaryMethod,
-                    saleType = obj.optString("saletype", "Cartons"),
-                    seller = queuedSeller,
-                    saleDate = today,
-                    saleTime = "$saleTime (Pending Sync)",
-                    customerName = customer,
-                    discount = if (i == 0) discountVal else 0.0,
-                    deviceId = currentDeviceId,
-                    deviceName = _currentDeviceName.value,
-                    deviceType = "android",
-                )
-                if (q.isEmpty() ||
-                    row.productName.lowercase(Locale.US).contains(q) ||
-                    row.customerName.lowercase(Locale.US).contains(q) ||
-                    row.paymentMethod.lowercase(Locale.US).contains(q) ||
-                    "offline".contains(q)
-                ) {
-                    rows.add(row)
+            payEntries.forEachIndexed { pIdx, (method, methodAmt) ->
+                val targetMethodTotal = if (payEntries.size == 1) ps.totalAmount else roundCurrency(methodAmt)
+                var runningAllocated = 0.0
+                for (i in 0 until itemCount) {
+                    val obj = dataArr.optJSONObject(i) ?: continue
+                    val name = obj.optString("Column0", "Item")
+                    val price = obj.optDouble("Column1", 0.0)
+                    val qty = obj.optDouble("Column2", 1.0)
+                    val scaledTotal = if (i == itemCount - 1) {
+                        roundCurrency((targetMethodTotal - runningAllocated).coerceAtLeast(0.0))
+                    } else {
+                        roundCurrency(targetMethodTotal * rawLineTotals[i] / rawSum).also {
+                            runningAllocated = roundCurrency(runningAllocated + it)
+                        }
+                    }
+                    val row = SaleHistoryRow(
+                        id = "offline-${ps.clientRequestId}-$pIdx-$i",
+                        saleNo = 0,
+                        sharedId = "offline:${ps.clientRequestId}",
+                        productName = name,
+                        productPrice = price,
+                        productQuantity = qty,
+                        productTotal = scaledTotal,
+                        paymentMethod = method,
+                        saleType = obj.optString("saletype", "Cartons"),
+                        seller = queuedSeller,
+                        saleDate = saleDateDMY,
+                        saleTime = "$saleTime (Pending Sync)",
+                        customerName = customer,
+                        discount = if (pIdx == 0 && i == 0) discountVal else 0.0,
+                        deviceId = currentDeviceId,
+                        deviceName = _currentDeviceName.value,
+                        deviceType = "android",
+                    )
+                    if (q.isEmpty() ||
+                        row.productName.lowercase(Locale.US).contains(q) ||
+                        row.customerName.lowercase(Locale.US).contains(q) ||
+                        row.paymentMethod.lowercase(Locale.US).contains(q) ||
+                        "offline".contains(q)
+                    ) {
+                        rows.add(row)
+                    }
                 }
             }
         }
@@ -1203,33 +1363,62 @@ class PosController(
             showToast("Reprinting receipts requires Super Admin permission")
             return
         }
-        val rows = _salesHistory.value.filter { it.sharedId == sharedId }
-        if (rows.isEmpty()) return
-        val first = rows.first()
-        val items = rows.groupBy { "${it.saleType}::${it.productName}" }.map { (_, group) ->
-            val rep = group.first()
-            val lineTotal = roundCurrency(group.sumOf { it.productTotal })
-            ReceiptItem(rep.productName, rep.saleType, rep.productPrice, rep.productQuantity, lineTotal)
+        scope.launch {
+            withBusy {
+                val rows: List<SaleHistoryRow> = if (sharedId.startsWith("offline:")) {
+                    buildPendingSaleRows(null, "").filter { it.sharedId == sharedId }
+                        .ifEmpty { _salesHistory.value.filter { it.sharedId == sharedId } }
+                } else {
+                    val fetched = when (val res = api.crmOps.fetchReceiptBySharedId(sharedId, resolveScope(deviceFilter = "all"))) {
+                        is ApiResult.Success -> res.data
+                        else -> emptyList()
+                    }
+                    fetched.ifEmpty { _salesHistory.value.filter { it.sharedId == sharedId } }
+                }
+                if (rows.isEmpty()) {
+                    showToast("Receipt not found")
+                    return@withBusy
+                }
+                val first = rows.first()
+                // Each split payment method repeats the same line items; take the first method's rows once
+                val firstMethod = first.paymentMethod
+                val itemRows = rows.filter { it.paymentMethod.equals(firstMethod, ignoreCase = true) }
+                val items = itemRows.map { r ->
+                    ReceiptItem(
+                        name = r.productName,
+                        saleType = r.saleType,
+                        price = r.productPrice,
+                        quantity = r.productQuantity,
+                        total = roundCurrency(r.productPrice * r.productQuantity),
+                    )
+                }
+                val payments = rows.groupBy { it.paymentMethod.lowercase(Locale.US) }.map { (method, group) ->
+                    PaymentEntry(method, roundCurrency(group.sumOf { it.productTotal }))
+                }
+                val total = roundCurrency(rows.sumOf { it.productTotal })
+                val rawSubtotal = roundCurrency(items.sumOf { it.total })
+                val discount = roundCurrency(
+                    rows.maxOfOrNull { it.discount }?.takeIf { it > 0.0 }
+                        ?: (rawSubtotal - total).coerceAtLeast(0.0)
+                )
+                val subtotal = if (rawSubtotal >= total) rawSubtotal else roundCurrency(total + discount)
+                val receipt = ReceiptData(
+                    saleNo = if (first.saleNo > 0) first.saleNo else null,
+                    sharedId = first.sharedId,
+                    isOfflineQueued = first.sharedId.startsWith("offline:"),
+                    dateTime = "${first.saleDate} ${first.saleTime}".trim(),
+                    seller = first.seller,
+                    deviceName = first.deviceName,
+                    customerName = first.customerName,
+                    items = items,
+                    subtotal = subtotal,
+                    discount = discount,
+                    total = total,
+                    payments = payments,
+                )
+                printReceipt(receipt)
+            }
         }
-        val payments = rows.groupBy { it.paymentMethod }.map { (method, group) ->
-            PaymentEntry(method, roundCurrency(group.sumOf { it.productTotal }))
-        }
-        val total = roundCurrency(rows.sumOf { it.productTotal })
-        val discount = first.discount
-        val receipt = ReceiptData(
-            saleNo = if (first.saleNo > 0) first.saleNo else null,
-            sharedId = first.sharedId,
-            isOfflineQueued = first.sharedId.startsWith("offline:"),
-            dateTime = "${first.saleDate} ${first.saleTime}".trim(),
-            seller = first.seller,
-            customerName = first.customerName,
-            items = items,
-            subtotal = roundCurrency(total + discount),
-            discount = discount,
-            total = total,
-            payments = payments,
-        )
-        printReceipt(receipt)
     }
 
     // ---- Full CRM Modules (Direct Standalone MongoDB Atlas) ----
@@ -1247,7 +1436,7 @@ class PosController(
                 is ApiResult.NetworkError -> {
                     // Build lightweight local dashboard fallback from SQLite cache when offline
                     val localCat = db.getCatalog()
-                    val todayRows = (buildTodayPendingSaleRows("") + db.getCachedSalesForDate(todayDMY()))
+                    val todayRows = (buildPendingSaleRows(setOf(todayDMY()), "") + db.getCachedSalesForDate(todayDMY()))
                         .filter { salesScope.matchesRow(it) }
                     val payMap = mutableMapOf<String, Double>()
                     todayRows.forEach { r ->
@@ -1260,7 +1449,7 @@ class PosController(
                         todayReceiptCount = todayRows.map { it.sharedId }.distinct().size,
                         todayExpenses = 0.0,
                         totalCartonUnits = roundCurrency(localCat.filter { it.isCarton }.sumOf { it.availableQuantity ?: 0.0 }),
-                        lowStockItems = localCat.filter { it.isCarton && (it.availableQuantity ?: 0.0) <= threshold }.take(12),
+                        lowStockItems = localCat.filter { it.isCarton && (it.availableQuantity ?: 0.0) < threshold }.take(12),
                         totalCustomers = db.getCustomers().size,
                         paymentBreakdown = payMap,
                     )
@@ -1283,8 +1472,7 @@ class PosController(
     ) {
         val salesScope = resolveScope(deviceFilter, sellerScope)
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (
                     val res = api.crmOps.fetchAnalytics(
                         period = period,
@@ -1302,8 +1490,6 @@ class PosController(
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast("Offline — analytics requires database connection")
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1315,21 +1501,18 @@ class PosController(
         }
         val deleteScope = resolveScope(deviceFilter = "all", sellerScope = "")
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.reverseAndDeleteReceipt(sharedId, deleteScope)) {
                     is ApiResult.Success -> {
                         showToast("Receipt deleted & stock/customer balances safely reversed")
                         api.syncCatalog().let { if (it is ApiResult.Success) _catalog.value = it.data }
                         api.syncCustomers().let { if (it is ApiResult.Success) _customers.value = it.data }
-                        loadSalesHistory(_salesDateDMY.value, "")
+                        reloadSalesHistory()
                         loadDashboardStats()
                     }
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast("Need database connection to delete & reverse receipts")
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1344,9 +1527,12 @@ class PosController(
         barcode: String,
         onDone: (Boolean, String) -> Unit,
     ) {
+        if (_session.value?.hasPermission("canManageInventory") != true) {
+            onDone(false, "Permission required to manage inventory")
+            return
+        }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 val actor = _session.value?.email ?: "admin"
                 val res = if (isCarton) {
                     api.crmOps.createStock(name, price, quantity, weight, barcode, actor)
@@ -1362,8 +1548,6 @@ class PosController(
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1377,9 +1561,12 @@ class PosController(
         barcode: String,
         onDone: (Boolean, String) -> Unit,
     ) {
+        if (_session.value?.hasPermission("canManageInventory") != true) {
+            onDone(false, "Permission required to manage inventory")
+            return
+        }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 val res = if (item.isCarton) {
                     api.crmOps.updateStock(item.id, name, price, quantity, weight, barcode)
                 } else {
@@ -1388,22 +1575,23 @@ class PosController(
                 when (res) {
                     is ApiResult.Success -> {
                         api.syncCatalog().let { if (it is ApiResult.Success) _catalog.value = it.data }
-                        showToast("Updated ${name.trim()}")
+                        showToast("Updated ${normalizeName(name)}")
                         onDone(true, "")
                     }
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
 
     fun deleteCatalogItem(item: CatalogItem) {
+        if (_session.value?.hasPermission("canManageInventory") != true) {
+            showToast("Permission required to manage inventory")
+            return
+        }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 val res = if (item.isCarton) api.crmOps.deleteStock(item.id) else api.crmOps.deleteProduct(item.id)
                 when (res) {
                     is ApiResult.Success -> {
@@ -1413,17 +1601,18 @@ class PosController(
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast(res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
 
     // Customers CRUD & History
     fun createCustomer(name: String, phone: String, email: String, address: String, onDone: (Boolean, String) -> Unit) {
+        if (_session.value?.hasPermission("canManageCustomers") != true) {
+            onDone(false, "Permission required to manage customers")
+            return
+        }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.createCustomer(name, phone, email, address)) {
                     is ApiResult.Success -> {
                         api.syncCustomers().let { if (it is ApiResult.Success) _customers.value = it.data }
@@ -1433,16 +1622,17 @@ class PosController(
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
 
     fun updateCustomer(id: String, name: String, phone: String, email: String, address: String, onDone: (Boolean, String) -> Unit) {
+        if (_session.value?.hasPermission("canManageCustomers") != true) {
+            onDone(false, "Permission required to manage customers")
+            return
+        }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.updateCustomer(id, name, phone, email, address)) {
                     is ApiResult.Success -> {
                         api.syncCustomers().let { if (it is ApiResult.Success) _customers.value = it.data }
@@ -1452,16 +1642,17 @@ class PosController(
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
 
     fun deleteCustomer(id: String, name: String) {
+        if (_session.value?.hasPermission("canManageCustomers") != true) {
+            showToast("Permission required to manage customers")
+            return
+        }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.deleteCustomer(id)) {
                     is ApiResult.Success -> {
                         api.syncCustomers().let { if (it is ApiResult.Success) _customers.value = it.data }
@@ -1470,8 +1661,6 @@ class PosController(
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast(res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1480,10 +1669,12 @@ class PosController(
         _customerSales.value = emptyList()
         val viewScope = resolveScope(deviceFilter = "all", sellerScope = "")
         scope.launch {
-            when (val res = api.crmOps.fetchCustomerSales(customerId, customerName, viewScope)) {
-                is ApiResult.Success -> _customerSales.value = res.data
-                is ApiResult.HttpError -> showToast(res.message)
-                is ApiResult.NetworkError -> showToast(res.message)
+            withBusy {
+                when (val res = api.crmOps.fetchCustomerSales(customerId, customerName, viewScope)) {
+                    is ApiResult.Success -> _customerSales.value = res.data
+                    is ApiResult.HttpError -> showToast(res.message)
+                    is ApiResult.NetworkError -> showToast(res.message)
+                }
             }
         }
     }
@@ -1491,23 +1682,23 @@ class PosController(
     // Credits & Debt Collection
     fun loadCredits(statusFilter: String = "all") {
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.fetchCredits(statusFilter)) {
                     is ApiResult.Success -> _credits.value = res.data
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast("Offline — credits require database connection")
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
 
     fun recordCreditPayment(creditId: String, amount: Double, method: String, statusFilter: String, onDone: (Boolean, String) -> Unit) {
+        if (_session.value?.hasPermission("canManageFinance") != true) {
+            onDone(false, "Permission required to record credit payments")
+            return
+        }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.recordCreditPayment(creditId, amount, method)) {
                     is ApiResult.Success -> {
                         showToast("Recorded ${formatNaira(amount)} payment")
@@ -1518,16 +1709,17 @@ class PosController(
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
 
     fun updateCreditDueDate(creditId: String, dueDate: String, statusFilter: String, onDone: (Boolean, String) -> Unit) {
+        if (_session.value?.hasPermission("canManageFinance") != true) {
+            onDone(false, "Permission required to update credit due dates")
+            return
+        }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.updateCreditDueDate(creditId, dueDate)) {
                     is ApiResult.Success -> {
                         showToast("Due date updated")
@@ -1537,24 +1729,26 @@ class PosController(
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
 
     // Expenses CRUD
+    fun reloadExpenses() {
+        loadExpenses(lastExpenseDate, lastExpenseCategory, lastExpenseDateList)
+    }
+
     fun loadExpenses(dateDMY: String = "", category: String = "All", dateList: List<String>? = null) {
+        lastExpenseDate = dateDMY
+        lastExpenseCategory = category
+        lastExpenseDateList = dateList
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.fetchExpenses(dateDMY, category, dateList)) {
                     is ApiResult.Success -> _expenses.value = res.data
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast("Offline — expenses require database connection")
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1569,21 +1763,22 @@ class PosController(
         notes: String,
         onDone: (Boolean, String) -> Unit,
     ) {
+        if (_session.value?.hasPermission("canManageFinance") != true) {
+            onDone(false, "Permission required to manage expenses")
+            return
+        }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.updateExpense(id, description, amount, category, expenseDate, paymentMethod, notes)) {
                     is ApiResult.Success -> {
                         showToast("Expense updated")
-                        loadExpenses()
+                        reloadExpenses()
                         loadDashboardStats()
                         onDone(true, "")
                     }
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1597,41 +1792,43 @@ class PosController(
         notes: String,
         onDone: (Boolean, String) -> Unit,
     ) {
+        if (_session.value?.hasPermission("canManageFinance") != true) {
+            onDone(false, "Permission required to manage expenses")
+            return
+        }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 val addedBy = _session.value?.email ?: "admin"
                 when (val res = api.crmOps.createExpense(description, amount, category, expenseDate, paymentMethod, addedBy, notes)) {
                     is ApiResult.Success -> {
                         showToast("Expense saved")
-                        loadExpenses()
+                        reloadExpenses()
                         loadDashboardStats()
                         onDone(true, "")
                     }
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
 
     fun deleteExpense(id: String) {
+        if (_session.value?.hasPermission("canManageFinance") != true) {
+            showToast("Permission required to manage expenses")
+            return
+        }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.deleteExpense(id)) {
                     is ApiResult.Success -> {
                         showToast("Expense deleted")
-                        loadExpenses()
+                        reloadExpenses()
                         loadDashboardStats()
                     }
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast(res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1643,15 +1840,12 @@ class PosController(
             return
         }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.fetchUsers()) {
                     is ApiResult.Success -> _staffUsers.value = res.data
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast("Offline — user management requires database connection")
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1671,9 +1865,8 @@ class PosController(
             onDone(false, "Permission required to create staff")
             return
         }
-        val normRole = role.trim().lowercase(Locale.US)
-        if (!actor.isSuperAdmin && (normRole == "sadmin" || normRole == "super admin")) {
-            onDone(false, "Only a Super Admin can create Super Admin accounts")
+        if (!actor.isSuperAdmin && roleRank(role) >= roleRank(actor.role)) {
+            onDone(false, "You can only create accounts with a role lower than your own")
             return
         }
         val safePerms = if (actor.isSuperAdmin) {
@@ -1686,8 +1879,7 @@ class PosController(
             }
         }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.createUser(email, password, firstname, lastname, phone, role, safePerms)) {
                     is ApiResult.Success -> {
                         showToast("User created")
@@ -1698,8 +1890,6 @@ class PosController(
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1718,14 +1908,23 @@ class PosController(
             onDone(false, "Permission required to edit staff")
             return
         }
-        val normRole = role.trim().lowercase(Locale.US)
-        if (!actor.isSuperAdmin && (normRole == "sadmin" || normRole == "super admin")) {
-            onDone(false, "Only a Super Admin can assign Super Admin role")
-            return
+        val target = _staffUsers.value.firstOrNull { it.id == id }
+        if (!actor.isSuperAdmin) {
+            if (id == actor.id && roleRank(role) != roleRank(actor.role)) {
+                onDone(false, "You cannot change your own role")
+                return
+            }
+            if (id != actor.id && target != null && roleRank(target.role) >= roleRank(actor.role)) {
+                onDone(false, "You cannot edit an account at or above your role level")
+                return
+            }
+            if (id != actor.id && roleRank(role) >= roleRank(actor.role)) {
+                onDone(false, "You can only assign roles lower than your own")
+                return
+            }
         }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.updateUser(id, firstname, lastname, phone, role, newPassword)) {
                     is ApiResult.Success -> {
                         showToast("User updated")
@@ -1736,8 +1935,6 @@ class PosController(
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1749,27 +1946,14 @@ class PosController(
         onDone: (Boolean) -> Unit,
     ) {
         val actor = _session.value
-        if (actor?.hasPermission("canManageUsers") != true) {
-            showToast("Permission required to update permissions")
+        if (actor?.isSuperAdmin != true) {
+            showToast("Only a Super Admin can modify permissions and device access")
             onDone(false)
             return
         }
-        val existingUser = _staffUsers.value.firstOrNull { it.id == userId }
-        val safePerms = if (actor.isSuperAdmin) {
-            permissions
-        } else {
-            // Only Super Admins can modify Reprint or cross-device visibility permissions
-            permissions.toMutableMap().apply {
-                put("canReprint", existingUser?.permissions?.get("canReprint") == true)
-                put("canViewAllDevices", existingUser?.permissions?.get("canViewAllDevices") == true)
-                put("canViewOthersSales", existingUser?.permissions?.get("canViewOthersSales") != false)
-            }
-        }
-        val safeDevices = if (actor.isSuperAdmin) allowedDeviceIds else null
         scope.launch {
-            _busy.value = true
-            try {
-                when (val res = api.crmOps.updateUserPermissions(userId, safePerms, safeDevices)) {
+            withBusy {
+                when (val res = api.crmOps.updateUserPermissions(userId, permissions, allowedDeviceIds)) {
                     is ApiResult.Success -> {
                         showToast("Permissions & device access saved")
                         loadUsers()
@@ -1778,8 +1962,6 @@ class PosController(
                     is ApiResult.HttpError -> { showToast(res.message); onDone(false) }
                     is ApiResult.NetworkError -> { showToast(res.message); onDone(false) }
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1794,13 +1976,12 @@ class PosController(
             showToast("You cannot delete your own active account")
             return
         }
-        if (!actor.isSuperAdmin && user.normalizedRole == "sadmin") {
-            showToast("Only a Super Admin can delete a Super Admin account")
+        if (!actor.isSuperAdmin && roleRank(user.role) >= roleRank(actor.role)) {
+            showToast("You can only delete accounts below your role level")
             return
         }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.deleteUser(user.id)) {
                     is ApiResult.Success -> {
                         showToast("Deleted user ${user.displayName}")
@@ -1809,8 +1990,6 @@ class PosController(
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast(res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1829,16 +2008,21 @@ class PosController(
             return
         }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.updateOwnProfile(current.id, firstname, lastname, phone, currentPassword, newPassword)) {
                     is ApiResult.Success -> {
                         val updatedSession = current.copy(
                             firstname = firstname.trim(),
                             lastname = lastname.trim(),
+                            phonenumber = phone.trim(),
                         )
                         sessionStore.saveSession(updatedSession)
                         _session.value = updatedSession
+                        // Keep offline login cache synchronized whenever password changes
+                        val newHash = res.data
+                        if (!newHash.isNullOrBlank()) {
+                            db.upsertCachedUser(updatedSession, newHash)
+                        }
                         if (newPassword.isNotEmpty() && current.isSuperAdmin) {
                             api.syncSuperAdminsForOfflineApproval()
                         }
@@ -1848,10 +2032,29 @@ class PosController(
                     is ApiResult.HttpError -> onDone(false, res.message)
                     is ApiResult.NetworkError -> onDone(false, res.message)
                 }
-            } finally {
-                _busy.value = false
             }
         }
+    }
+
+    // Printer & Local Settings
+    fun updatePrinterConfig(name: String, mac: String): Boolean {
+        if (_session.value?.hasPermission("canManagePrinters") != true) {
+            showToast("Permission required to manage printer settings")
+            return false
+        }
+        sessionStore.printerName = name.trim()
+        sessionStore.printerMac = mac.trim()
+        return true
+    }
+
+    fun updateLocalPaperWidth(width: Int) {
+        if (_session.value?.hasPermission("canManagePrinters") != true && _session.value?.isSuperAdmin != true) {
+            showToast("Permission required to change paper width")
+            return
+        }
+        val cleanWidth = if (width == 80) 80 else 58
+        sessionStore.paperWidthMm = cleanWidth
+        _storeSettings.value = _storeSettings.value.copy(paperWidth = cleanWidth)
     }
 
     // Store & Receipt Settings (Super Admin)
@@ -1861,8 +2064,7 @@ class PosController(
             return
         }
         scope.launch {
-            _busy.value = true
-            try {
+            withBusy {
                 when (val res = api.crmOps.updateStoreSettings(updated)) {
                     is ApiResult.Success -> {
                         sessionStore.saveStoreSettings(updated)
@@ -1873,8 +2075,6 @@ class PosController(
                     is ApiResult.HttpError -> showToast(res.message)
                     is ApiResult.NetworkError -> showToast("Offline — settings require database connection")
                 }
-            } finally {
-                _busy.value = false
             }
         }
     }
@@ -1892,6 +2092,7 @@ class PosController(
 
     fun stopNfcTap(activity: Activity) {
         nfc.stopCardTapListener(activity)
+        syncCustomerDisplayFromCart()
     }
 
     fun checkAppUpdate(silent: Boolean = false) {

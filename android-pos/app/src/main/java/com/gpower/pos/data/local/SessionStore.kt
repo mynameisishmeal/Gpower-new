@@ -27,6 +27,7 @@ class SessionStore(context: Context) {
             .putString(KEY_ROLE, session.role)
             .putString(KEY_FIRSTNAME, session.firstname)
             .putString(KEY_LASTNAME, session.lastname)
+            .putString(KEY_PHONE, session.phonenumber)
             .putString(KEY_TOKEN, session.token)
             .putString(KEY_PERMISSIONS, permsJson.toString())
             .putString(KEY_ALLOWED_DEVICES, allowedArr.toString())
@@ -65,6 +66,7 @@ class SessionStore(context: Context) {
             role = prefs.getString(KEY_ROLE, "worker") ?: "worker",
             firstname = prefs.getString(KEY_FIRSTNAME, "") ?: "",
             lastname = prefs.getString(KEY_LASTNAME, "") ?: "",
+            phonenumber = prefs.getString(KEY_PHONE, "") ?: "",
             token = token,
             permissions = perms,
             allowedDeviceIds = allowedDevices,
@@ -78,9 +80,12 @@ class SessionStore(context: Context) {
             .remove(KEY_ROLE)
             .remove(KEY_FIRSTNAME)
             .remove(KEY_LASTNAME)
+            .remove(KEY_PHONE)
             .remove(KEY_TOKEN)
             .remove(KEY_PERMISSIONS)
             .remove(KEY_ALLOWED_DEVICES)
+            .remove(KEY_ALERT_EMAIL)
+            .remove(KEY_ALERT_TELEGRAM)
             .apply()
     }
 
@@ -222,6 +227,7 @@ class SessionStore(context: Context) {
         private const val KEY_ROLE = "user_role"
         private const val KEY_FIRSTNAME = "user_firstname"
         private const val KEY_LASTNAME = "user_lastname"
+        private const val KEY_PHONE = "user_phonenumber"
         private const val KEY_TOKEN = "jwt_token"
         private const val KEY_PERMISSIONS = "user_permissions"
         private const val KEY_ALLOWED_DEVICES = "user_allowed_devices"

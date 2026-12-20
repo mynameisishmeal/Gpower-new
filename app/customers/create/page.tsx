@@ -36,8 +36,13 @@ export default function CreateCustomerPage() {
     if (submitting) return;
 
     const cleanName = normalizeName(formData.name);
+    const cleanPhone = formData.phone.trim();
     if (!cleanName) {
       showToast('Customer name cannot be blank spaces', 'error');
+      return;
+    }
+    if (!cleanPhone) {
+      showToast('Phone number cannot be blank spaces', 'error');
       return;
     }
 

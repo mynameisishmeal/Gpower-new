@@ -1,5 +1,6 @@
 package com.gpower.pos.ui.screens
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -62,6 +63,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.BuildConfig
 import com.gpower.pos.data.model.ServerEndpoint
+import com.gpower.pos.data.model.StoreSettings
+import com.gpower.pos.data.network.FailoverApiClient
 import com.gpower.pos.ui.PosController
 import com.gpower.pos.ui.theme.GpowerAmber
 import com.gpower.pos.ui.theme.GpowerBlue
@@ -86,16 +89,24 @@ fun SettingsScreen(
     val updateState by controller.updateState.collectAsState()
     val currentDeviceName by controller.currentDeviceName.collectAsState()
     val busy by controller.busy.collectAsState()
+    val isPrinting by controller.isPrinting.collectAsState()
+    val canManagePrinters = session?.hasPermission("canManagePrinters") == true || session?.isSuperAdmin == true
 
     var terminalNameDraft by remember(currentDeviceName) { mutableStateOf(currentDeviceName) }
 
     // Self-service Profile & Password states (All signed-in users)
-    var pFirstName by remember(session?.id) { mutableStateOf(session?.firstname ?: "") }
-    var pLastName by remember(session?.id) { mutableStateOf(session?.lastname ?: "") }
-    var pPhone by remember(session?.id) { mutableStateOf("") }
+    var pFirstName by remember { mutableStateOf(session?.firstname ?: "") }
+    var pLastName by remember { mutableStateOf(session?.lastname ?: "") }
+    var pPhone by remember { mutableStateOf(session?.phonenumber ?: "") }
     var pCurrentPass by remember { mutableStateOf("") }
     var pNewPass by remember { mutableStateOf("") }
     var pError by remember { mutableStateOf("") }
+
+    LaunchedEffect(session?.id, session?.firstname, session?.lastname, session?.phonenumber) {
+        pFirstName = session?.firstname ?: ""
+        pLastName = session?.lastname ?: ""
+        pPhone = session?.phonenumber ?: ""
+    }
 
     // Store, Receipt & Alert editor states (Super Admin)
     var sStoreName by remember { mutableStateOf(storeSettings.storeName) }
@@ -148,6 +159,30 @@ fun SettingsScreen(
     var printerMac by remember { mutableStateOf(controller.sessionStore.printerMac) }
     var autoPrint by remember { mutableStateOf(controller.sessionStore.autoPrintReceipts) }
     var paperWidth by remember { mutableIntStateOf(controller.sessionStore.paperWidthMm) }
+
+    fun buildMergedStoreSettings(): StoreSettings {
+        val threshold = sLowStockThreshold.trim().toIntOrNull()?.coerceAtLeast(1) ?: 10
+        return storeSettings.copy(
+            storeName = sStoreName.trim().ifBlank { "GPOWER CRM" },
+            storeAddress = sStoreAddress.trim(),
+            receiptFooter = sReceiptFooter.trim(),
+            receiptDisclaimer = sReceiptDisclaimer.trim(),
+            lowStockThreshold = threshold,
+            inventoryAlertsEnabled = sInvAlerts,
+            saleAlertsEnabled = sSaleAlerts,
+            alertEmail = sAlertEmail.trim(),
+            alertTelegram = sAlertTelegram.trim(),
+            paperWidth = sPaperWidth,
+            storeNameSize = sStoreNameSize,
+            totalSize = sTotalSize,
+            showDateTime = sShowDateTime,
+            showSeller = sShowSeller,
+            showCustomer = sShowCustomer,
+            showDiscount = sShowDiscount,
+            showPaymentMethod = sShowPaymentMethod,
+            autoCut = sAutoCut,
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -204,6 +239,7 @@ fun SettingsScreen(
                     value = pCurrentPass,
                     onValueChange = { pCurrentPass = it; pError = "" },
                     label = { Text("Current Password (only if changing)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -212,6 +248,7 @@ fun SettingsScreen(
                     value = pNewPass,
                     onValueChange = { pNewPass = it; pError = "" },
                     label = { Text("New Password (leave blank to keep)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -381,29 +418,7 @@ fun SettingsScreen(
                     Button(
                         enabled = !busy,
                         onClick = {
-                            val threshold = sLowStockThreshold.trim().toIntOrNull()?.coerceAtLeast(1) ?: 10
-                            controller.saveStoreSettings(
-                                storeSettings.copy(
-                                    storeName = sStoreName.trim().ifBlank { "GPOWER CRM" },
-                                    storeAddress = sStoreAddress.trim(),
-                                    receiptFooter = sReceiptFooter.trim(),
-                                    receiptDisclaimer = sReceiptDisclaimer.trim(),
-                                    lowStockThreshold = threshold,
-                                    inventoryAlertsEnabled = sInvAlerts,
-                                    saleAlertsEnabled = sSaleAlerts,
-                                    alertEmail = sAlertEmail.trim(),
-                                    alertTelegram = sAlertTelegram.trim(),
-                                    paperWidth = sPaperWidth,
-                                    storeNameSize = sStoreNameSize,
-                                    totalSize = sTotalSize,
-                                    showDateTime = sShowDateTime,
-                                    showSeller = sShowSeller,
-                                    showCustomer = sShowCustomer,
-                                    showDiscount = sShowDiscount,
-                                    showPaymentMethod = sShowPaymentMethod,
-                                    autoCut = sAutoCut,
-                                )
-                            )
+                            controller.saveStoreSettings(buildMergedStoreSettings())
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = GpowerBlue),
@@ -430,6 +445,11 @@ fun SettingsScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("Alert Settings", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = GpowerNavy)
                     }
+                    Text(
+                        text = "Low Stock Threshold controls Dashboard & Inventory alerts right away. Alert Email and Telegram contacts are stored in your shared database settings.",
+                        fontSize = 11.sp,
+                        color = Color(0xFF64748B),
+                    )
 
                     OutlinedTextField(
                         value = sLowStockThreshold,
@@ -461,16 +481,7 @@ fun SettingsScreen(
                     Button(
                         enabled = !busy,
                         onClick = {
-                            val threshold = sLowStockThreshold.trim().toIntOrNull()?.coerceAtLeast(1) ?: 10
-                            controller.saveStoreSettings(
-                                storeSettings.copy(
-                                    lowStockThreshold = threshold,
-                                    inventoryAlertsEnabled = sInvAlerts,
-                                    saleAlertsEnabled = sSaleAlerts,
-                                    alertEmail = sAlertEmail.trim(),
-                                    alertTelegram = sAlertTelegram.trim(),
-                                )
-                            )
+                            controller.saveStoreSettings(buildMergedStoreSettings())
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.buttonColors(containerColor = GpowerAmber),
@@ -645,7 +656,12 @@ fun SettingsScreen(
                     }
 
                     Text("Add Backup Connection", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         listOf(
                             "local-pc" to "Shop PC",
                             "cloudflare" to "Remote PC",
@@ -675,20 +691,24 @@ fun SettingsScreen(
                     )
                     Button(
                         onClick = {
-                            if (newServerUrl.isNotBlank()) {
-                                val nextList = servers + ServerEndpoint(
-                                    id = "srv-${UUID.randomUUID().toString().take(6)}",
-                                    name = newServerName.ifBlank { newServerType.uppercase() },
-                                    url = newServerUrl.trim().trimEnd('/'),
-                                    type = newServerType,
-                                    priority = servers.size + 1,
-                                    enabled = true,
-                                )
-                                controller.saveServers(nextList)
-                                newServerName = ""
-                                newServerUrl = ""
-                                controller.showToast("Backup connection added")
+                            val cleanUrl = newServerUrl.trim().trimEnd('/')
+                            if (cleanUrl.isBlank()) return@Button
+                            if (!FailoverApiClient.isValidHttpUrl(cleanUrl)) {
+                                controller.showToast("Enter a valid http:// or https:// server address")
+                                return@Button
                             }
+                            val nextList = servers + ServerEndpoint(
+                                id = "srv-${UUID.randomUUID().toString().take(6)}",
+                                name = newServerName.trim().ifBlank { newServerType.uppercase() },
+                                url = cleanUrl,
+                                type = newServerType,
+                                priority = servers.size + 1,
+                                enabled = true,
+                            )
+                            controller.saveServers(nextList)
+                            newServerName = ""
+                            newServerUrl = ""
+                            controller.showToast("Backup connection added")
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -764,63 +784,77 @@ fun SettingsScreen(
                     }
                 }
 
-                OutlinedTextField(
-                    value = printerMac,
-                    onValueChange = {
-                        printerMac = it
-                        controller.sessionStore.printerMac = it
-                    },
-                    label = { Text("Bluetooth Printer MAC (Z108 default: 66:11:22:33:44:55)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                if (canManagePrinters) {
+                    OutlinedTextField(
+                        value = printerMac,
+                        onValueChange = {
+                            printerMac = it
+                            controller.updatePrinterConfig(controller.sessionStore.printerName, it)
+                        },
+                        label = { Text("Bluetooth Printer MAC (Z108 default: 66:11:22:33:44:55)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
 
-                if (pairedPrinters.isNotEmpty()) {
-                    Text("Paired Bluetooth Devices:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        pairedPrinters.take(3).forEach { p ->
-                            FilterChip(
-                                selected = printerMac.equals(p.address, ignoreCase = true),
-                                onClick = {
-                                    printerMac = p.address
-                                    controller.sessionStore.printerMac = p.address
-                                    controller.sessionStore.printerName = p.name
-                                    controller.showToast("Selected printer: ${p.name}")
-                                },
-                                label = { Text(p.name, fontSize = 11.sp) },
-                            )
+                    if (pairedPrinters.isNotEmpty()) {
+                        Text("Paired Bluetooth Devices:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            pairedPrinters.forEach { p ->
+                                FilterChip(
+                                    selected = printerMac.equals(p.address, ignoreCase = true),
+                                    onClick = {
+                                        if (controller.updatePrinterConfig(p.name, p.address)) {
+                                            printerMac = p.address
+                                            controller.showToast("Selected printer: ${p.name}")
+                                        }
+                                    },
+                                    label = { Text(p.name, fontSize = 11.sp) },
+                                )
+                            }
                         }
                     }
-                }
 
-                if (session?.isSuperAdmin == true) {
-                    ToggleRow("Auto-Print After Checkout", autoPrint) {
-                        autoPrint = it
-                        controller.sessionStore.autoPrintReceipts = it
+                    if (session?.isSuperAdmin == true) {
+                        ToggleRow("Auto-Print After Checkout", autoPrint) {
+                            autoPrint = it
+                            controller.sessionStore.autoPrintReceipts = it
+                        }
                     }
-                }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Paper Width:", fontSize = 13.sp)
-                    FilterChip(
-                        selected = paperWidth == 58,
-                        onClick = {
-                            paperWidth = 58
-                            controller.sessionStore.paperWidthMm = 58
-                        },
-                        label = { Text("58mm (Z108)") },
-                    )
-                    FilterChip(
-                        selected = paperWidth == 80,
-                        onClick = {
-                            paperWidth = 80
-                            controller.sessionStore.paperWidthMm = 80
-                        },
-                        label = { Text("80mm") },
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Paper Width:", fontSize = 13.sp)
+                        FilterChip(
+                            selected = paperWidth == 58,
+                            onClick = {
+                                paperWidth = 58
+                                controller.updateLocalPaperWidth(58)
+                            },
+                            label = { Text("58mm (Z108)") },
+                        )
+                        FilterChip(
+                            selected = paperWidth == 80,
+                            onClick = {
+                                paperWidth = 80
+                                controller.updateLocalPaperWidth(80)
+                            },
+                            label = { Text("80mm") },
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Printer: ${controller.sessionStore.printerName} (${paperWidth}mm). Contact a Super Admin to change printer settings.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF64748B),
                     )
                 }
 
                 Button(
+                    enabled = !isPrinting,
                     onClick = {
                         if (!bluetoothGranted) {
                             onRequestBluetoothPermission()
@@ -833,7 +867,7 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Default.Print, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text("Print Z108 Test Receipt")
+                    Text(if (isPrinting) "Printing..." else "Print Z108 Test Receipt")
                 }
             }
         }
@@ -879,7 +913,7 @@ fun SettingsScreen(
                     Text(
                         text = when {
                             !nfcStatus.supported -> "NFC Hardware: Not present"
-                            nfcStatus.enabled -> "NFC Hardware: Enabled & Ready for Tap-to-Pay"
+                            nfcStatus.enabled -> "NFC Hardware: Enabled (card presence check only)"
                             else -> "NFC Hardware: Supported (enable in Android Settings)"
                         },
                         fontSize = 13.sp,
@@ -918,15 +952,18 @@ fun SettingsScreen(
                     )
                 }
 
+                val isUpdateBusy = updateState.status == "checking" || updateState.status == "downloading"
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
+                        enabled = !isUpdateBusy,
                         onClick = { controller.checkAppUpdate(silent = false) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Check Updates")
+                        Text(if (updateState.status == "checking") "Checking..." else "Check Updates")
                     }
                     if (updateState.status == "available" || updateState.status == "ready") {
                         Button(
+                            enabled = !isUpdateBusy,
                             onClick = { controller.installAppUpdate() },
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = GpowerEmerald),
@@ -965,7 +1002,12 @@ private fun ToggleRow(label: String, checked: Boolean, onToggle: (Boolean) -> Un
 
 @Composable
 private fun SizeChipRow(selected: Int, onSelect: (Int) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         listOf(0 to "Normal", 1 to "Tall", 2 to "Wide", 3 to "Large").forEach { (code, label) ->
             FilterChip(
                 selected = selected == code,

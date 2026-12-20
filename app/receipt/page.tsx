@@ -42,7 +42,7 @@ interface ReceiptMeta {
 
 function ReceiptContent() {
   const { isAuthorized, loading: authLoading, role, permissions } = usePageGuard({
-    requiredPermission: 'canViewSales',
+    requiredAnyPermission: ['canViewSales', 'canSell', 'canManageReceipts'],
     redirectTo: '/dashboard',
   });
   const canReprint = isSuperAdminRole(role) || permissions.canReprint === true;

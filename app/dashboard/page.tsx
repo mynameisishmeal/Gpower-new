@@ -146,8 +146,8 @@ export default function DashboardPage() {
   }
 
   const isSuperAdmin = isSuperAdminRole(role);
-  const canSell = isSuperAdmin || permissions.canSell !== false;
-  const canViewSales = isSuperAdmin || permissions.canViewSales !== false;
+  const canSell = isSuperAdmin || permissions.canSell === true;
+  const canViewSales = isSuperAdmin || permissions.canViewSales === true;
   const canViewInventory = isSuperAdmin || permissions.canViewInventory === true;
   const canManageUsers = isSuperAdmin || permissions.canManageUsers === true;
 

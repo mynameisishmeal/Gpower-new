@@ -8,7 +8,10 @@ import Expense from '@/models/Expense';
 import User from '@/models/User';
 import Settings from '@/models/Settings';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
-import { resolveSalesScope } from '@/lib/auth/salesScope';
+import {
+  buildCaseInsensitiveExactRegex,
+  resolveSalesScope,
+} from '@/lib/auth/salesScope';
 import {
   enumerateDateKeysDMY,
   formatDateDMY,
@@ -238,7 +241,7 @@ export async function GET(request: Request) {
 
     // Build shared non-date sales filter (always constrained by the viewer's device/seller scope)
     const baseSalesFilter: Record<string, unknown> = { ...scopeMatch };
-    if (seller) baseSalesFilter.seller = seller;
+    if (seller) baseSalesFilter.seller = buildCaseInsensitiveExactRegex(seller);
     if (saletype && saletype !== 'all') baseSalesFilter.saletype = saletype;
     if (paymentmethod && paymentmethod !== 'all') baseSalesFilter.paymentmethod = paymentmethod;
     if (product) baseSalesFilter.productname = product;
@@ -283,7 +286,8 @@ export async function GET(request: Request) {
       sellerAgg,
       customerAgg,
       expenseAgg,
-      totalProducts,
+      totalKiloProducts,
+      totalCartonStocks,
       totalCustomers,
     ] = await Promise.all([
       Settings.findOne({ singletonKey: 'global' }).select('lowStockThreshold').lean(),
@@ -477,9 +481,11 @@ export async function GET(request: Request) {
         },
       ]),
       Product.countDocuments(),
+      Stock.countDocuments(),
       Customer.countDocuments(),
     ]);
 
+    const totalProducts = totalKiloProducts + totalCartonStocks;
     const lowStockThreshold = settingsDoc?.lowStockThreshold ?? 10;
     const lowStock = await Stock.countDocuments({ stockquantity: { $lt: lowStockThreshold } });
 
@@ -597,7 +603,7 @@ export async function GET(request: Request) {
           Sales.distinct('seller', scopeMatch),
           Stock.find({}).select('stockname').lean(),
           Product.find({}).select('productname').lean(),
-          Sales.distinct('productname'),
+          Sales.distinct('productname', scopeMatch),
           Customer.find({}).select('_id name').sort({ name: 1 }).lean(),
         ]);
 
@@ -636,6 +642,20 @@ export async function GET(request: Request) {
       };
     }
 
+    const requestedDevice = (searchParams.get('deviceId') || '').trim();
+    const requestedScope = (searchParams.get('scope') || '').trim();
+    const expensesAreStoreWide = Boolean(
+      seller ||
+        (saletype && saletype !== 'all') ||
+        product ||
+        customerId ||
+        paymentmethod === 'credit' ||
+        !scope.canViewAllDevices ||
+        (requestedDevice && requestedDevice !== 'all') ||
+        requestedScope === 'mine' ||
+        !scope.canViewOthers
+    );
+
     return NextResponse.json({
       success: true,
       data: {
@@ -644,6 +664,7 @@ export async function GET(request: Request) {
           canViewAllDevices: scope.canViewAllDevices,
           canViewOthers: scope.canViewOthers,
         },
+        expensesAreStoreWide,
         totalSales,
         todaySales: roundCurrency(todayAgg[0]?.todaySales || 0),
         totalDiscount,

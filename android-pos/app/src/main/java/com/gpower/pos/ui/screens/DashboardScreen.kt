@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.R
@@ -94,6 +95,10 @@ fun DashboardScreen(
 
     val canViewAllDevices = session?.canViewAllDevices == true
     val canViewOthers = session?.canViewOthersSales != false
+    val canViewSales = session?.hasPermission("canViewSales") == true || session?.hasPermission("canManageReceipts") == true
+    val canViewFinance = session?.hasPermission("canViewFinance") == true || session?.hasPermission("canManageFinance") == true
+    val canViewInventory = session?.hasPermission("canViewInventory") == true || session?.hasPermission("canManageInventory") == true
+    val canViewCustomers = session?.hasPermission("canViewCustomers") == true || session?.hasPermission("canManageCustomers") == true
     val activeDeviceChipLabel = when (selectedDeviceFilter) {
         "" -> if (canViewAllDevices) "All Devices" else "This Device"
         "all" -> if (canViewAllDevices) "All Devices" else "All Permitted"
@@ -227,43 +232,53 @@ fun DashboardScreen(
             }
         }
 
-        // Today KPI Cards (2x2 Grid)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            KpiCard(
-                title = "Today's Sales",
-                value = formatNaira(stats.todayRevenue),
-                subtitle = "${stats.todayReceiptCount} receipt(s)",
-                accent = GpowerEmerald,
-                modifier = Modifier.weight(1f),
-                onClick = { onNavigate("history") },
-            )
-            KpiCard(
-                title = "Today's Net",
-                value = formatNaira(netToday),
-                subtitle = "Expenses: ${formatNaira(stats.todayExpenses)}",
-                accent = GpowerBlue,
-                modifier = Modifier.weight(1f),
-                onClick = { onNavigate("expenses") },
-            )
+        // Today KPI Cards (permission-gated)
+        if (canViewSales || canViewFinance) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KpiCard(
+                    title = "Today's Sales",
+                    value = formatNaira(stats.todayRevenue),
+                    subtitle = "${stats.todayReceiptCount} receipt(s)",
+                    accent = GpowerEmerald,
+                    modifier = Modifier.weight(1f),
+                    onClick = { if (canViewSales) onNavigate("history") },
+                )
+                if (canViewFinance) {
+                    KpiCard(
+                        title = "Today's Net",
+                        value = formatNaira(netToday),
+                        subtitle = "Expenses: ${formatNaira(stats.todayExpenses)}",
+                        accent = GpowerBlue,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onNavigate("expenses") },
+                    )
+                }
+            }
         }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            KpiCard(
-                title = "Credits Owed",
-                value = formatNaira(stats.totalCreditOwed),
-                subtitle = "${stats.pendingCreditsCount} unpaid account(s)",
-                accent = GpowerAmber,
-                modifier = Modifier.weight(1f),
-                onClick = { onNavigate("credits") },
-            )
-            KpiCard(
-                title = "Carton Stock",
-                value = formatQty(stats.totalCartonUnits),
-                subtitle = "${stats.lowStockItems.size} low • ${stats.totalCustomers} customers",
-                accent = Color(0xFF7C3AED),
-                modifier = Modifier.weight(1f),
-                onClick = { onNavigate("inventory") },
-            )
+        if (canViewFinance || canViewInventory) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (canViewFinance) {
+                    KpiCard(
+                        title = "Credits Owed",
+                        value = formatNaira(stats.totalCreditOwed),
+                        subtitle = "${stats.pendingCreditsCount} unpaid account(s)",
+                        accent = GpowerAmber,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onNavigate("credits") },
+                    )
+                }
+                if (canViewInventory) {
+                    KpiCard(
+                        title = "Carton Stock",
+                        value = formatQty(stats.totalCartonUnits),
+                        subtitle = "${stats.lowStockItems.size} low • ${stats.totalCustomers} customers",
+                        accent = Color(0xFF7C3AED),
+                        modifier = Modifier.weight(1f),
+                        onClick = { onNavigate("inventory") },
+                    )
+                }
+            }
         }
 
         // Offline Queue Notice if any pending
@@ -314,33 +329,41 @@ fun DashboardScreen(
             }
         }
 
-        // Quick Actions Grid (Desktop Parity)
-        Text("Quick Actions", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = GpowerNavy)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (session?.hasPermission("canSell") == true) {
-                QuickActionTile("Sell POS", Icons.Default.PointOfSale, GpowerEmerald, Modifier.weight(1f)) { onNavigate("sell") }
+        // Quick Actions Grid (Desktop Parity — hidden if user has no permitted quick actions)
+        val hasRow1Actions = session?.hasPermission("canSell") == true || canViewInventory || canViewCustomers
+        val hasRow2Actions = canViewFinance || session?.hasPermission("canViewAnalytics") == true || session?.hasPermission("canViewSales") == true
+        if (hasRow1Actions || hasRow2Actions) {
+            Text("Quick Actions", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = GpowerNavy)
+            if (hasRow1Actions) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (session?.hasPermission("canSell") == true) {
+                        QuickActionTile("Sell POS", Icons.Default.PointOfSale, GpowerEmerald, Modifier.weight(1f)) { onNavigate("sell") }
+                    }
+                    if (canViewInventory) {
+                        QuickActionTile("Stock", Icons.Default.Inventory2, GpowerBlue, Modifier.weight(1f)) { onNavigate("inventory") }
+                    }
+                    if (canViewCustomers) {
+                        QuickActionTile("Customers", Icons.Default.People, Color(0xFF0EA5E9), Modifier.weight(1f)) { onNavigate("customers") }
+                    }
+                }
             }
-            if (session?.hasPermission("canViewInventory") == true || session?.hasPermission("canManageInventory") == true) {
-                QuickActionTile("Stock", Icons.Default.Inventory2, GpowerBlue, Modifier.weight(1f)) { onNavigate("inventory") }
-            }
-            if (session?.hasPermission("canViewCustomers") == true || session?.hasPermission("canManageCustomers") == true) {
-                QuickActionTile("Customers", Icons.Default.People, Color(0xFF0EA5E9), Modifier.weight(1f)) { onNavigate("customers") }
-            }
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (session?.hasPermission("canViewFinance") == true || session?.hasPermission("canManageFinance") == true) {
-                QuickActionTile("Credits", Icons.Default.RequestQuote, GpowerAmber, Modifier.weight(1f)) { onNavigate("credits") }
-                QuickActionTile("Expenses", Icons.Default.AccountBalanceWallet, GpowerRed, Modifier.weight(1f)) { onNavigate("expenses") }
-            }
-            if (session?.hasPermission("canViewAnalytics") == true) {
-                QuickActionTile("Analytics", Icons.Default.Analytics, Color(0xFF7C3AED), Modifier.weight(1f)) { onNavigate("analytics") }
-            } else if (session?.hasPermission("canViewSales") == true) {
-                QuickActionTile("Receipts", Icons.AutoMirrored.Filled.ReceiptLong, GpowerNavy, Modifier.weight(1f)) { onNavigate("history") }
+            if (hasRow2Actions) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (canViewFinance) {
+                        QuickActionTile("Credits", Icons.Default.RequestQuote, GpowerAmber, Modifier.weight(1f)) { onNavigate("credits") }
+                        QuickActionTile("Expenses", Icons.Default.AccountBalanceWallet, GpowerRed, Modifier.weight(1f)) { onNavigate("expenses") }
+                    }
+                    if (session?.hasPermission("canViewAnalytics") == true) {
+                        QuickActionTile("Analytics", Icons.Default.Analytics, Color(0xFF7C3AED), Modifier.weight(1f)) { onNavigate("analytics") }
+                    } else if (session?.hasPermission("canViewSales") == true) {
+                        QuickActionTile("Receipts", Icons.AutoMirrored.Filled.ReceiptLong, GpowerNavy, Modifier.weight(1f)) { onNavigate("history") }
+                    }
+                }
             }
         }
 
         // Low Stock Alerts Card
-        if (stats.lowStockItems.isNotEmpty()) {
+        if (canViewInventory && stats.lowStockItems.isNotEmpty()) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -351,7 +374,7 @@ fun DashboardScreen(
                         Icon(Icons.Default.Warning, contentDescription = null, tint = GpowerRed, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = "Low Stock Alerts (<= ${settings.lowStockThreshold} cartons)",
+                            text = "Low Stock Alerts (< ${settings.lowStockThreshold} cartons)",
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
                             color = GpowerRed,
@@ -503,9 +526,9 @@ private fun KpiCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF64748B))
-            Text(value, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = accent, maxLines = 1)
-            Text(subtitle, fontSize = 11.sp, color = Color(0xFF94A3B8), maxLines = 1)
+            Text(title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF64748B), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(value, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, fontSize = 11.sp, color = Color(0xFF94A3B8), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

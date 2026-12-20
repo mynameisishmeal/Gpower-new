@@ -33,6 +33,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -348,17 +349,22 @@ fun CustomersScreen(controller: PosController) {
                     enabled = !busy,
                     onClick = {
                         val cleanName = normalizeName(formName)
+                        val cleanEmail = formEmail.trim()
                         if (cleanName.isBlank()) {
                             formError = "Customer name is required"
                             return@Button
                         }
+                        if (cleanEmail.isNotEmpty() && !Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$").matches(cleanEmail)) {
+                            formError = "Enter a valid email address"
+                            return@Button
+                        }
                         val target = editingCustomer
                         if (target == null) {
-                            controller.createCustomer(cleanName, formPhone.trim(), formEmail.trim(), formAddress.trim()) { ok, err ->
+                            controller.createCustomer(cleanName, formPhone.trim(), cleanEmail, formAddress.trim()) { ok, err ->
                                 if (ok) showFormDialog = false else formError = err
                             }
                         } else {
-                            controller.updateCustomer(target.id, cleanName, formPhone.trim(), formEmail.trim(), formAddress.trim()) { ok, err ->
+                            controller.updateCustomer(target.id, cleanName, formPhone.trim(), cleanEmail, formAddress.trim()) { ok, err ->
                                 if (ok) showFormDialog = false else formError = err
                             }
                         }
@@ -416,7 +422,19 @@ fun CustomersScreen(controller: PosController) {
                 }
             },
             text = {
-                if (grouped.isEmpty()) {
+                if (busy && grouped.isEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 16.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Loading purchase history...", fontSize = 13.sp, color = Color(0xFF64748B))
+                    }
+                } else if (grouped.isEmpty()) {
                     Text("No recorded sales found for this customer yet.", fontSize = 13.sp, color = Color(0xFF64748B))
                 } else {
                     LazyColumn(

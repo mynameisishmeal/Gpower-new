@@ -49,7 +49,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Transparently upgrade legacy plaintext passwords to bcrypt on successful login
+    // Transparently upgrade legacy plaintext passwords to bcrypt and normalize mixed-case emails on login
     if (needsRehash) {
       try {
         const hashed = await hashPassword(password);
@@ -57,17 +57,23 @@ export async function POST(request: NextRequest) {
       } catch (rehashErr) {
         console.warn('[Auth API] Password migration failed:', rehashErr);
       }
+    } else if (user.email !== email) {
+      try {
+        await User.updateOne({ _id: user._id }, { $set: { email } });
+      } catch {
+        // best-effort email normalization
+      }
     }
 
     // Bind this login to a registered device so every sale is tagged by seller + device
     const deviceInput = sanitizeDeviceInput(body?.device);
     const boundDevice = deviceInput
-      ? await registerDevice(deviceInput, user.email).catch(() => null)
+      ? await registerDevice(deviceInput, email).catch(() => null)
       : null;
 
     const token = await createSession({
       userId: user._id.toString(),
-      email: user.email,
+      email,
       role: user.role,
       firstname: user.firstname,
       lastname: user.lastname,
@@ -83,10 +89,11 @@ export async function POST(request: NextRequest) {
       data: {
         id: userIdStr,
         _id: userIdStr,
-        email: user.email,
+        email,
         role: user.role,
         firstname: user.firstname,
         lastname: user.lastname,
+        phonenumber: user.phonenumber || '',
         permissions: user.permissions,
         allowedDeviceIds: user.allowedDeviceIds || [],
         device: boundDevice,

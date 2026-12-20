@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -331,6 +332,10 @@ class FailoverApiClient(
     ): ApiResult<JSONObject> = withContext(Dispatchers.IO) {
         val ordered = getOrderedEnabledServers()
         if (ordered.isEmpty()) {
+            _activeServer.value = _activeServer.value.copy(
+                isOnline = false,
+                lastCheckedAt = System.currentTimeMillis(),
+            )
             return@withContext ApiResult.NetworkError("No backup HTTP server configured")
         }
 
@@ -355,16 +360,10 @@ class FailoverApiClient(
 
         for (ep in candidates) {
             val fullUrl = "${ep.url.trimEnd('/')}$path"
-            val builder = Request.Builder().url(fullUrl)
-            if (!token.isNullOrBlank()) {
-                builder.header("Authorization", "Bearer $token")
-            }
-            extraHeaders.forEach { (k, v) -> builder.header(k, v) }
-
-            if (method == "POST") {
-                builder.post((jsonBody ?: "{}").toRequestBody(jsonMediaType))
-            } else {
-                builder.get()
+            val parsedHttpUrl = fullUrl.toHttpUrlOrNull()
+            if (parsedHttpUrl == null || (parsedHttpUrl.scheme != "http" && parsedHttpUrl.scheme != "https")) {
+                lastErrorMsg = "${ep.name}: Invalid server URL"
+                continue
             }
 
             val callClient = if (isLanUrl(ep.url)) {
@@ -377,6 +376,17 @@ class FailoverApiClient(
 
             val startedAt = System.currentTimeMillis()
             try {
+                val builder = Request.Builder().url(parsedHttpUrl)
+                if (!token.isNullOrBlank()) {
+                    builder.header("Authorization", "Bearer $token")
+                }
+                extraHeaders.forEach { (k, v) -> builder.header(k, v) }
+
+                if (method == "POST") {
+                    builder.post((jsonBody ?: "{}").toRequestBody(jsonMediaType))
+                } else {
+                    builder.get()
+                }
                 callClient.newCall(builder.build()).execute().use { resp ->
                     val elapsed = System.currentTimeMillis() - startedAt
                     val rawBody = resp.body?.string().orEmpty()
@@ -402,7 +412,7 @@ class FailoverApiClient(
 
                     lastErrorMsg = "${ep.name} returned HTTP ${resp.code}"
                 }
-            } catch (e: IOException) {
+            } catch (e: Exception) {
                 lastErrorMsg = "${ep.name}: ${e.message ?: "unreachable"}"
             }
         }
@@ -530,6 +540,7 @@ class FailoverApiClient(
                     role = data.optString("role", "worker"),
                     firstname = data.optString("firstname", ""),
                     lastname = data.optString("lastname", ""),
+                    phonenumber = data.optString("phonenumber", ""),
                     token = token,
                     permissions = perms,
                     allowedDeviceIds = allowedDevices,
@@ -642,6 +653,11 @@ class FailoverApiClient(
                     storeAddress = s.optString("storeAddress", ""),
                     receiptFooter = s.optString("receiptFooter", "Thank you for your patronage!"),
                     receiptDisclaimer = s.optString("receiptDisclaimer", ""),
+                    lowStockThreshold = s.optInt("lowStockThreshold", 10).coerceAtLeast(1),
+                    inventoryAlertsEnabled = s.optBoolean("inventoryAlertsEnabled", false),
+                    saleAlertsEnabled = s.optBoolean("saleAlertsEnabled", false),
+                    alertEmail = s.optString("alertEmail", ""),
+                    alertTelegram = s.optString("alertTelegram", ""),
                     paperWidth = s.optInt("paperWidth", 58),
                     headerTextSize = s.optInt("headerTextSize", 1),
                     storeNameSize = s.optInt("storeNameSize", 3),
@@ -887,6 +903,9 @@ class FailoverApiClient(
         val payload = JSONObject().apply {
             put("itemId", itemId)
             put("itemType", itemType)
+            if (!preferredCode.isNullOrBlank()) {
+                put("preferredCode", preferredCode.trim())
+            }
         }
         return when (val res = executeWithFailover("/api/inventory/barcode", "POST", payload.toString())) {
             is ApiResult.Success -> {
@@ -1128,6 +1147,13 @@ class FailoverApiClient(
     }
 
     companion object {
+        fun isValidHttpUrl(rawUrl: String): Boolean {
+            val clean = rawUrl.trim()
+            if (clean.isEmpty()) return false
+            val parsed = clean.toHttpUrlOrNull() ?: return false
+            return (parsed.scheme == "http" || parsed.scheme == "https") && parsed.host.isNotBlank()
+        }
+
         fun isLanUrl(url: String): Boolean {
             val lower = url.lowercase()
             return lower.contains("://192.168.") ||

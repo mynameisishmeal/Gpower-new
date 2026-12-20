@@ -108,6 +108,7 @@ interface AnalyticsStats {
     canViewAllDevices: boolean;
     canViewOthers: boolean;
   };
+  expensesAreStoreWide?: boolean;
   totalSales: number;
   todaySales: number;
   totalDiscount: number;
@@ -260,7 +261,7 @@ export default function AnalyticsPage() {
     canViewAllDevices: false,
     canViewOthers: true,
   });
-  const optionsLoadedRef = useRef(false);
+  const optionsScopeKeyRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -303,7 +304,9 @@ export default function AnalyticsPage() {
     const controller = new AbortController();
 
     const fetchStats = async () => {
-      if (optionsLoadedRef.current) {
+      const scopeKey = `${filters.deviceId}|${filters.sellerScope}`;
+      const needsOptions = optionsScopeKeyRef.current !== scopeKey;
+      if (optionsScopeKeyRef.current !== null) {
         setRefreshing(true);
       } else {
         setLoading(true);
@@ -317,7 +320,9 @@ export default function AnalyticsPage() {
           if (filters.startDate) params.set('startDate', filters.startDate);
           if (filters.endDate) params.set('endDate', filters.endDate);
         }
-        if (filters.seller) params.set('seller', filters.seller);
+        if (deviceAccess.canViewOthers && filters.sellerScope !== 'mine' && filters.seller) {
+          params.set('seller', filters.seller);
+        }
         if (filters.saletype && filters.saletype !== 'all') {
           params.set('saletype', filters.saletype);
         }
@@ -325,11 +330,13 @@ export default function AnalyticsPage() {
         if (filters.product) params.set('product', filters.product);
         if (filters.customerId) params.set('customerId', filters.customerId);
         if (filters.deviceId) params.set('deviceId', filters.deviceId);
-        if (filters.sellerScope === 'mine') params.set('scope', 'mine');
+        if (!deviceAccess.canViewOthers || filters.sellerScope === 'mine') {
+          params.set('scope', 'mine');
+        }
         params.set('groupBy', filters.groupBy);
         params.set('top', String(filters.topCount));
         params.set('topMetric', filters.topMetric);
-        if (!optionsLoadedRef.current) params.set('includeOptions', '1');
+        if (needsOptions) params.set('includeOptions', '1');
 
         const res = await fetch(`/api/analytics/summary?${params.toString()}`, {
           signal: controller.signal,
@@ -346,7 +353,7 @@ export default function AnalyticsPage() {
         setStats(data);
         if (data.filterOptions) {
           setFilterOptions(data.filterOptions);
-          optionsLoadedRef.current = true;
+          optionsScopeKeyRef.current = scopeKey;
         }
         if (data.appliedRange?.startDate) {
           setCustomStartInput(data.appliedRange.startDate);
@@ -371,7 +378,7 @@ export default function AnalyticsPage() {
       active = false;
       controller.abort();
     };
-  }, [isAuthorized, filters]);
+  }, [isAuthorized, filters, deviceAccess.canViewOthers]);
 
   const handlePresetClick = (preset: DatePreset) => {
     if (preset === 'custom') {
@@ -518,8 +525,18 @@ export default function AnalyticsPage() {
     return chips;
   }, [filters, selectedCustomerName, deviceOptions]);
 
+  const sellerFilterLocked = !deviceAccess.canViewOthers || filters.sellerScope === 'mine';
+
   const hasDimensionFilters = Boolean(
-    filters.seller || filters.saletype !== 'all' || filters.product || filters.customerId
+    stats.expensesAreStoreWide ||
+      filters.seller ||
+      filters.saletype !== 'all' ||
+      filters.product ||
+      filters.customerId ||
+      filters.deviceId ||
+      filters.sellerScope === 'mine' ||
+      filters.paymentmethod === 'credit' ||
+      !deviceAccess.canViewAllDevices
   );
 
   const presetLabel = useMemo(() => {
@@ -769,9 +786,10 @@ export default function AnalyticsPage() {
               <div className="[&>div]:mb-0">
                 <SearchableSelect
                   options={sellerSelectOptions}
-                  value={filters.seller}
+                  value={sellerFilterLocked ? '' : filters.seller}
+                  disabled={sellerFilterLocked}
                   onChange={(value) => setFilters((prev) => ({ ...prev, seller: value }))}
-                  placeholder="All Sellers"
+                  placeholder={sellerFilterLocked ? 'Locked to my sales' : 'All Sellers'}
                 />
               </div>
             </div>
@@ -972,7 +990,9 @@ export default function AnalyticsPage() {
                   Today&apos;s Sales
                 </h3>
                 <p className="text-2xl font-bold text-gray-900">{formatNaira(stats.todaySales)}</p>
-                <p className="text-xs text-gray-500 mt-1">Store-wide live total</p>
+                <p className="text-xs text-gray-500 mt-1">
+                  {stats.scope?.label || 'Selected scope'} · live total
+                </p>
               </div>
             </div>
 

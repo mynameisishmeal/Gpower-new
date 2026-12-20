@@ -578,6 +578,29 @@ export default function ServerSettingsPage() {
                     </div>
                   )}
 
+                  {(tunnelStatus?.status === 'starting' ||
+                    tunnelStatus?.status === 'authenticating') && (
+                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-amber-900">
+                        <Loader2 className="h-4 w-4 animate-spin flex-shrink-0" />
+                        <span>
+                          {tunnelStatus.message ||
+                            (tunnelStatus.status === 'authenticating'
+                              ? 'Waiting for browser sign-in approval...'
+                              : 'Connecting remote link...')}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleStopTunnel()}
+                        className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold flex items-center gap-1 self-start sm:self-auto cursor-pointer"
+                      >
+                        <Power className="h-3.5 w-3.5" />
+                        Cancel / Stop
+                      </button>
+                    </div>
+                  )}
+
                   {tunnelStatus?.lastError && (
                     <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-700 font-medium">
                       {tunnelStatus.lastError}

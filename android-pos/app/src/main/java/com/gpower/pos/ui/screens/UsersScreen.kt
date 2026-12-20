@@ -1,6 +1,7 @@
 package com.gpower.pos.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -54,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.data.model.ALL_PERMISSIONS_META
@@ -80,11 +82,19 @@ private fun defaultPermissionsForRole(role: String): Map<String, Boolean> {
     }
     if (norm == "admin") {
         return ALL_PERMISSIONS_META.associate { (k, _) ->
-            k to (k != "canManageUsers" && k != "canViewSettings" && k != "canReprint" && k != "canViewAllDevices")
+            k to (k != "canManageUsers" && k != "canReprint" && k != "canViewAllDevices")
         }
     }
+    // Matches models/User.ts worker defaults
     return ALL_PERMISSIONS_META.associate { (k, _) ->
-        k to (k == "canSell" || k == "canViewSales" || k == "canViewInventory" || k == "canViewOthersSales")
+        k to (
+            k == "canViewDashboard" ||
+                k == "canSell" ||
+                k == "canViewSales" ||
+                k == "canManagePrinters" ||
+                k == "canViewSettings" ||
+                k == "canViewOthersSales"
+            )
     }
 }
 
@@ -122,6 +132,14 @@ fun UsersScreen(controller: PosController) {
         controller.loadDevices()
     }
 
+    LaunchedEffect(devices, showDevicesDialog) {
+        if (showDevicesDialog) {
+            renameDrafts = devices.associate { d ->
+                d.deviceId to (renameDrafts[d.deviceId] ?: d.name)
+            }
+        }
+    }
+
     fun canModifyTarget(target: StaffUser): Boolean {
         if (actorIsSuperAdmin) return true
         return roleRank(target.normalizedRole) < actorRank
@@ -136,8 +154,15 @@ fun UsersScreen(controller: PosController) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column {
-                Text("Staff & Permissions", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = GpowerNavy)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Staff & Permissions",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = GpowerNavy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Text("${users.size} account(s) in database", fontSize = 12.sp, color = Color(0xFF64748B))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -212,7 +237,9 @@ fun UsersScreen(controller: PosController) {
                         else -> Color(0xFFDCFCE7)
                     }
                     val enabledPermCount = if (roleNorm == "sadmin") ALL_PERMISSIONS_META.size
-                    else user.permissions.values.count { it }
+                    else ALL_PERMISSIONS_META.count { (k, _) ->
+                        if (k == "canViewOthersSales") user.permissions[k] != false else user.permissions[k] == true
+                    }
 
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -269,7 +296,7 @@ fun UsersScreen(controller: PosController) {
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    if (editable && roleNorm != "sadmin") {
+                                    if (actorIsSuperAdmin && roleNorm != "sadmin") {
                                         OutlinedButton(
                                             onClick = {
                                                 permTarget = user
@@ -330,7 +357,7 @@ fun UsersScreen(controller: PosController) {
         val allowedRoles = if (actorIsSuperAdmin) {
             listOf("worker" to "Worker", "admin" to "Admin", "sadmin" to "Super Admin")
         } else {
-            listOf("worker" to "Worker", "admin" to "Admin")
+            listOf("worker" to "Worker")
         }
 
         AlertDialog(
@@ -378,13 +405,19 @@ fun UsersScreen(controller: PosController) {
                         value = formPassword,
                         onValueChange = { formPassword = it; formError = "" },
                         label = { Text(if (isEdit) "New Password (leave blank to keep)" else "Password *") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
 
                     Text("Role", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         allowedRoles.forEach { (rKey, rLabel) ->
                             FilterChip(
                                 selected = formRole == rKey,
@@ -404,14 +437,15 @@ fun UsersScreen(controller: PosController) {
                     enabled = !busy,
                     onClick = {
                         val target = editingUser
-                        val chosenRole = if (!actorIsSuperAdmin && formRole == "sadmin") "admin" else formRole
+                        val chosenRole = if (!actorIsSuperAdmin && roleRank(formRole) >= actorRank) "worker" else formRole
+                        val cleanEmail = formEmail.trim()
                         if (target == null) {
                             when {
-                                !formEmail.trim().contains("@") -> formError = "Enter a valid email address"
-                                formPassword.length < 4 -> formError = "Password must be at least 4 characters"
+                                !Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$").matches(cleanEmail) -> formError = "Enter a valid email address"
+                                formPassword.trim().length < 4 -> formError = "Password must be at least 4 non-space characters"
                                 else -> {
                                     controller.createStaffUser(
-                                        email = formEmail.trim(),
+                                        email = cleanEmail,
                                         password = formPassword,
                                         firstname = formFirst.trim(),
                                         lastname = formLast.trim(),
@@ -424,8 +458,8 @@ fun UsersScreen(controller: PosController) {
                                 }
                             }
                         } else {
-                            if (formPassword.isNotBlank() && formPassword.length < 4) {
-                                formError = "New password must be at least 4 characters"
+                            if (formPassword.isNotEmpty() && formPassword.trim().length < 4) {
+                                formError = "New password must be at least 4 non-space characters"
                             } else {
                                 controller.updateStaffUser(
                                     id = target.id,

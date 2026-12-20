@@ -77,6 +77,7 @@ fun InventoryScreen(controller: PosController) {
     val session by controller.session.collectAsState()
     val settings by controller.storeSettings.collectAsState()
     val busy by controller.busy.collectAsState()
+    val isPrinting by controller.isPrinting.collectAsState()
 
     var search by remember { mutableStateOf("") }
     var filterTab by remember { mutableStateOf("all") } // all | cartons | kilos | low
@@ -102,7 +103,7 @@ fun InventoryScreen(controller: PosController) {
     val cartonCount = remember(catalog) { catalog.count { it.isCarton } }
     val kiloCount = remember(catalog) { catalog.count { !it.isCarton } }
     val lowCount = remember(catalog, lowThreshold) {
-        catalog.count { it.isCarton && (it.availableQuantity ?: 0.0) <= lowThreshold }
+        catalog.count { it.isCarton && (it.availableQuantity ?: 0.0) < lowThreshold }
     }
 
     val filtered = remember(catalog, search, filterTab, lowThreshold) {
@@ -111,7 +112,7 @@ fun InventoryScreen(controller: PosController) {
             val matchesTab = when (filterTab) {
                 "cartons" -> item.isCarton
                 "kilos" -> !item.isCarton
-                "low" -> item.isCarton && (item.availableQuantity ?: 0.0) <= lowThreshold
+                "low" -> item.isCarton && (item.availableQuantity ?: 0.0) < lowThreshold
                 else -> true
             }
             val matchesSearch = q.isEmpty() ||
@@ -251,7 +252,7 @@ fun InventoryScreen(controller: PosController) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(filtered, key = { it.uniqueKey }) { item ->
-                    val isLowStock = item.isCarton && (item.availableQuantity ?: 0.0) <= lowThreshold
+                    val isLowStock = item.isCarton && (item.availableQuantity ?: 0.0) < lowThreshold
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
@@ -332,11 +333,7 @@ fun InventoryScreen(controller: PosController) {
 
                             HorizontalDivider(color = Color(0xFFF1F5F9))
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (item.barcode.isNotBlank()) {
                                     Text(
                                         text = "EAN: ${item.barcode}",
@@ -346,11 +343,14 @@ fun InventoryScreen(controller: PosController) {
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                 } else {
-                                    Text("No barcode", fontSize = 11.sp, color = Color.Gray)
+                                    Text("No barcode assigned", fontSize = 11.sp, color = Color.Gray)
                                 }
 
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (item.barcode.isNotBlank()) {
@@ -363,12 +363,13 @@ fun InventoryScreen(controller: PosController) {
                                             Text("View", fontSize = 11.sp)
                                         }
                                         Button(
+                                            enabled = !isPrinting,
                                             onClick = { controller.printBarcodeLabel(item) },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         ) {
                                             Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(15.dp))
                                             Spacer(Modifier.width(3.dp))
-                                            Text("Label", fontSize = 11.sp)
+                                            Text(if (isPrinting) "Printing..." else "Label", fontSize = 11.sp)
                                         }
                                     } else if (canManage) {
                                         OutlinedButton(
@@ -596,10 +597,13 @@ fun InventoryScreen(controller: PosController) {
                 }
             },
             confirmButton = {
-                Button(onClick = { controller.printBarcodeLabel(item) }) {
+                Button(
+                    enabled = !isPrinting,
+                    onClick = { controller.printBarcodeLabel(item) },
+                ) {
                     Icon(Icons.Default.Print, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text("Print Label on Z108")
+                    Text(if (isPrinting) "Printing..." else "Print Label on Z108")
                 }
             },
             dismissButton = {

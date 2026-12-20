@@ -132,9 +132,19 @@ class DirectMongoWireTest {
         assertTrue(workerDefault.matchesRow(row("worker1@gpower.test", devA)))
         assertTrue(workerDefault.matchesRow(row("worker2@gpower.test", devA)))
         assertFalse(workerDefault.matchesRow(row("worker1@gpower.test", devB)))
-        // Legacy untagged rows visible only to their own seller
-        assertTrue(workerDefault.matchesRow(row("worker1@gpower.test", "")))
+        // Single-device view ("This Device") must NOT leak legacy untagged rows
+        assertFalse(workerDefault.matchesRow(row("worker1@gpower.test", "")))
         assertFalse(workerDefault.matchesRow(row("worker2@gpower.test", "")))
+
+        // 2b. Viewing "all" permitted devices includes own legacy untagged rows, never others'
+        val workerAll = crmOps.resolveSalesScope(worker, devA, "all")
+        assertTrue(workerAll.matchesRow(row("worker1@gpower.test", "")))
+        assertFalse(workerAll.matchesRow(row("worker2@gpower.test", "")))
+
+        // 2c. Explicit single-device filter by Super Admin excludes legacy untagged rows
+        val sadminDevB = crmOps.resolveSalesScope(sadmin, devA, devB)
+        assertTrue(sadminDevB.matchesRow(row("boss@gpower.test", devB)))
+        assertFalse(sadminDevB.matchesRow(row("boss@gpower.test", "")))
 
         // 3. Worker toggles "My Sales" on this device
         val workerMine = crmOps.resolveSalesScope(worker, devA, "", "mine")
@@ -158,6 +168,31 @@ class DirectMongoWireTest {
         assertTrue(adminPermittedAll.matchesRow(row("worker2@gpower.test", devB)))
         assertFalse(adminPermittedAll.matchesRow(row("worker2@gpower.test", devC)))
         assertTrue(crmOps.resolveSalesScope(assignedAdmin, devA, devC).forbidden)
+    }
+
+    @Test
+    fun urlValidationAndDateNormalizationEnforceInvariants() {
+        assertTrue(com.gpower.pos.data.network.FailoverApiClient.isValidHttpUrl("https://gpower.vercel.app"))
+        assertTrue(com.gpower.pos.data.network.FailoverApiClient.isValidHttpUrl("http://192.168.1.50:3000"))
+        assertFalse(com.gpower.pos.data.network.FailoverApiClient.isValidHttpUrl(""))
+        assertFalse(com.gpower.pos.data.network.FailoverApiClient.isValidHttpUrl("192.168.1.50:3000"))
+        assertFalse(com.gpower.pos.data.network.FailoverApiClient.isValidHttpUrl("ftp://example.com"))
+        assertFalse(com.gpower.pos.data.network.FailoverApiClient.isValidHttpUrl("http://bad host name"))
+
+        assertEquals("5-1-2026", com.gpower.pos.data.model.normalizeDateToDMY("2026-01-05"))
+        assertEquals("5-1-2026", com.gpower.pos.data.model.normalizeDateToDMY("05-01-2026"))
+        assertEquals("29-2-2024", com.gpower.pos.data.model.normalizeDateToDMY("29-2-2024"))
+        assertEquals(null, com.gpower.pos.data.model.normalizeDateToDMY("31-2-2026"))
+        assertEquals(null, com.gpower.pos.data.model.normalizeDateToDMY("not-a-date"))
+        assertEquals("Turkey Medium", com.gpower.pos.data.model.normalizeName("  Turkey   Medium  "))
+
+        assertTrue(DirectMongoWireClient.isReadOnlyCommand(org.bson.BsonDocument("find", org.bson.BsonString("sales"))))
+        assertTrue(DirectMongoWireClient.isReadOnlyCommand(org.bson.BsonDocument("aggregate", org.bson.BsonString("sales"))))
+        assertTrue(DirectMongoWireClient.isReadOnlyCommand(org.bson.BsonDocument("ping", org.bson.BsonInt32(1))))
+        assertFalse(DirectMongoWireClient.isReadOnlyCommand(org.bson.BsonDocument("insert", org.bson.BsonString("sales"))))
+        assertFalse(DirectMongoWireClient.isReadOnlyCommand(org.bson.BsonDocument("update", org.bson.BsonString("stocks"))))
+        assertFalse(DirectMongoWireClient.isReadOnlyCommand(org.bson.BsonDocument("delete", org.bson.BsonString("sales"))))
+        assertFalse(DirectMongoWireClient.isReadOnlyCommand(org.bson.BsonDocument("findAndModify", org.bson.BsonString("counters"))))
     }
 
     @Test

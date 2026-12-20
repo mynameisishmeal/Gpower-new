@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -59,6 +61,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.data.model.SaleHistoryRow
@@ -76,6 +79,7 @@ import com.gpower.pos.ui.theme.GpowerEmerald
 import com.gpower.pos.ui.theme.GpowerNavy
 import com.gpower.pos.ui.theme.GpowerRed
 import com.gpower.pos.util.ShareExportHelper
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -90,6 +94,7 @@ fun SalesHistoryScreen(controller: PosController) {
     val session by controller.session.collectAsState()
     val storeSettings by controller.storeSettings.collectAsState()
     val isPrinting by controller.isPrinting.collectAsState()
+    val busy by controller.busy.collectAsState()
     val devices by controller.devices.collectAsState()
     val currentDeviceName by controller.currentDeviceName.collectAsState()
     val salesScopeLabel by controller.salesScopeLabel.collectAsState()
@@ -109,11 +114,14 @@ fun SalesHistoryScreen(controller: PosController) {
 
     var previewReceiptRows by remember { mutableStateOf<List<SaleHistoryRow>?>(null) }
     var deleteConfirmSharedId by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var discardPendingConfirmId by remember { mutableStateOf<String?>(null) }
+    var knownSellers by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val canManageReceipts = session?.hasPermission("canManageReceipts") == true
     val canReprint = session?.hasPermission("canReprint") == true
     val canViewAllDevices = session?.canViewAllDevices == true
     val canViewOthers = session?.canViewOthersSales != false
+    val sellerLockedToSelf = !canViewOthers || sellerScope == "mine"
 
     val activeDeviceChipLabel = when (deviceFilter) {
         "" -> if (canViewAllDevices) "All Devices" else "This Device"
@@ -159,6 +167,22 @@ fun SalesHistoryScreen(controller: PosController) {
         if (activeTab == "sales") reload()
     }
 
+    LaunchedEffect(search) {
+        delay(350)
+        if (activeTab == "sales") reload()
+    }
+
+    LaunchedEffect(datePreset, deviceFilter, sellerScope) {
+        knownSellers = emptySet()
+    }
+
+    LaunchedEffect(history) {
+        val discovered = history.mapNotNull { it.seller.trim().takeIf { s -> s.isNotBlank() } }
+        if (discovered.isNotEmpty()) {
+            knownSellers = knownSellers + discovered
+        }
+    }
+
     fun pickDate(currentDMY: String, onPicked: (String) -> Unit) {
         val cal = Calendar.getInstance()
         parseDateDMYToMillis(currentDMY)?.let { cal.timeInMillis = it }
@@ -171,8 +195,8 @@ fun SalesHistoryScreen(controller: PosController) {
         ).show()
     }
 
-    val distinctSellers = remember(history) {
-        history.mapNotNull { it.seller.trim().takeIf { s -> s.isNotBlank() } }.distinct().sorted()
+    val distinctSellers = remember(knownSellers, history) {
+        (knownSellers + history.mapNotNull { it.seller.trim().takeIf { s -> s.isNotBlank() } }).sorted()
     }
 
     val groupedReceipts = remember(history) {
@@ -280,7 +304,10 @@ fun SalesHistoryScreen(controller: PosController) {
                     )
                     FilterChip(
                         selected = !canViewOthers || sellerScope == "mine",
-                        onClick = { sellerScope = "mine" },
+                        onClick = {
+                            sellerScope = "mine"
+                            sellerFilter = "all"
+                        },
                         label = { Text("My Sales", fontSize = 11.sp) },
                     )
                 }
@@ -304,12 +331,17 @@ fun SalesHistoryScreen(controller: PosController) {
                         )
                     }
                     FilterChip(
-                        selected = sellerFilter != "all",
+                        selected = !sellerLockedToSelf && sellerFilter != "all",
+                        enabled = !sellerLockedToSelf,
                         onClick = { showSellerPicker = true },
                         leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(14.dp)) },
                         label = {
                             Text(
-                                if (sellerFilter == "all") "Seller: All" else sellerFilter.substringBefore("@"),
+                                when {
+                                    sellerLockedToSelf -> "Seller: Mine"
+                                    sellerFilter == "all" -> "Seller: All"
+                                    else -> sellerFilter.substringBefore("@")
+                                },
                                 fontSize = 11.sp,
                             )
                         },
@@ -327,6 +359,8 @@ fun SalesHistoryScreen(controller: PosController) {
                         placeholder = { Text("Search receipt #, item, customer...") },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { reload() }),
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
                     )
@@ -364,24 +398,37 @@ fun SalesHistoryScreen(controller: PosController) {
                     )
                 }
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (syncStatus.isSyncing) "Syncing now..." else syncStatus.lastMessage.ifBlank { "Auto-syncs when online" },
-                        fontSize = 12.sp,
-                        color = Color(0xFF64748B),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(
-                        onClick = { controller.syncManager.triggerSyncNow() },
-                        enabled = !syncStatus.isSyncing && pendingSales.isNotEmpty(),
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Default.CloudUpload, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Sync Now")
+                        Text(
+                            text = if (syncStatus.isSyncing) "Syncing now..." else syncStatus.lastMessage.ifBlank { "Auto-syncs when online" },
+                            fontSize = 12.sp,
+                            color = Color(0xFF64748B),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { controller.syncManager.triggerSyncNow() },
+                            enabled = !syncStatus.isSyncing && pendingSales.isNotEmpty(),
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sync Now")
+                        }
+                    }
+                    if (syncStatus.failedCount > 0) {
+                        OutlinedButton(
+                            onClick = { controller.retryFailedOfflineSales() },
+                            enabled = !syncStatus.isSyncing,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry ${syncStatus.failedCount} Failed Sale(s)", color = GpowerAmber, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -512,55 +559,81 @@ fun SalesHistoryScreen(controller: PosController) {
             }
         } else {
             val fmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(pendingSales, key = { it.clientRequestId }) { ps ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+            if (pendingSales.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("No pending offline sales — all synced!", color = Color(0xFF64748B), fontSize = 14.sp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(pendingSales, key = { it.clientRequestId }) { ps ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color.White),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(
-                                    text = formatNaira(ps.totalAmount),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 16.sp,
-                                    color = GpowerNavy,
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = if (ps.status == "failed") Color(0xFFFEE2E2) else Color(0xFFFEF3C7),
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = ps.status.uppercase(),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (ps.status == "failed") GpowerRed else GpowerAmber,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        text = formatNaira(ps.totalAmount),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 16.sp,
+                                        color = GpowerNavy,
                                     )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (ps.status == "failed") Color(0xFFFEE2E2) else Color(0xFFFEF3C7),
+                                    ) {
+                                        Text(
+                                            text = ps.status.uppercase(),
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (ps.status == "failed") GpowerRed else GpowerAmber,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
                                 }
-                            }
-                            Text(
-                                text = "${ps.itemCount} item(s) • ${fmt.format(Date(ps.createdAt))} • Attempts: ${ps.attempts}",
-                                fontSize = 12.sp,
-                                color = Color(0xFF64748B),
-                            )
-                            if (ps.customerName.isNotBlank()) {
-                                Text("Customer: ${ps.customerName}", fontSize = 12.sp)
-                            }
-                            if (ps.lastError.isNotBlank()) {
-                                Text("Error: ${ps.lastError}", fontSize = 12.sp, color = GpowerRed)
+                                Text(
+                                    text = "${ps.itemCount} item(s) • ${fmt.format(Date(ps.createdAt))} • Attempts: ${ps.attempts}",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF64748B),
+                                )
+                                if (ps.customerName.isNotBlank()) {
+                                    Text("Customer: ${ps.customerName}", fontSize = 12.sp)
+                                }
+                                if (ps.lastError.isNotBlank()) {
+                                    Text("Error: ${ps.lastError}", fontSize = 12.sp, color = GpowerRed)
+                                }
+                                if (session?.isSuperAdmin == true) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        TextButton(
+                                            enabled = !syncStatus.isSyncing,
+                                            onClick = { discardPendingConfirmId = ps.clientRequestId },
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = null, tint = GpowerRed, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Discard", color = GpowerRed, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -800,17 +873,47 @@ fun SalesHistoryScreen(controller: PosController) {
             },
             confirmButton = {
                 Button(
+                    enabled = !busy,
                     colors = ButtonDefaults.buttonColors(containerColor = GpowerRed),
                     onClick = {
                         controller.deleteAndReverseReceipt(sid)
                         deleteConfirmSharedId = null
                     },
                 ) {
-                    Text("Delete & Reverse")
+                    Text(if (busy) "Deleting..." else "Delete & Reverse")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleteConfirmSharedId = null }) { Text("Cancel") }
+                TextButton(enabled = !busy, onClick = { deleteConfirmSharedId = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // ---- Super Admin Discard Queued Offline Sale Confirmation ----
+    if (discardPendingConfirmId != null) {
+        val reqId = discardPendingConfirmId!!
+        AlertDialog(
+            onDismissRequest = { discardPendingConfirmId = null },
+            title = { Text("Discard Offline Sale?", fontWeight = FontWeight.Bold, color = GpowerRed) },
+            text = {
+                Text(
+                    "This permanently removes the queued sale from this device without syncing it to the server. Only discard if you have already resolved or re-entered it manually.",
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = GpowerRed),
+                    onClick = {
+                        controller.discardPendingOfflineSale(reqId)
+                        discardPendingConfirmId = null
+                    },
+                ) {
+                    Text("Discard")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { discardPendingConfirmId = null }) { Text("Cancel") }
             },
         )
     }

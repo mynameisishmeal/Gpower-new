@@ -141,14 +141,26 @@ async function buildIndexes() {
     }
     console.log('✅ Settings indexes created');
 
-    // IdempotencyKey indexes (used by offline POS sync / Android client)
+    // IdempotencyKey indexes (matches models/IdempotencyKey.ts: _id is the key, createdAt TTL is 7 days)
     console.log('Building IdempotencyKey indexes...');
     try {
-      await db.collection('idempotencykeys').createIndex({ key: 1 }, { unique: true, sparse: true });
+      const existingIdemIndexes = await db.collection('idempotencykeys').indexes();
+      for (const idx of existingIdemIndexes) {
+        if (idx.name === 'key_1' || idx.name === 'expiresAt_1') {
+          console.log(`🗑️  Dropping obsolete IdempotencyKey index: ${idx.name}`);
+          await db.collection('idempotencykeys').dropIndex(idx.name);
+        }
+      }
     } catch (e) {
-      console.log(`⚠️  IdempotencyKey key index skipped: ${e.message}`);
+      console.log(`⚠️  IdempotencyKey legacy index cleanup skipped: ${e.message}`);
     }
-    await db.collection('idempotencykeys').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    try {
+      await db
+        .collection('idempotencykeys')
+        .createIndex({ createdAt: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 7 });
+    } catch (e) {
+      console.log(`⚠️  IdempotencyKey TTL index skipped: ${e.message}`);
+    }
     console.log('✅ IdempotencyKey indexes created');
 
     console.log('\n🎉 All indexes built successfully!\n');

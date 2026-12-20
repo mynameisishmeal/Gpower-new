@@ -7,6 +7,7 @@ import { bindDeviceIfNeeded } from '@/lib/deviceClient';
 interface PageGuardOptions {
   requiredRole?: 'sadmin' | 'admin' | 'worker';
   requiredPermission?: string;
+  requiredAnyPermission?: string[];
   redirectTo?: string;
 }
 
@@ -18,7 +19,7 @@ interface GuardUser {
   firstname?: string;
   lastname?: string;
   permissions?: Record<string, boolean>;
-  device?: { deviceId?: string };
+  device?: { deviceId?: string; deviceName?: string; deviceType?: string };
 }
 
 const ROLE_LEVEL: Record<string, number> = {
@@ -67,6 +68,8 @@ export function usePageGuard(options: PageGuardOptions = {}) {
   const [role, setRole] = useState<string>('');
   const [permissions, setPermissions] = useState<Record<string, boolean>>({});
 
+  const requiredAnyKey = options.requiredAnyPermission?.join(',') || '';
+
   const evaluatePermission = useCallback(
     (userData: GuardUser | null): boolean => {
       if (!userData) return false;
@@ -87,7 +90,7 @@ export function usePageGuard(options: PageGuardOptions = {}) {
         }
       }
 
-      // Granular permission check
+      // Granular single permission check
       if (options.requiredPermission) {
         const perms = userData.permissions || {};
         if (perms[options.requiredPermission] !== true) {
@@ -95,9 +98,18 @@ export function usePageGuard(options: PageGuardOptions = {}) {
         }
       }
 
+      // Granular any-of permission check
+      if (requiredAnyKey) {
+        const anyList = requiredAnyKey.split(',').filter(Boolean);
+        const perms = userData.permissions || {};
+        if (anyList.length > 0 && !anyList.some((p) => perms[p] === true)) {
+          return false;
+        }
+      }
+
       return true;
     },
-    [options.requiredRole, options.requiredPermission]
+    [options.requiredRole, options.requiredPermission, requiredAnyKey]
   );
 
   useEffect(() => {
@@ -178,6 +190,11 @@ export function usePageGuard(options: PageGuardOptions = {}) {
           return;
         }
 
+        // Re-bind legacy sessions to this device BEFORE marking authorized so initial scoped
+        // API calls immediately see the bound device cookie (3s timeout keeps offline non-fatal).
+        const boundDevice = await bindDeviceIfNeeded(freshUser.device?.deviceId);
+        if (!active) return;
+
         const updated: GuardUser = {
           id: freshUser.id || freshUser._id,
           _id: freshUser._id,
@@ -186,6 +203,7 @@ export function usePageGuard(options: PageGuardOptions = {}) {
           lastname: freshUser.lastname,
           role: freshUser.role,
           permissions: freshUser.permissions || {},
+          device: boundDevice || freshUser.device,
         };
 
         try {
@@ -199,9 +217,6 @@ export function usePageGuard(options: PageGuardOptions = {}) {
         setCurrentUser(updated);
         setRole(updated.role || '');
         setPermissions(updated.permissions || {});
-
-        // Re-bind legacy sessions to this device so every sale is tagged by seller + device
-        void bindDeviceIfNeeded(freshUser.device?.deviceId);
 
         const freshAllowed = evaluatePermission(updated);
         setIsAuthorized(freshAllowed);

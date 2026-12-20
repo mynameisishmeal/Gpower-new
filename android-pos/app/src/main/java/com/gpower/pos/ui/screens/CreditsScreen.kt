@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Payments
@@ -326,6 +327,13 @@ fun CreditsScreen(controller: PosController) {
                             if (credit.payments.isNotEmpty()) {
                                 HorizontalDivider(color = Color(0xFFF1F5F9))
                                 Text("Payment History:", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF475569))
+                                if (credit.payments.size > 4) {
+                                    Text(
+                                        text = "+${credit.payments.size - 4} earlier payment(s)",
+                                        fontSize = 10.sp,
+                                        color = Color(0xFF94A3B8),
+                                    )
+                                }
                                 credit.payments.takeLast(4).forEach { p ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -395,7 +403,12 @@ fun CreditsScreen(controller: PosController) {
             onDismissRequest = { if (!busy) payTarget = null },
             title = { Text("Record Credit Payment", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(
                         text = "${target.customerName} — Balance: ${formatNaira(target.amountRemaining)}",
                         fontWeight = FontWeight.SemiBold,

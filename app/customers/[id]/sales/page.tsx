@@ -4,7 +4,7 @@ import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import Navigation from '@/components/Navigation';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
-import { ArrowLeft, Calendar, Loader2, User } from 'lucide-react';
+import { ArrowLeft, Calendar, Loader2, Receipt, User } from 'lucide-react';
 import Link from 'next/link';
 
 interface CustomerInfo {
@@ -26,6 +26,8 @@ interface CustomerSaleRow {
   producttotal: string | number;
   paymentmethod?: string;
   saletype?: string;
+  seller?: string;
+  deviceName?: string;
   saledate: string;
 }
 
@@ -44,16 +46,58 @@ export default function CustomerSalesPage() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalAmount, setTotalAmount] = useState(0);
+  const [scopeLabel, setScopeLabel] = useState('');
+  const [deviceOptions, setDeviceOptions] = useState<
+    Array<{ deviceId: string; name: string; isCurrent: boolean }>
+  >([]);
+  const [deviceAccess, setDeviceAccess] = useState({
+    canViewAllDevices: false,
+    canViewOthers: true,
+  });
   const [draftFilters, setDraftFilters] = useState({
     date: '',
     saletype: 'all',
     paymentmethod: '',
+    deviceId: '',
+    sellerScope: '',
   });
   const [appliedFilters, setAppliedFilters] = useState({
     date: '',
     saletype: 'all',
     paymentmethod: '',
+    deviceId: '',
+    sellerScope: '',
   });
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    let active = true;
+    const loadDevices = async () => {
+      try {
+        const res = await fetch('/api/devices/list', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        if (!active || !Array.isArray(data.devices)) return;
+        setDeviceOptions(
+          data.devices.map((d: { deviceId: string; name: string; isCurrent?: boolean }) => ({
+            deviceId: d.deviceId,
+            name: d.name,
+            isCurrent: Boolean(d.isCurrent),
+          }))
+        );
+        setDeviceAccess({
+          canViewAllDevices: Boolean(data.canViewAllDevices),
+          canViewOthers: data.canViewOthers !== false,
+        });
+      } catch {
+        // optional dropdown
+      }
+    };
+    void loadDevices();
+    return () => {
+      active = false;
+    };
+  }, [isAuthorized]);
 
   useEffect(() => {
     if (!isAuthorized || !customerId) return;
@@ -88,6 +132,7 @@ export default function CustomerSalesPage() {
       try {
         const qp = new URLSearchParams();
         qp.append('customerId', customerId);
+        if (customer?.name) qp.append('customerName', customer.name);
         qp.append('page', String(page));
         qp.append('limit', '200');
         if (appliedFilters.date) qp.append('date', appliedFilters.date);
@@ -97,6 +142,8 @@ export default function CustomerSalesPage() {
         if (appliedFilters.paymentmethod) {
           qp.append('paymentmethod', appliedFilters.paymentmethod);
         }
+        if (appliedFilters.deviceId) qp.append('deviceId', appliedFilters.deviceId);
+        if (appliedFilters.sellerScope === 'mine') qp.append('scope', 'mine');
 
         const res = await fetch(`/api/sales/list?${qp.toString()}`, {
           signal: controller.signal,
@@ -110,6 +157,7 @@ export default function CustomerSalesPage() {
         }
 
         setSales(Array.isArray(data.sales) ? data.sales : []);
+        setScopeLabel(typeof data.scope?.label === 'string' ? data.scope.label : '');
         setTotalPages(Math.max(1, Number(data.pagination?.totalPages) || 1));
         setTotalAmount(Number(data.pagination?.totalAmount) || 0);
       } catch (err) {
@@ -125,7 +173,7 @@ export default function CustomerSalesPage() {
       active = false;
       controller.abort();
     };
-  }, [customerId, page, appliedFilters, isAuthorized]);
+  }, [customerId, customer?.name, page, appliedFilters, isAuthorized]);
 
   if (authLoading || !isAuthorized) {
     return (
@@ -196,7 +244,62 @@ export default function CustomerSalesPage() {
         </div>
 
         <div className="bg-white rounded-2xl shadow-lg p-6 mb-6">
-          <h2 className="text-xl font-semibold text-gray-800 mb-4">Filters</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <h2 className="text-xl font-semibold text-gray-800">Filters</h2>
+            {scopeLabel && (
+              <span className="inline-flex items-center rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-1 text-xs font-semibold">
+                Showing: {scopeLabel}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+            <div>
+              <label className="block text-sm font-semibold text-gray-700 mb-2">Device</label>
+              <select
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg bg-white"
+                value={draftFilters.deviceId}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDraftFilters((prev) => ({ ...prev, deviceId: val }));
+                  setAppliedFilters((prev) => ({ ...prev, deviceId: val }));
+                  setPage(1);
+                }}
+              >
+                <option value="">
+                  {deviceAccess.canViewAllDevices ? 'All devices' : 'This device'}
+                </option>
+                {!deviceAccess.canViewAllDevices && deviceOptions.length > 1 && (
+                  <option value="all">All my permitted devices</option>
+                )}
+                {deviceAccess.canViewAllDevices && (
+                  <option value="current">This device only</option>
+                )}
+                {deviceOptions.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>
+                    {d.name}
+                    {d.isCurrent ? ' (this device)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-sm font-semibold text-gray-700 mb-2">Whose sales</label>
+              <select
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg bg-white disabled:bg-gray-100"
+                value={deviceAccess.canViewOthers ? draftFilters.sellerScope : 'mine'}
+                disabled={!deviceAccess.canViewOthers}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setDraftFilters((prev) => ({ ...prev, sellerScope: val }));
+                  setAppliedFilters((prev) => ({ ...prev, sellerScope: val }));
+                  setPage(1);
+                }}
+              >
+                <option value="">All sellers on selected device(s)</option>
+                <option value="mine">Only my sales</option>
+              </select>
+            </div>
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
             <div>
               <label className="block text-sm font-semibold text-gray-700 mb-2">Date</label>
@@ -302,13 +405,16 @@ export default function CustomerSalesPage() {
                       <th className="px-4 py-4 text-left text-sm font-semibold">Total</th>
                       <th className="px-4 py-4 text-left text-sm font-semibold">Payment</th>
                       <th className="px-4 py-4 text-left text-sm font-semibold">Type</th>
+                      <th className="px-4 py-4 text-left text-sm font-semibold">Seller</th>
+                      <th className="px-4 py-4 text-left text-sm font-semibold">Device</th>
                       <th className="px-4 py-4 text-left text-sm font-semibold">Date</th>
+                      <th className="px-4 py-4 text-left text-sm font-semibold">Receipt</th>
                     </tr>
                   </thead>
                   <tbody>
                     {sales.length === 0 ? (
                       <tr>
-                        <td colSpan={8} className="px-4 py-8 text-center text-gray-500">
+                        <td colSpan={11} className="px-4 py-8 text-center text-gray-500">
                           No sales found for this customer
                         </td>
                       </tr>
@@ -349,7 +455,24 @@ export default function CustomerSalesPage() {
                               {sale.saletype}
                             </span>
                           </td>
+                          <td className="px-4 py-3 text-sm text-gray-600">{sale.seller || '—'}</td>
+                          <td className="px-4 py-3 text-xs text-gray-600">
+                            {sale.deviceName || '—'}
+                          </td>
                           <td className="px-4 py-3 text-sm">{sale.saledate}</td>
+                          <td className="px-4 py-3">
+                            {sale.sharedid ? (
+                              <Link
+                                href={`/receipt?id=${encodeURIComponent(sale.sharedid)}`}
+                                className="inline-flex items-center gap-1 text-blue-600 hover:text-blue-800 text-xs font-semibold"
+                              >
+                                <Receipt className="h-3.5 w-3.5" />
+                                View
+                              </Link>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
                         </tr>
                       ))
                     )}

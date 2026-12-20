@@ -2,7 +2,11 @@ import { NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import Sales from '@/models/Sales';
 import { checkAnyServerPermission } from '@/lib/auth/serverAuth';
-import { applyScope, resolveSalesScope } from '@/lib/auth/salesScope';
+import {
+  applyScope,
+  buildCaseInsensitiveExactRegex,
+  resolveSalesScope,
+} from '@/lib/auth/salesScope';
 import {
   enumerateDateKeysDMY,
   escapeRegex,
@@ -30,10 +34,11 @@ export async function GET(request: Request) {
     const date = searchParams.get('date');
     const startDate = searchParams.get('startDate');
     const endDate = searchParams.get('endDate');
-    const seller = searchParams.get('seller');
+    const seller = (searchParams.get('seller') || '').trim();
     const saletype = searchParams.get('saletype');
-    const paymentmethod = searchParams.get('paymentmethod');
-    const customerId = searchParams.get('customerId');
+    const paymentmethod = (searchParams.get('paymentmethod') || '').trim().toLowerCase();
+    const customerId = (searchParams.get('customerId') || '').trim();
+    const customerName = (searchParams.get('customerName') || '').trim();
     const search = (searchParams.get('search') || '').trim();
 
     const { scope, error: scopeError } = resolveSalesScope(auth, {
@@ -81,28 +86,53 @@ export async function GET(request: Request) {
       }
       query.saledate = normalizedDate;
     }
-    if (seller) query.seller = seller;
+    const andParts: Record<string, unknown>[] = [];
+    if (seller) query.seller = buildCaseInsensitiveExactRegex(seller);
     if (saletype && saletype !== 'all') query.saletype = saletype;
-    if (paymentmethod) query.paymentmethod = paymentmethod;
-    if (customerId) query.customerId = customerId;
+    if (paymentmethod && paymentmethod !== 'all') query.paymentmethod = paymentmethod;
+    if (customerId && customerName) {
+      andParts.push({
+        $or: [
+          { customerId },
+          { customerName: buildCaseInsensitiveExactRegex(customerName) },
+        ],
+      });
+    } else if (customerId) {
+      query.customerId = customerId;
+    } else if (customerName) {
+      query.customerName = buildCaseInsensitiveExactRegex(customerName);
+    }
     if (search) {
       const safePattern = escapeRegex(search);
       const numericSaleNo = /^\d+$/.test(search) ? parseInt(search, 10) : null;
       if (numericSaleNo !== null && Number.isFinite(numericSaleNo)) {
-        query.$or = [
-          { sale_no: numericSaleNo },
-          { productname: { $regex: safePattern, $options: 'i' } },
-          { customerName: { $regex: safePattern, $options: 'i' } },
-        ];
+        andParts.push({
+          $or: [
+            { sale_no: numericSaleNo },
+            { productname: { $regex: safePattern, $options: 'i' } },
+            { customerName: { $regex: safePattern, $options: 'i' } },
+          ],
+        });
       } else {
-        query.$or = [
-          { productname: { $regex: safePattern, $options: 'i' } },
-          { customerName: { $regex: safePattern, $options: 'i' } },
-        ];
+        andParts.push({
+          $or: [
+            { productname: { $regex: safePattern, $options: 'i' } },
+            { customerName: { $regex: safePattern, $options: 'i' } },
+          ],
+        });
       }
     }
 
-    const scopedQuery = applyScope(query, scope);
+    const baseQuery: Record<string, unknown> =
+      andParts.length > 0
+        ? Object.keys(query).length > 0
+          ? { $and: [query, ...andParts] }
+          : andParts.length === 1
+          ? andParts[0]
+          : { $and: andParts }
+        : query;
+
+    const scopedQuery = applyScope(baseQuery, scope);
 
     const [total, totalAmountResult, sales] = await Promise.all([
       Sales.countDocuments(scopedQuery),

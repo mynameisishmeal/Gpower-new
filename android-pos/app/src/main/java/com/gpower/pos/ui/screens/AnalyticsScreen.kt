@@ -111,6 +111,7 @@ fun AnalyticsScreen(controller: PosController) {
 
     val canViewAllDevices = session?.canViewAllDevices == true
     val canViewOthers = session?.canViewOthersSales != false
+    val sellerLockedToSelf = !canViewOthers || sellerScope == "mine"
     val activeDeviceChipLabel = when (deviceFilter) {
         "" -> if (canViewAllDevices) "All Devices" else "This Device"
         "all" -> if (canViewAllDevices) "All Devices" else "All Permitted"
@@ -297,7 +298,10 @@ fun AnalyticsScreen(controller: PosController) {
                 )
                 FilterChip(
                     selected = !canViewOthers || sellerScope == "mine",
-                    onClick = { sellerScope = "mine" },
+                    onClick = {
+                        sellerScope = "mine"
+                        sellerFilter = "all"
+                    },
                     label = { Text("My Sales", fontSize = 11.sp) },
                 )
             }
@@ -308,12 +312,17 @@ fun AnalyticsScreen(controller: PosController) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 FilterChip(
-                    selected = sellerFilter != "all",
+                    selected = !sellerLockedToSelf && sellerFilter != "all",
+                    enabled = !sellerLockedToSelf,
                     onClick = { activePicker = "seller" },
                     leadingIcon = { Icon(Icons.Default.FilterList, contentDescription = null, modifier = Modifier.size(14.dp)) },
                     label = {
                         Text(
-                            if (sellerFilter == "all") "Seller: All" else "Seller: ${sellerFilter.substringBefore("@")}",
+                            when {
+                                sellerLockedToSelf -> "Seller: Mine"
+                                sellerFilter == "all" -> "Seller: All"
+                                else -> "Seller: ${sellerFilter.substringBefore("@")}"
+                            },
                             fontSize = 11.sp,
                         )
                     },
@@ -367,10 +376,16 @@ fun AnalyticsScreen(controller: PosController) {
             )
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                val receiptSub = if (receiptDeltaPct != null) {
+                    val sign = if (receiptDeltaPct >= 0.0) "+" else ""
+                    "${summary.receiptCount} receipts ($sign${String.format(Locale.US, "%.0f", receiptDeltaPct)}%)"
+                } else {
+                    "${summary.receiptCount} receipts"
+                }
                 MetricBox(
                     title = "Revenue",
                     value = formatNaira(summary.revenue),
-                    sub = "${summary.receiptCount} receipts",
+                    sub = receiptSub,
                     accent = GpowerEmerald,
                     deltaPct = revDeltaPct,
                     modifier = Modifier.weight(1f),
@@ -390,8 +405,7 @@ fun AnalyticsScreen(controller: PosController) {
                     value = formatNaira(summary.netProfit),
                     sub = "Avg: ${formatNaira(summary.avgOrderValue)}",
                     accent = GpowerBlue,
-                    deltaPct = receiptDeltaPct,
-                    deltaLabel = "receipts",
+                    deltaPct = null,
                     modifier = Modifier.weight(1f),
                 )
                 MetricBox(
@@ -872,7 +886,15 @@ private fun MetricBox(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF64748B))
+                Text(
+                    title,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF64748B),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 if (deltaPct != null) {
                     val isUp = deltaPct >= 0.0
                     val pctText = String.format(Locale.US, "%s%.1f%%", if (isUp) "+" else "", deltaPct)
@@ -890,12 +912,20 @@ private fun MetricBox(
                     }
                 }
             }
-            Text(value, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = accent, maxLines = 1)
+            Text(
+                value,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 text = if (deltaPct != null && deltaLabel != "vs prev") "$sub ($deltaLabel)" else sub,
                 fontSize = 10.sp,
                 color = Color(0xFF94A3B8),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

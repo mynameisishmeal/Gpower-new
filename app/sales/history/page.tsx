@@ -375,9 +375,16 @@ export default function SalesHistoryPage() {
   };
 
   const handleScopeChange = (key: 'deviceId' | 'sellerScope', value: string) => {
-    const next: FilterState = { ...draftFilters, [key]: value };
-    setDraftFilters(next);
-    setAppliedFilters(next);
+    setDraftFilters((prev) => ({
+      ...prev,
+      [key]: value,
+      ...(key === 'sellerScope' && value === 'mine' ? { seller: '' } : {}),
+    }));
+    setAppliedFilters((prev) => ({
+      ...prev,
+      [key]: value,
+      ...(key === 'sellerScope' && value === 'mine' ? { seller: '' } : {}),
+    }));
     setCurrentPage(1);
     setPageInput('1');
   };
@@ -628,9 +635,18 @@ export default function SalesHistoryPage() {
                 <div className="[&>div]:mb-0">
                   <SearchableSelect
                     options={[{ value: '', label: 'All Sellers' }, ...sellerOptions]}
-                    value={draftFilters.seller}
+                    value={
+                      !deviceAccess.canViewOthers || draftFilters.sellerScope === 'mine'
+                        ? ''
+                        : draftFilters.seller
+                    }
+                    disabled={!deviceAccess.canViewOthers || draftFilters.sellerScope === 'mine'}
                     onChange={(value) => handleFilterChange('seller', value)}
-                    placeholder="Select Seller"
+                    placeholder={
+                      !deviceAccess.canViewOthers || draftFilters.sellerScope === 'mine'
+                        ? 'Locked to my sales'
+                        : 'Select Seller'
+                    }
                   />
                 </div>
               </div>

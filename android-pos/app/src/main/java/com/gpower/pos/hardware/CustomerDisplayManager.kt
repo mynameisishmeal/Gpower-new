@@ -87,6 +87,7 @@ class CustomerDisplayManager(private val activityContext: Context) {
     fun stop() {
         resetRunnable?.let { mainHandler.removeCallbacks(it) }
         resetRunnable = null
+        mainHandler.removeCallbacksAndMessages(null)
         runCatching { displayManager.unregisterDisplayListener(displayListener) }
         detach()
     }

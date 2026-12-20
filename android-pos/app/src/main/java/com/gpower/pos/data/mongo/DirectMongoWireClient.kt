@@ -99,9 +99,9 @@ class DirectMongoWireClient(
         return uri.startsWith("mongodb://") || uri.startsWith("mongodb+srv://")
     }
 
-    fun getDatabaseName(): String {
+    fun getDatabaseName(): String = synchronized(lock) {
         val cfg = getOrParseConfig() ?: return "mfvpos"
-        return cfg.database
+        cfg.database
     }
 
     fun close() {
@@ -150,10 +150,12 @@ class DirectMongoWireClient(
             }
 
             var lastErr: Exception? = null
+            val readOnly = isReadOnlyCommand(cmdWithDb)
             for (attempt in 0 until 2) {
+                var bytesWritten = false
                 try {
                     ensureConnectedLocked(cfg)
-                    val response = sendOpMsgLocked(cmdWithDb)
+                    val response = sendOpMsgLocked(cmdWithDb) { bytesWritten = true }
                     lastUsedAtMs = System.currentTimeMillis()
 
                     val ok = response.getNumber("ok", BsonInt32(0)).doubleValue()
@@ -163,6 +165,7 @@ class DirectMongoWireClient(
 
                     val code = response.getNumber("code", BsonInt32(-1)).intValue()
                     val errmsg = response.getString("errmsg", BsonString("MongoDB command failed (code $code)")).value
+                    // Retryable topology errors guarantee MongoDB did NOT execute the command
                     if (attempt == 0 && isRetryableTopologyCode(code)) {
                         closeSocketLocked()
                         lastPrimaryHost = null
@@ -174,10 +177,12 @@ class DirectMongoWireClient(
                 } catch (e: Exception) {
                     lastErr = e
                     closeSocketLocked()
-                    if (attempt == 0) {
+                    // NEVER blindly retry a non-idempotent write after bytes were already written to the socket
+                    if (attempt == 0 && (!bytesWritten || readOnly)) {
                         lastPrimaryHost = null
                         continue
                     }
+                    break
                 }
             }
             throw IOException("MongoDB connection failed: ${lastErr?.message ?: "unreachable"}", lastErr)
@@ -228,6 +233,15 @@ class DirectMongoWireClient(
             val moreCursor = moreResp.getDocument("cursor", BsonDocument())
             appendBatch(moreCursor["nextBatch"])
             cursorId = moreCursor.getNumber("id", BsonInt64(0L)).longValue()
+        }
+
+        if (cursorId != 0L) {
+            runCatching {
+                runCommand(
+                    BsonDocument("killCursors", BsonString(collection))
+                        .append("cursors", BsonArray(listOf(BsonInt64(cursorId))))
+                )
+            }
         }
 
         return if (limit > 0 && results.size > limit) results.take(limit) else results
@@ -379,6 +393,10 @@ class DirectMongoWireClient(
             }
         }
 
+        if (cfg.isSrv) {
+            // Clear cached SRV hosts so the next reconnect re-resolves Atlas topology if hosts rotated
+            resolvedHosts = emptyList()
+        }
         throw IOException("Could not connect to MongoDB primary: ${lastError?.message ?: "all hosts unreachable"}", lastError)
     }
 
@@ -386,33 +404,45 @@ class DirectMongoWireClient(
         if (!cfg.isSrv) return cfg.hosts
         if (resolvedHosts.isNotEmpty()) return resolvedHosts
 
-        // Resolve mongodb+srv:// via DNS-over-HTTPS (works on every Android device without javax.naming)
-        val req = Request.Builder()
-            .url("https://cloudflare-dns.com/dns-query?name=_mongodb._tcp.${cfg.srvHost}&type=SRV")
-            .header("Accept", "application/dns-json")
-            .get()
-            .build()
-        dohClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("SRV DNS lookup failed (HTTP ${resp.code})")
-            val root = JSONObject(resp.body?.string().orEmpty())
-            val answers = root.optJSONArray("Answer") ?: throw IOException("No SRV records found for ${cfg.srvHost}")
-            val hosts = mutableListOf<MongoHost>()
-            for (i in 0 until answers.length()) {
-                val data = answers.optJSONObject(i)?.optString("data", "").orEmpty().trim()
-                // SRV data format: "<priority> <weight> <port> <target.>"
-                val parts = data.split(Regex("\\s+"))
-                if (parts.size >= 4) {
-                    val port = parts[2].toIntOrNull() ?: 27017
-                    val target = parts[3].trimEnd('.')
-                    if (target.isNotBlank()) {
-                        hosts.add(MongoHost(target, port))
+        // Resolve mongodb+srv:// via DNS-over-HTTPS (Cloudflare primary, Google DNS fallback)
+        val dohEndpoints = listOf(
+            "https://cloudflare-dns.com/dns-query?name=_mongodb._tcp.${cfg.srvHost}&type=SRV",
+            "https://dns.google/resolve?name=_mongodb._tcp.${cfg.srvHost}&type=SRV",
+        )
+        var lastErr: Exception? = null
+        for (url in dohEndpoints) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/dns-json")
+                    .get()
+                    .build()
+                dohClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IOException("SRV DNS lookup failed (HTTP ${resp.code})")
+                    val root = JSONObject(resp.body?.string().orEmpty())
+                    val answers = root.optJSONArray("Answer") ?: throw IOException("No SRV records found for ${cfg.srvHost}")
+                    val hosts = mutableListOf<MongoHost>()
+                    for (i in 0 until answers.length()) {
+                        val data = answers.optJSONObject(i)?.optString("data", "").orEmpty().trim()
+                        // SRV data format: "<priority> <weight> <port> <target.>"
+                        val parts = data.split(Regex("\\s+"))
+                        if (parts.size >= 4) {
+                            val port = parts[2].toIntOrNull() ?: 27017
+                            val target = parts[3].trimEnd('.')
+                            if (target.isNotBlank()) {
+                                hosts.add(MongoHost(target, port))
+                            }
+                        }
                     }
+                    if (hosts.isEmpty()) throw IOException("Empty SRV host list for ${cfg.srvHost}")
+                    resolvedHosts = hosts
+                    return hosts
                 }
+            } catch (e: Exception) {
+                lastErr = e
             }
-            if (hosts.isEmpty()) throw IOException("Empty SRV host list for ${cfg.srvHost}")
-            resolvedHosts = hosts
-            return hosts
         }
+        throw IOException("SRV DNS resolution failed for ${cfg.srvHost}: ${lastErr?.message ?: "unreachable"}", lastErr)
     }
 
     private fun openSocketLocked(host: MongoHost, useTls: Boolean) {
@@ -554,6 +584,10 @@ class DirectMongoWireClient(
         val saltB64 = fields["s"] ?: throw IOException("Missing SCRAM salt")
         val iterations = fields["i"]?.toIntOrNull() ?: throw IOException("Missing SCRAM iterations")
 
+        if (!serverNonce.startsWith(clientNonce)) {
+            throw IOException("SCRAM-SHA-1 server nonce mismatch")
+        }
+
         val md5Password = hexMd5("${cfg.username}:mongo:${cfg.password}")
         val saltBytes = Base64.getDecoder().decode(saltB64)
         val saltedPassword = pbkdf2(md5Password, saltBytes, iterations, "PBKDF2WithHmacSHA1", 160)
@@ -566,6 +600,11 @@ class DirectMongoWireClient(
         val clientProof = xorBytes(clientKey, clientSignature)
         val clientFinalMsg = "$clientFinalWithoutProof,p=${Base64.getEncoder().encodeToString(clientProof)}"
 
+        val serverKey = hmac(saltedPassword, "Server Key".toByteArray(Charsets.UTF_8), "HmacSHA1")
+        val expectedServerSig = Base64.getEncoder().encodeToString(
+            hmac(serverKey, authMessage.toByteArray(Charsets.UTF_8), "HmacSHA1")
+        )
+
         val contCmd = BsonDocument("saslContinue", BsonInt32(1))
             .append("conversationId", convId)
             .append("payload", BsonBinary(clientFinalMsg.toByteArray(Charsets.UTF_8)))
@@ -573,6 +612,12 @@ class DirectMongoWireClient(
 
         val contResp = sendOpMsgLocked(contCmd)
         checkAuthOk(contResp)
+
+        val serverFinalStr = String(contResp.getBinary("payload").data, Charsets.UTF_8)
+        val finalFields = parseScramFields(serverFinalStr)
+        if (finalFields["v"] != expectedServerSig) {
+            throw IOException("SCRAM-SHA-1 server signature verification failed")
+        }
 
         if (!contResp.getBoolean("done", BsonBoolean.FALSE).value) {
             val finishCmd = BsonDocument("saslContinue", BsonInt32(1))
@@ -593,7 +638,10 @@ class DirectMongoWireClient(
         }
     }
 
-    private fun sendOpMsgLocked(doc: BsonDocument): BsonDocument {
+    private fun sendOpMsgLocked(
+        doc: BsonDocument,
+        onBeforeWrite: (() -> Unit)? = null,
+    ): BsonDocument {
         val out = output ?: throw IOException("Socket output not initialized")
         val inp = input ?: throw IOException("Socket input not initialized")
 
@@ -614,6 +662,7 @@ class DirectMongoWireClient(
         header.putInt(0) // flagBits
         header.put(0.toByte()) // section kind 0 (Body)
 
+        onBeforeWrite?.invoke()
         out.write(header.array())
         out.write(bodyBytes)
         out.flush()
@@ -711,6 +760,21 @@ class DirectMongoWireClient(
     companion object {
         private const val OP_MSG = 2013
         private const val MAX_RESPONSE_BYTES = 48 * 1024 * 1024
+        private val IDEMPOTENT_READ_COMMANDS = setOf(
+            "find",
+            "aggregate",
+            "count",
+            "distinct",
+            "ping",
+            "hello",
+            "ismaster",
+            "killCursors",
+        )
+
+        fun isReadOnlyCommand(command: BsonDocument): Boolean {
+            val first = command.firstKey ?: return false
+            return first in IDEMPOTENT_READ_COMMANDS
+        }
 
         fun parseHostPort(raw: String): MongoHost? {
             val clean = raw.trim()

@@ -14,6 +14,7 @@ export async function POST(request: NextRequest) {
   try {
     const auth = await checkAnyServerPermission(request, [
       'canSell',
+      'canReprint',
       'canManagePrinters',
       'canViewSettings',
     ]);

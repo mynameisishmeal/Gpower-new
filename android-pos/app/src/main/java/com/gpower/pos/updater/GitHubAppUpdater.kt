@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -39,14 +40,16 @@ class GitHubAppUpdater(private val context: Context) {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
+    private val downloadMutex = Mutex()
     private val _state = MutableStateFlow(AppUpdateState())
     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
 
     suspend fun checkForUpdates(): AppUpdateState = withContext(Dispatchers.IO) {
         _state.value = _state.value.copy(status = "checking", message = "Checking GitHub Releases...")
         try {
+            // Fetch up to 100 releases so frequent Desktop releases never push Android APKs off page 1
             val req = Request.Builder()
-                .url("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases?per_page=15")
+                .url("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases?per_page=100")
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "GpowerPOS-Android/${BuildConfig.VERSION_NAME}")
                 .get()
@@ -63,9 +66,13 @@ class GitHubAppUpdater(private val context: Context) {
                 }
 
                 val arr = JSONArray(resp.body?.string().orEmpty())
+                var bestVersion = ""
+                var bestApkUrl = ""
+                var bestNotes = ""
+
                 for (i in 0 until arr.length()) {
                     val rel = arr.optJSONObject(i) ?: continue
-                    if (rel.optBoolean("draft", false)) continue
+                    if (rel.optBoolean("draft", false) || rel.optBoolean("prerelease", false)) continue
                     val assets = rel.optJSONArray("assets") ?: continue
                     var apkUrl = ""
                     for (j in 0 until assets.length()) {
@@ -84,22 +91,31 @@ class GitHubAppUpdater(private val context: Context) {
                         .removePrefix("android-")
                         .removePrefix("v")
                         .trim()
+                    if (cleanedVersion.isBlank()) continue
 
-                    val isNewer = compareSemver(cleanedVersion, BuildConfig.VERSION_NAME) > 0
+                    if (bestVersion.isBlank() || compareSemver(cleanedVersion, bestVersion) > 0) {
+                        bestVersion = cleanedVersion
+                        bestApkUrl = apkUrl
+                        bestNotes = rel.optString("body", "").take(500)
+                    }
+                }
+
+                if (bestVersion.isNotBlank() && bestApkUrl.isNotBlank()) {
+                    val isNewer = compareSemver(bestVersion, BuildConfig.VERSION_NAME) > 0
                     val next = if (isNewer) {
                         AppUpdateState(
                             status = "available",
                             currentVersion = BuildConfig.VERSION_NAME,
-                            latestVersion = cleanedVersion,
-                            downloadUrl = apkUrl,
-                            releaseNotes = rel.optString("body", "").take(500),
-                            message = "Update v$cleanedVersion available!",
+                            latestVersion = bestVersion,
+                            downloadUrl = bestApkUrl,
+                            releaseNotes = bestNotes,
+                            message = "Update v$bestVersion available!",
                         )
                     } else {
                         AppUpdateState(
                             status = "up-to-date",
                             currentVersion = BuildConfig.VERSION_NAME,
-                            latestVersion = cleanedVersion,
+                            latestVersion = bestVersion,
                             message = "You are on the latest Android POS version (v${BuildConfig.VERSION_NAME}).",
                         )
                     }
@@ -126,58 +142,95 @@ class GitHubAppUpdater(private val context: Context) {
     }
 
     suspend fun downloadAndInstall(): Boolean = withContext(Dispatchers.IO) {
-        val url = _state.value.downloadUrl
-        val version = _state.value.latestVersion.ifBlank { "latest" }
-        if (url.isBlank()) return@withContext false
-
-        _state.value = _state.value.copy(
-            status = "downloading",
-            progressPercent = 0,
-            message = "Downloading Gpower POS v$version...",
-        )
-
+        if (!downloadMutex.tryLock()) return@withContext false
         try {
+            val url = _state.value.downloadUrl
+            val version = _state.value.latestVersion.ifBlank { "latest" }
+            if (url.isBlank()) return@withContext false
+
+            // Check unknown-sources install permission BEFORE downloading the APK
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !context.packageManager.canRequestPackageInstalls()
+            ) {
+                withContext(Dispatchers.Main) {
+                    _state.value = _state.value.copy(
+                        status = "available",
+                        message = "Enable 'Allow from this source' in Settings, then tap Install again.",
+                    )
+                    val permIntent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(permIntent)
+                }
+                return@withContext false
+            }
+
             val updatesDir = File(context.getExternalFilesDir(null) ?: context.cacheDir, "updates").apply {
                 mkdirs()
             }
-            val apkFile = File(updatesDir, "Gpower-POS-$version.apk")
+            val safeVer = version.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val apkFile = File(updatesDir, "Gpower-POS-$safeVer.apk")
 
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "GpowerPOS-Android/${BuildConfig.VERSION_NAME}")
-                .get()
-                .build()
-
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    _state.value = _state.value.copy(
-                        status = "error",
-                        message = "APK download failed (HTTP ${resp.code})",
-                    )
-                    return@withContext false
+            // Clean older cached APKs so storage doesn't accumulate
+            updatesDir.listFiles()?.forEach { f ->
+                if (f.name != apkFile.name && (f.name.endsWith(".apk") || f.name.endsWith(".tmp"))) {
+                    runCatching { f.delete() }
                 }
-                val body = resp.body ?: return@withContext false
-                val total = body.contentLength()
-                body.byteStream().use { input ->
-                    FileOutputStream(apkFile).use { output ->
-                        val buffer = ByteArray(8192)
-                        var copied = 0L
-                        var read: Int
-                        while (input.read(buffer).also { read = it } != -1) {
-                            output.write(buffer, 0, read)
-                            copied += read
-                            if (total > 0) {
-                                val pct = ((copied * 100) / total).toInt().coerceIn(0, 100)
-                                _state.value = _state.value.copy(progressPercent = pct)
+            }
+
+            if (!apkFile.exists() || apkFile.length() < 100_000L) {
+                _state.value = _state.value.copy(
+                    status = "downloading",
+                    progressPercent = 0,
+                    message = "Downloading Gpower POS v$version...",
+                )
+                val tmpFile = File(updatesDir, "Gpower-POS-$safeVer.apk.tmp")
+                runCatching { if (tmpFile.exists()) tmpFile.delete() }
+
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "GpowerPOS-Android/${BuildConfig.VERSION_NAME}")
+                    .get()
+                    .build()
+
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        _state.value = _state.value.copy(
+                            status = "error",
+                            message = "APK download failed (HTTP ${resp.code})",
+                        )
+                        return@withContext false
+                    }
+                    val body = resp.body ?: return@withContext false
+                    val total = body.contentLength()
+                    body.byteStream().use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            val buffer = ByteArray(8192)
+                            var copied = 0L
+                            var read: Int
+                            while (input.read(buffer).also { read = it } != -1) {
+                                output.write(buffer, 0, read)
+                                copied += read
+                                if (total > 0) {
+                                    val pct = ((copied * 100) / total).toInt().coerceIn(0, 100)
+                                    _state.value = _state.value.copy(progressPercent = pct)
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if (apkFile.length() <= 0L) {
-                _state.value = _state.value.copy(status = "error", message = "Downloaded APK was empty")
-                return@withContext false
+                if (tmpFile.length() <= 0L) {
+                    runCatching { tmpFile.delete() }
+                    _state.value = _state.value.copy(status = "error", message = "Downloaded APK was empty")
+                    return@withContext false
+                }
+                if (apkFile.exists()) runCatching { apkFile.delete() }
+                if (!tmpFile.renameTo(apkFile)) {
+                    tmpFile.copyTo(apkFile, overwrite = true)
+                    runCatching { tmpFile.delete() }
+                }
             }
 
             _state.value = _state.value.copy(
@@ -187,21 +240,6 @@ class GitHubAppUpdater(private val context: Context) {
             )
 
             withContext(Dispatchers.Main) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                    !context.packageManager.canRequestPackageInstalls()
-                ) {
-                    _state.value = _state.value.copy(
-                        status = "available",
-                        progressPercent = 100,
-                        message = "Enable 'Allow from this source' in Settings, then tap Install again.",
-                    )
-                    val permIntent = Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${context.packageName}")
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(permIntent)
-                    return@withContext
-                }
                 val uri = FileProvider.getUriForFile(
                     context,
                     "${context.packageName}.fileprovider",
@@ -221,6 +259,8 @@ class GitHubAppUpdater(private val context: Context) {
                 message = "Install failed: ${e.message}",
             )
             false
+        } finally {
+            downloadMutex.unlock()
         }
     }
 

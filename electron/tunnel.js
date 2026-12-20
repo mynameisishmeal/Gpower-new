@@ -359,6 +359,7 @@ function stopTunnel() {
   }
   return emitStatus({
     status: 'stopped',
+    ...(tunnelState.mode === 'quick' ? { publicUrl: '' } : {}),
     message: 'Remote link turned off',
     lastError: '',
   });
@@ -391,6 +392,7 @@ async function startQuickTunnel(port = activeLocalPort) {
 
   return new Promise((resolve) => {
     let settled = false;
+    let urlFound = false;
     const args = [
       'tunnel',
       '--no-autoupdate',
@@ -405,67 +407,7 @@ async function startQuickTunnel(port = activeLocalPort) {
     });
     tunnelProc = proc;
 
-    const handleOutput = (chunk) => {
-      const text = chunk.toString('utf8');
-      const match = text.match(QUICK_URL_REGEX);
-      if (match && !settled) {
-        settled = true;
-        const liveUrl = match[0];
-        saveConfig({ mode: 'quick', publicUrl: liveUrl });
-        const payload = emitStatus({
-          status: 'connected',
-          mode: 'quick',
-          publicUrl: liveUrl,
-          message: 'Quick Link is live and shared with your Z108 handhelds',
-          lastError: '',
-        });
-        void syncTunnelUrlToMongo(liveUrl, 'quick');
-        resolve(payload);
-      }
-    };
-
-    proc.stdout.on('data', handleOutput);
-    proc.stderr.on('data', handleOutput);
-
-    proc.on('error', (err) => {
-      if (tunnelProc === proc) tunnelProc = null;
-      const payload = emitStatus({
-        status: 'error',
-        mode: 'quick',
-        lastError: err?.message || 'Could not start remote link',
-        message: 'Quick Link failed to start',
-      });
-      if (!settled) {
-        settled = true;
-        resolve(payload);
-      }
-    });
-
-    proc.on('exit', (code) => {
-      if (tunnelProc === proc) {
-        tunnelProc = null;
-        if (tunnelState.status !== 'stopped') {
-          emitStatus({
-            status: 'stopped',
-            mode: 'quick',
-            message: code === 0 ? 'Quick Link turned off' : `Quick Link stopped unexpectedly (code ${code})`,
-          });
-        }
-      }
-      if (!settled) {
-        settled = true;
-        resolve(
-          emitStatus({
-            status: 'error',
-            mode: 'quick',
-            lastError: `Could not connect Quick Link (code ${code})`,
-            message: 'Quick Link could not connect',
-          })
-        );
-      }
-    });
-
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
         resolve(
@@ -477,6 +419,74 @@ async function startQuickTunnel(port = activeLocalPort) {
         );
       }
     }, 15000);
+
+    const handleOutput = (chunk) => {
+      if (tunnelProc !== proc) return;
+      const text = chunk.toString('utf8');
+      const match = text.match(QUICK_URL_REGEX);
+      if (match && !urlFound) {
+        urlFound = true;
+        clearTimeout(timer);
+        const liveUrl = match[0];
+        saveConfig({ mode: 'quick', publicUrl: liveUrl });
+        const payload = emitStatus({
+          status: 'connected',
+          mode: 'quick',
+          publicUrl: liveUrl,
+          message: 'Quick Link is live and shared with your Z108 handhelds',
+          lastError: '',
+        });
+        void syncTunnelUrlToMongo(liveUrl, 'quick');
+        if (!settled) {
+          settled = true;
+          resolve(payload);
+        }
+      }
+    };
+
+    proc.stdout.on('data', handleOutput);
+    proc.stderr.on('data', handleOutput);
+
+    proc.on('error', (err) => {
+      clearTimeout(timer);
+      if (tunnelProc === proc) tunnelProc = null;
+      const payload = emitStatus({
+        status: 'error',
+        mode: 'quick',
+        publicUrl: '',
+        lastError: err?.message || 'Could not start remote link',
+        message: 'Quick Link failed to start',
+      });
+      if (!settled) {
+        settled = true;
+        resolve(payload);
+      }
+    });
+
+    proc.on('exit', (code) => {
+      clearTimeout(timer);
+      const wasActive = tunnelProc === proc;
+      if (wasActive) {
+        tunnelProc = null;
+        if (tunnelState.status !== 'stopped') {
+          emitStatus({
+            status: urlFound ? 'stopped' : 'error',
+            mode: 'quick',
+            publicUrl: '',
+            ...(urlFound
+              ? { message: code === 0 ? 'Quick Link turned off' : `Quick Link stopped unexpectedly (code ${code})` }
+              : {
+                  lastError: `Could not connect Quick Link (code ${code})`,
+                  message: 'Quick Link could not connect',
+                }),
+          });
+        }
+      }
+      if (!settled) {
+        settled = true;
+        resolve(getCleanStatus());
+      }
+    });
   });
 }
 
@@ -546,6 +556,7 @@ async function startNamedTunnelWithToken({ token, publicUrl, autoStart }, port =
 
   return new Promise((resolve) => {
     let settled = false;
+    let connected = false;
     // Pass secret token exclusively via child process environment (never CLI argv)
     const proc = spawn(binPath, ['tunnel', '--no-autoupdate', '--protocol', 'http2', 'run'], {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -554,10 +565,26 @@ async function startNamedTunnelWithToken({ token, publicUrl, autoStart }, port =
     });
     tunnelProc = proc;
 
-    const handleOutput = (chunk) => {
-      const text = chunk.toString('utf8');
-      if (/Registered tunnel connection/i.test(text) && !settled) {
+    const timer = setTimeout(() => {
+      if (!settled) {
         settled = true;
+        resolve(
+          emitStatus({
+            status: 'starting',
+            mode: 'named',
+            publicUrl: cleanUrl,
+            message: 'Still connecting permanent web address... please wait.',
+          })
+        );
+      }
+    }, 10000);
+
+    const handleOutput = (chunk) => {
+      if (tunnelProc !== proc) return;
+      const text = chunk.toString('utf8');
+      if (/Registered tunnel connection/i.test(text) && !connected) {
+        connected = true;
+        clearTimeout(timer);
         const payload = emitStatus({
           status: 'connected',
           mode: 'named',
@@ -568,61 +595,66 @@ async function startNamedTunnelWithToken({ token, publicUrl, autoStart }, port =
           lastError: '',
         });
         if (cleanUrl) void syncTunnelUrlToMongo(cleanUrl, 'named');
-        resolve(payload);
-      } else if (/Invalid tunnel secret|Provided Tunnel token is not valid|Unauthorized/i.test(text) && !settled) {
-        settled = true;
+        if (!settled) {
+          settled = true;
+          resolve(payload);
+        }
+      } else if (/Invalid tunnel secret|Provided Tunnel token is not valid|Unauthorized/i.test(text)) {
+        clearTimeout(timer);
         stopTunnel();
-        resolve(
-          emitStatus({
-            status: 'error',
-            mode: 'named',
-            lastError: 'Invalid setup key — please copy it again from your Cloudflare dashboard',
-            message: 'Cloudflare rejected the setup key',
-          })
-        );
+        const payload = emitStatus({
+          status: 'error',
+          mode: 'named',
+          lastError: 'Invalid setup key — please copy it again from your Cloudflare dashboard',
+          message: 'Cloudflare rejected the setup key',
+        });
+        if (!settled) {
+          settled = true;
+          resolve(payload);
+        }
       }
     };
 
     proc.stdout.on('data', handleOutput);
     proc.stderr.on('data', handleOutput);
 
+    proc.on('error', (err) => {
+      clearTimeout(timer);
+      if (tunnelProc === proc) tunnelProc = null;
+      const payload = emitStatus({
+        status: 'error',
+        mode: 'named',
+        lastError: err?.message || 'Could not start permanent remote link',
+        message: 'Permanent address failed to start',
+      });
+      if (!settled) {
+        settled = true;
+        resolve(payload);
+      }
+    });
+
     proc.on('exit', (code) => {
+      clearTimeout(timer);
       if (tunnelProc === proc) {
         tunnelProc = null;
         if (tunnelState.status !== 'stopped' && tunnelState.status !== 'error') {
           emitStatus({
-            status: 'stopped',
+            status: connected ? 'stopped' : 'error',
             mode: 'named',
-            message: code === 0 ? 'Remote link turned off' : `Remote link stopped unexpectedly (code ${code})`,
+            ...(connected
+              ? { message: code === 0 ? 'Remote link turned off' : `Remote link stopped unexpectedly (code ${code})` }
+              : {
+                  lastError: `Could not connect permanent address (code ${code})`,
+                  message: 'Permanent address failed to connect',
+                }),
           });
         }
       }
       if (!settled) {
         settled = true;
-        resolve(
-          emitStatus({
-            status: 'error',
-            mode: 'named',
-            lastError: `Could not connect permanent address (code ${code})`,
-            message: 'Permanent address failed to connect',
-          })
-        );
+        resolve(getCleanStatus());
       }
     });
-
-    setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        const payload = emitStatus({
-          status: 'connected',
-          mode: 'named',
-          publicUrl: cleanUrl,
-          message: 'Permanent remote link is running',
-        });
-        if (cleanUrl) void syncTunnelUrlToMongo(cleanUrl, 'named');
-        resolve(payload);
-      }
-    }, 10000);
   });
 }
 
@@ -678,31 +710,7 @@ async function signInWithCloudflareBrowser() {
     proc.stdout.on('data', onOutput);
     proc.stderr.on('data', onOutput);
 
-    proc.on('exit', (code) => {
-      if (loginProc === proc) loginProc = null;
-      if (settled) return;
-      settled = true;
-      if (code === 0 && fs.existsSync(getCertPath())) {
-        resolve(
-          emitStatus({
-            status: tunnelProc ? 'connected' : 'stopped',
-            hasCloudflareCert: true,
-            message: 'Signed in! Now enter your permanent web address below.',
-            lastError: '',
-          })
-        );
-      } else {
-        resolve(
-          emitStatus({
-            status: 'error',
-            lastError: 'Cloudflare sign-in was cancelled or timed out',
-            message: 'Sign-in did not finish',
-          })
-        );
-      }
-    });
-
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
         resolve(
@@ -713,6 +721,42 @@ async function signInWithCloudflareBrowser() {
         );
       }
     }, 6000);
+
+    proc.on('error', (err) => {
+      clearTimeout(timer);
+      if (loginProc === proc) loginProc = null;
+      const payload = emitStatus({
+        status: 'error',
+        lastError: err?.message || 'Could not launch Cloudflare sign-in',
+        message: 'Sign-in failed to start',
+      });
+      if (!settled) {
+        settled = true;
+        resolve(payload);
+      }
+    });
+
+    proc.on('exit', (code) => {
+      clearTimeout(timer);
+      if (loginProc === proc) loginProc = null;
+      const payload =
+        code === 0 && fs.existsSync(getCertPath())
+          ? emitStatus({
+              status: tunnelProc ? 'connected' : 'stopped',
+              hasCloudflareCert: true,
+              message: 'Signed in! Now enter your permanent web address below.',
+              lastError: '',
+            })
+          : emitStatus({
+              status: 'error',
+              lastError: 'Cloudflare sign-in was cancelled or timed out',
+              message: 'Sign-in did not finish',
+            });
+      if (!settled) {
+        settled = true;
+        resolve(payload);
+      }
+    });
   });
 }
 
@@ -860,7 +904,17 @@ async function startSavedOAuthNamedTunnel(port = activeLocalPort) {
       lastError: 'Permanent web address is not set up yet',
     });
   }
-  const binPath = await ensureCloudflaredBinary();
+  let binPath;
+  try {
+    binPath = await ensureCloudflaredBinary();
+  } catch (err) {
+    return emitStatus({
+      status: 'error',
+      mode: 'named',
+      lastError: err?.message || 'Could not download remote connection helper',
+      message: 'Could not download remote connection helper',
+    });
+  }
   const publicUrl = cfg.publicUrl || (cfg.customHostname ? `https://${cfg.customHostname}` : '');
 
   // Keep ingress port aligned with current internal server port
@@ -888,6 +942,7 @@ async function startSavedOAuthNamedTunnel(port = activeLocalPort) {
 
   return new Promise((resolve) => {
     let settled = false;
+    let connected = false;
     const proc = spawn(
       binPath,
       ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--config', getNamedConfigPath(), 'run', cfg.tunnelId],
@@ -895,10 +950,26 @@ async function startSavedOAuthNamedTunnel(port = activeLocalPort) {
     );
     tunnelProc = proc;
 
-    const handleOutput = (chunk) => {
-      const text = chunk.toString('utf8');
-      if (/Registered tunnel connection/i.test(text) && !settled) {
+    const timer = setTimeout(() => {
+      if (!settled) {
         settled = true;
+        resolve(
+          emitStatus({
+            status: 'starting',
+            mode: 'named',
+            publicUrl,
+            message: `Still connecting ${publicUrl}... please wait.`,
+          })
+        );
+      }
+    }, 10000);
+
+    const handleOutput = (chunk) => {
+      if (tunnelProc !== proc) return;
+      const text = chunk.toString('utf8');
+      if (/Registered tunnel connection/i.test(text) && !connected) {
+        connected = true;
+        clearTimeout(timer);
         const payload = emitStatus({
           status: 'connected',
           mode: 'named',
@@ -907,43 +978,53 @@ async function startSavedOAuthNamedTunnel(port = activeLocalPort) {
           lastError: '',
         });
         if (publicUrl) void syncTunnelUrlToMongo(publicUrl, 'named');
-        resolve(payload);
+        if (!settled) {
+          settled = true;
+          resolve(payload);
+        }
       }
     };
 
     proc.stdout.on('data', handleOutput);
     proc.stderr.on('data', handleOutput);
 
+    proc.on('error', (err) => {
+      clearTimeout(timer);
+      if (tunnelProc === proc) tunnelProc = null;
+      const payload = emitStatus({
+        status: 'error',
+        mode: 'named',
+        lastError: err?.message || 'Could not start permanent remote link',
+        message: 'Permanent address failed to start',
+      });
+      if (!settled) {
+        settled = true;
+        resolve(payload);
+      }
+    });
+
     proc.on('exit', (code) => {
+      clearTimeout(timer);
       if (tunnelProc === proc) {
         tunnelProc = null;
-        if (tunnelState.status !== 'stopped') {
+        if (tunnelState.status !== 'stopped' && tunnelState.status !== 'error') {
           emitStatus({
-            status: 'stopped',
+            status: connected ? 'stopped' : 'error',
             mode: 'named',
-            message: code === 0 ? 'Tunnel stopped' : `Tunnel exited (code ${code})`,
+            ...(connected
+              ? { message: code === 0 ? 'Tunnel stopped' : `Tunnel exited (code ${code})` }
+              : {
+                  lastError: `Tunnel exited (code ${code})`,
+                  message: 'Permanent address failed to connect',
+                }),
           });
         }
       }
       if (!settled) {
         settled = true;
-        resolve(emitStatus({ status: 'error', mode: 'named', lastError: `Tunnel exited (code ${code})` }));
+        resolve(getCleanStatus());
       }
     });
-
-    setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        const payload = emitStatus({
-          status: 'connected',
-          mode: 'named',
-          publicUrl,
-          message: `Connected at ${publicUrl}`,
-        });
-        if (publicUrl) void syncTunnelUrlToMongo(publicUrl, 'named');
-        resolve(payload);
-      }
-    }, 10000);
   });
 }
 

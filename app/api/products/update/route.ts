@@ -46,16 +46,25 @@ export async function PUT(request: Request) {
     }
 
     if (body.barcode !== undefined) {
-      const barcode = typeof body.barcode === 'string' ? body.barcode.trim() : '';
-      if (!barcode) {
+      if (body.barcode === null || body.barcode === '') {
         unsets.barcode = 1;
-      } else if (!BARCODE_RE.test(barcode)) {
+      } else if (typeof body.barcode !== 'string') {
         return NextResponse.json(
-          { error: 'Barcode must be 3-64 characters (letters, digits, ., _, or -)' },
+          { error: 'Barcode must be a string' },
           { status: 400 }
         );
       } else {
-        updates.barcode = barcode;
+        const barcode = body.barcode.trim();
+        if (!barcode) {
+          unsets.barcode = 1;
+        } else if (!BARCODE_RE.test(barcode)) {
+          return NextResponse.json(
+            { error: 'Barcode must be 3-64 characters (letters, digits, ., _, or -)' },
+            { status: 400 }
+          );
+        } else {
+          updates.barcode = barcode;
+        }
       }
     }
 

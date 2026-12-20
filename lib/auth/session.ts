@@ -172,10 +172,12 @@ export async function setSessionCookie(token: string, request?: Request) {
   cookieStore.set(SESSION_COOKIE_NAME, token, getSessionCookieOptions(request));
 }
 
-export async function clearSession() {
+export async function clearSession(request?: Request) {
   const cookieStore = await cookies();
+  const secure = shouldUseSecureCookie(request);
   cookieStore.set(SESSION_COOKIE_NAME, '', {
     httpOnly: true,
+    secure,
     sameSite: 'lax',
     maxAge: 0,
     path: '/',
@@ -183,6 +185,7 @@ export async function clearSession() {
   // Also clear legacy userId cookie if present
   cookieStore.set('userId', '', {
     httpOnly: true,
+    secure,
     sameSite: 'lax',
     maxAge: 0,
     path: '/',

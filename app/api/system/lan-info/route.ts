@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import os from 'os';
-import { requireAuth, requireSuperAdmin } from '@/lib/auth/serverAuth';
+import { requireSuperAdmin } from '@/lib/auth/serverAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,7 +22,7 @@ function getLanIpv4Addresses(): string[] {
 }
 
 export async function GET() {
-  const auth = await requireAuth();
+  const auth = await requireSuperAdmin();
   if (!auth.authorized) {
     return auth.response!;
   }

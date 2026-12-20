@@ -58,6 +58,7 @@ import com.gpower.pos.data.model.ExpenseRecord
 import com.gpower.pos.data.model.dateOffsetDMY
 import com.gpower.pos.data.model.dateRangeDMYList
 import com.gpower.pos.data.model.formatNaira
+import com.gpower.pos.data.model.normalizeDateToDMY
 import com.gpower.pos.data.model.parseDateDMYToMillis
 import com.gpower.pos.data.model.roundCurrency
 import com.gpower.pos.data.model.todayDMY
@@ -422,12 +423,13 @@ fun ExpensesScreen(controller: PosController) {
                     ) {
                         OutlinedTextField(
                             value = formDate,
-                            onValueChange = { formDate = it },
+                            onValueChange = {},
+                            readOnly = true,
                             label = { Text("Date (D-M-YYYY)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = { pickDate(formDate) { formDate = it } }) {
+                        IconButton(onClick = { pickDate(formDate) { formDate = it; formError = "" } }) {
                             Icon(Icons.Default.CalendarMonth, contentDescription = "Pick Date", tint = GpowerBlue)
                         }
                     }
@@ -449,12 +451,13 @@ fun ExpensesScreen(controller: PosController) {
                     onClick = {
                         val desc = formDesc.trim()
                         val amt = formAmount.trim().toDoubleOrNull()
+                        val cleanDate = normalizeDateToDMY(formDate.trim().ifBlank { todayDMY() })
                         when {
                             desc.isBlank() -> formError = "Description is required"
                             amt == null || !amt.isFinite() || amt <= 0.0 -> formError = "Enter a valid amount > 0"
+                            cleanDate == null -> formError = "Select a valid date (D-M-YYYY)"
                             else -> {
                                 val target = editingExpense
-                                val cleanDate = formDate.trim().ifBlank { todayDMY() }
                                 if (target == null) {
                                     controller.createExpense(
                                         description = desc,
@@ -464,10 +467,7 @@ fun ExpensesScreen(controller: PosController) {
                                         paymentMethod = formMethod,
                                         notes = formNotes.trim(),
                                     ) { ok, err ->
-                                        if (ok) {
-                                            showFormDialog = false
-                                            reload()
-                                        } else formError = err
+                                        if (ok) showFormDialog = false else formError = err
                                     }
                                 } else {
                                     controller.updateExpense(
@@ -479,10 +479,7 @@ fun ExpensesScreen(controller: PosController) {
                                         paymentMethod = formMethod,
                                         notes = formNotes.trim(),
                                     ) { ok, err ->
-                                        if (ok) {
-                                            showFormDialog = false
-                                            reload()
-                                        } else formError = err
+                                        if (ok) showFormDialog = false else formError = err
                                     }
                                 }
                             }

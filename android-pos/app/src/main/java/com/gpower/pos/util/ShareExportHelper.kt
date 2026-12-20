@@ -1,5 +1,6 @@
 package com.gpower.pos.util
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
@@ -45,7 +46,8 @@ object ShareExportHelper {
                     ).joinToString(",") { csvCell(it) }
                 )
             }
-            shareCsvFile(context, "gpower-sales-$filenameTag.csv", sb.toString(), "Export Sales CSV")
+            val safeTag = filenameTag.replace(Regex("[^A-Za-z0-9_-]+"), "_").take(30).ifBlank { "export" }
+            shareCsvFile(context, "gpower-sales-$safeTag.csv", sb.toString(), "Export Sales CSV")
         }.getOrDefault(false)
     }
 
@@ -100,13 +102,16 @@ object ShareExportHelper {
         if (rows.isEmpty()) return ""
         val first = rows.first()
         val total = roundCurrency(rows.sumOf { it.productTotal })
-        val discount = first.discount
-        val subtotal = roundCurrency(total + discount)
-        val payments = rows.groupBy { it.paymentMethod }.map { (m, g) -> m.uppercase() to roundCurrency(g.sumOf { it.productTotal }) }
-        val items = rows.groupBy { "${it.saleType}::${it.productName}" }.values.map { grp ->
+        val discount = roundCurrency(rows.maxOfOrNull { it.discount } ?: 0.0)
+        val payments = rows.groupBy { it.paymentMethod.lowercase() }
+            .map { (m, g) -> m.uppercase() to roundCurrency(g.sumOf { it.productTotal }) }
+        // Group split-payment duplicate rows and show pre-discount price * qty so Subtotal - Discount = Total
+        val items = rows.groupBy { "${it.saleType}::${it.productName}::${it.productPrice}::${it.productQuantity}" }.values.map { grp ->
             val rep = grp.first()
-            Triple(rep.productName, "${formatQty(rep.productQuantity)} ${rep.saleType}", roundCurrency(grp.sumOf { it.productTotal }))
+            val preDiscountLine = roundCurrency(rep.productPrice * rep.productQuantity)
+            Triple(rep.productName, "${formatQty(rep.productQuantity)} ${rep.saleType}", preDiscountLine)
         }
+        val subtotal = roundCurrency(items.sumOf { it.third }.takeIf { it > 0.0 } ?: (total + discount))
 
         return buildString {
             appendLine(settings.storeName.ifBlank { "GPOWER CRM" })
@@ -141,8 +146,8 @@ object ShareExportHelper {
         }
     }
 
-    fun sharePlainText(context: Context, title: String, text: String) {
-        runCatching {
+    fun sharePlainText(context: Context, title: String, text: String): Boolean {
+        return runCatching {
             val intent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_SUBJECT, title)
@@ -150,7 +155,8 @@ object ShareExportHelper {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
+            true
+        }.getOrDefault(false)
     }
 
     private fun shareCsvFile(context: Context, fileName: String, content: String, chooserTitle: String): Boolean {
@@ -162,10 +168,15 @@ object ShareExportHelper {
             type = "text/csv"
             putExtra(Intent.EXTRA_SUBJECT, fileName)
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newRawUri(fileName, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(Intent.createChooser(intent, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val chooser = Intent.createChooser(intent, chooserTitle).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(chooser)
         return true
     }
 }

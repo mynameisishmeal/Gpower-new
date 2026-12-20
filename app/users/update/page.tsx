@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useToast } from '@/components/Toast';
 import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
+import { normalizeName } from '@/lib/dateUtils';
 
 const CURRENT_YEAR = new Date().getFullYear();
 
@@ -126,13 +127,20 @@ function UpdateUserForm() {
   const validateForm = () => {
     const newErrors: Record<string, string> = {};
 
+    if (!normalizeName(formData.firstname)) {
+      newErrors.firstname = 'First name is required';
+    }
+    if (!normalizeName(formData.lastname)) {
+      newErrors.lastname = 'Last name is required';
+    }
+
     if (formData.email.trim().toLowerCase() !== formData.emailconfirmation.trim().toLowerCase()) {
       newErrors.emailconfirmation = 'Emails do not match';
     }
 
     if (formData.password) {
-      if (formData.password.length < 6) {
-        newErrors.password = 'New password must be at least 6 characters';
+      if (formData.password.length < 6 || !formData.password.trim()) {
+        newErrors.password = 'New password must be at least 6 non-space characters';
       }
       if (formData.password !== formData.passwordconfirmation) {
         newErrors.passwordconfirmation = 'Passwords do not match';
@@ -154,10 +162,22 @@ function UpdateUserForm() {
     setLoading(true);
     let succeeded = false;
     try {
+      const payload = {
+        id: userId,
+        ...formData,
+        firstname: normalizeName(formData.firstname),
+        lastname: normalizeName(formData.lastname),
+        email: formData.email.trim().toLowerCase(),
+        emailconfirmation: formData.emailconfirmation.trim().toLowerCase(),
+        country: normalizeName(formData.country),
+        city: normalizeName(formData.city),
+        countrycode: formData.countrycode.trim(),
+        phonenumber: formData.phonenumber.trim(),
+      };
       const res = await fetch('/api/users/update', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: userId, ...formData }),
+        body: JSON.stringify(payload),
       });
 
       if (res.ok) {

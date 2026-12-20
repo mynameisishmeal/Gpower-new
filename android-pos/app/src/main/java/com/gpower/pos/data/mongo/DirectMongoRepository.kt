@@ -9,6 +9,7 @@ import com.gpower.pos.data.model.ServerEndpoint
 import com.gpower.pos.data.model.StoreSettings
 import com.gpower.pos.data.model.UserSession
 import com.gpower.pos.data.model.formatNaira
+import com.gpower.pos.data.model.normalizeName
 import com.gpower.pos.data.model.roundCurrency
 import com.gpower.pos.data.network.ApiResult
 import com.gpower.pos.data.network.SaleCreateResponse
@@ -123,6 +124,21 @@ class DirectMongoRepository(
                     )
                     effectiveHash = hashed
                 }
+            } else if (userIdVal != null && userDoc.str("email") != cleanEmail) {
+                runCatching {
+                    wire.runCommand(
+                        BsonDocument("update", BsonString("users"))
+                            .append(
+                                "updates",
+                                BsonArray(
+                                    listOf(
+                                        BsonDocument("q", BsonDocument("_id", userIdVal))
+                                            .append("u", BsonDocument("\$set", BsonDocument("email", BsonString(cleanEmail))))
+                                    )
+                                )
+                            )
+                    )
+                }
             }
 
             val perms = mutableMapOf<String, Boolean>()
@@ -139,10 +155,11 @@ class DirectMongoRepository(
 
             val session = UserSession(
                 id = userDoc.objectIdHex("_id"),
-                email = userDoc.str("email").ifBlank { cleanEmail },
+                email = cleanEmail,
                 role = normalizedRole,
                 firstname = userDoc.str("firstname"),
                 lastname = userDoc.str("lastname"),
+                phonenumber = userDoc.str("phonenumber"),
                 token = DIRECT_SESSION_TOKEN,
                 permissions = perms,
                 allowedDeviceIds = allowedDevices,
@@ -187,6 +204,7 @@ class DirectMongoRepository(
                         role = normalizedRole,
                         firstname = doc.str("firstname"),
                         lastname = doc.str("lastname"),
+                        phonenumber = doc.str("phonenumber"),
                         token = currentToken,
                         permissions = perms,
                         allowedDeviceIds = doc.strList("allowedDeviceIds"),
@@ -644,6 +662,33 @@ class DirectMongoRepository(
             while (decrementedStocks.isNotEmpty()) {
                 val (oid, qty) = decrementedStocks.removeAt(decrementedStocks.lastIndex)
                 runCatching {
+                    val pipeline = BsonArray(
+                        listOf(
+                            BsonDocument(
+                                "\$set",
+                                BsonDocument(
+                                    "stockquantity",
+                                    BsonDocument(
+                                        "\$round",
+                                        BsonArray(
+                                            listOf(
+                                                BsonDocument(
+                                                    "\$add",
+                                                    BsonArray(
+                                                        listOf(
+                                                            BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$stockquantity"), BsonDouble(0.0)))),
+                                                            BsonDouble(qty),
+                                                        )
+                                                    )
+                                                ),
+                                                BsonInt32(4),
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
                     wire.runCommand(
                         BsonDocument("update", BsonString("stocks"))
                             .append(
@@ -651,13 +696,38 @@ class DirectMongoRepository(
                                 BsonArray(
                                     listOf(
                                         BsonDocument("q", BsonDocument("_id", BsonObjectId(oid)))
-                                            .append("u", BsonDocument("\$inc", BsonDocument("stockquantity", BsonDouble(qty))))
+                                            .append("u", pipeline)
                                     )
                                 )
                             )
                     )
                 }
             }
+        }
+
+        fun buildReplayFromExistingSales(reqId: String): SaleCreateResponse? {
+            val existingSales = wire.findAll(
+                collection = "sales",
+                filter = BsonDocument("clientRequestId", BsonString(reqId)),
+                sort = BsonDocument("_id", BsonInt32(1)),
+                limit = 100,
+            )
+            if (existingSales.isEmpty()) return null
+            val first = existingSales.first()
+            val firstMethod = first.str("paymentmethod")
+            val itemRows = existingSales.filter { it.str("paymentmethod") == firstMethod }
+            val replaySub = roundCurrency(itemRows.sumOf { roundCurrency(it.doubleOr("productprice", 0.0) * it.doubleOr("productquantity", 0.0)) })
+            val replayDisc = roundCurrency(existingSales.maxOfOrNull { it.doubleOr("discount", 0.0) } ?: 0.0)
+            val replayTotal = roundCurrency(existingSales.sumOf { it.doubleOr("producttotal", 0.0) })
+            return SaleCreateResponse(
+                sharedId = first.str("sharedid"),
+                saleNo = first.intOr("sale_no", 0),
+                subtotal = replaySub,
+                discount = replayDisc,
+                total = replayTotal,
+                dateTime = first.str("datentime"),
+                replayed = true,
+            )
         }
 
         try {
@@ -669,10 +739,66 @@ class DirectMongoRepository(
                 return@withContext ApiResult.HttpError(400, "No sale data provided")
             }
 
-            val trimmedCustomer = body.optString("customerName", "").trim()
+            val normalizedSeller = sellerEmail.trim().lowercase(Locale.US).ifBlank { "cashier" }
+            val trimmedCustomer = normalizeName(body.optString("customerName", ""))
             val safeReqId = clientRequestId.trim().takeIf {
                 it.length in 8..128 && Regex("^[a-zA-Z0-9._:-]+$").matches(it)
             } ?: ""
+
+            // 0. Check completed idempotency replay BEFORE stock validation so retries after buying
+            // the last carton return 200 replay instead of failing with 400 Insufficient stock.
+            if (safeReqId.isNotEmpty()) {
+                val lockId = "sale:$safeReqId"
+                val existing = wire.findOne("idempotencykeys", BsonDocument("_id", BsonString(lockId)))
+                if (existing != null && existing.str("status") == "completed") {
+                    val rDoc = existing["response"]?.takeIf { it.isDocument }?.asDocument() ?: BsonDocument()
+                    return@withContext ApiResult.Success(
+                        SaleCreateResponse(
+                            sharedId = rDoc.str("sharedId"),
+                            saleNo = rDoc.intOr("saleNo", 0),
+                            subtotal = rDoc.doubleOr("subtotal", 0.0),
+                            discount = rDoc.doubleOr("discount", 0.0),
+                            total = rDoc.doubleOr("total", 0.0),
+                            dateTime = rDoc.str("datentime"),
+                            replayed = true,
+                        )
+                    )
+                }
+                val fromSales = buildReplayFromExistingSales(safeReqId)
+                if (fromSales != null) {
+                    val savedResp = BsonDocument()
+                        .append("sharedId", BsonString(fromSales.sharedId))
+                        .append("saleNo", BsonInt32(fromSales.saleNo))
+                        .append("subtotal", BsonDouble(fromSales.subtotal))
+                        .append("discount", BsonDouble(fromSales.discount))
+                        .append("total", BsonDouble(fromSales.total))
+                        .append("datentime", BsonString(fromSales.dateTime))
+                    runCatching {
+                        wire.runCommand(
+                            BsonDocument("update", BsonString("idempotencykeys"))
+                                .append(
+                                    "updates",
+                                    BsonArray(
+                                        listOf(
+                                            BsonDocument("q", BsonDocument("_id", BsonString(lockId)))
+                                                .append(
+                                                    "u",
+                                                    BsonDocument(
+                                                        "\$set",
+                                                        BsonDocument("status", BsonString("completed"))
+                                                            .append("seller", BsonString(normalizedSeller))
+                                                            .append("response", savedResp)
+                                                    )
+                                                )
+                                                .append("upsert", BsonBoolean.TRUE)
+                                        )
+                                    )
+                                )
+                        )
+                    }
+                    return@withContext ApiResult.Success(fromSales)
+                }
+            }
 
             // 1. Validate items against authoritative DB records (exact _id -> raw name -> whitespace-tolerant)
             val normalizedItems = mutableListOf<NormalizedItem>()
@@ -718,7 +844,7 @@ class DirectMongoRepository(
                     val available = stockDoc.doubleOr("stockquantity", 0.0)
                     val prevNeeded = requiredCartons[stockKey]?.totalNeeded ?: 0.0
                     val totalNeeded = roundCurrency(prevNeeded + qty)
-                    if (totalNeeded > available + 1e-9) {
+                    if (totalNeeded > available + 1e-6) {
                         return@withContext ApiResult.HttpError(
                             400,
                             "Insufficient stock for $displayName. Available: $available cartons"
@@ -828,6 +954,7 @@ class DirectMongoRepository(
                                 listOf(
                                     BsonDocument("_id", BsonString(lockId))
                                         .append("status", BsonString("in_progress"))
+                                        .append("seller", BsonString(normalizedSeller))
                                         .append("createdAt", BsonDateTime(nowMs))
                                 )
                             )
@@ -852,26 +979,91 @@ class DirectMongoRepository(
                                 )
                             )
                         }
-                        return@withContext ApiResult.HttpError(
-                            409,
-                            "This sale request is already being processed. Please wait and check receipts."
-                        )
+                        // Reclaim stale in_progress locks older than 2 minutes (after verifying no sales exist)
+                        val staleCutoffMs = nowMs - 120_000L
+                        val lockCreatedMs = existing?.get("createdAt")?.takeIf { it.isDateTime }?.asDateTime()?.value
+                        if (existing != null && existing.str("status") == "in_progress" && lockCreatedMs != null && lockCreatedMs < staleCutoffMs) {
+                            val fromSales = buildReplayFromExistingSales(safeReqId)
+                            if (fromSales != null) {
+                                return@withContext ApiResult.Success(fromSales)
+                            }
+                            val reclaim = wire.runCommand(
+                                BsonDocument("findAndModify", BsonString("idempotencykeys"))
+                                    .append(
+                                        "query",
+                                        BsonDocument("_id", BsonString(lockId))
+                                            .append("status", BsonString("in_progress"))
+                                            .append("createdAt", BsonDocument("\$lt", BsonDateTime(staleCutoffMs)))
+                                    )
+                                    .append(
+                                        "update",
+                                        BsonDocument(
+                                            "\$set",
+                                            BsonDocument("createdAt", BsonDateTime(nowMs))
+                                                .append("seller", BsonString(normalizedSeller))
+                                        )
+                                    )
+                                    .append("new", BsonBoolean.TRUE)
+                            )
+                            if (reclaim["value"]?.isDocument == true) {
+                                claimedLockId = lockId
+                            }
+                        }
+                        if (claimedLockId == null) {
+                            return@withContext ApiResult.HttpError(
+                                409,
+                                "This sale request is already being processed. Please wait and check receipts."
+                            )
+                        }
+                    } else {
+                        throw IOException("Idempotency claim failed (code $errCode)")
                     }
-                    throw IOException("Idempotency claim failed (code $errCode)")
+                } else {
+                    claimedLockId = lockId
                 }
-                claimedLockId = lockId
             }
 
-            // 5. Atomic conditional carton stock deduction with $gte guard
+            // 5. Atomic conditional carton stock deduction with $gte guard & 4-decimal rounding
             for (req in requiredCartons.values) {
+                val minRequired = max(0.0, req.totalNeeded - 1e-6)
+                val deductPipeline = BsonArray(
+                    listOf(
+                        BsonDocument(
+                            "\$set",
+                            BsonDocument(
+                                "stockquantity",
+                                BsonDocument(
+                                    "\$max",
+                                    BsonArray(
+                                        listOf(
+                                            BsonDouble(0.0),
+                                            BsonDocument(
+                                                "\$round",
+                                                BsonArray(
+                                                    listOf(
+                                                        BsonDocument(
+                                                            "\$subtract",
+                                                            BsonArray(listOf(BsonString("\$stockquantity"), BsonDouble(req.totalNeeded)))
+                                                        ),
+                                                        BsonInt32(4),
+                                                    )
+                                                )
+                                            ),
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
                 val famResp = wire.runCommand(
                     BsonDocument("findAndModify", BsonString("stocks"))
                         .append(
                             "query",
                             BsonDocument("_id", BsonObjectId(req.stockObjectId))
-                                .append("stockquantity", BsonDocument("\$gte", BsonDouble(req.totalNeeded)))
+                                .append("stockquantity", BsonDocument("\$gte", BsonDouble(minRequired)))
                         )
-                        .append("update", BsonDocument("\$inc", BsonDocument("stockquantity", BsonDouble(-req.totalNeeded))))
+                        .append("update", deductPipeline)
                         .append("new", BsonBoolean.TRUE)
                 )
                 val updatedVal = famResp["value"]
@@ -895,29 +1087,32 @@ class DirectMongoRepository(
             val saletime = formatTime12h(nowDate)
             val datentime = SimpleDateFormat("EEEE, MMMM d, yyyy 'at' h:mm:ss a", Locale.US).format(nowDate)
 
-            // 7. Upsert customer atomically with case-insensitive collation
+            // 7. Upsert customer atomically with case-insensitive collation (retry once on E11000 race)
             var customerIdStr: String? = null
             if (trimmedCustomer.isNotBlank()) {
-                val custResp = wire.runCommand(
-                    BsonDocument("findAndModify", BsonString("customers"))
-                        .append("query", BsonDocument("name", BsonString(trimmedCustomer)))
-                        .append(
-                            "update",
-                            BsonDocument("\$inc", BsonDocument("totalPurchases", BsonDouble(finalTotal)))
-                                .append("\$set", BsonDocument("lastPurchaseDate", BsonDateTime(nowMs)))
-                                .append(
-                                    "\$setOnInsert",
-                                    BsonDocument("name", BsonString(trimmedCustomer))
-                                        .append("createdAt", BsonDateTime(nowMs))
-                                )
-                        )
-                        .append("upsert", BsonBoolean.TRUE)
-                        .append("new", BsonBoolean.TRUE)
-                        .append(
-                            "collation",
-                            BsonDocument("locale", BsonString("en")).append("strength", BsonInt32(2))
-                        )
-                )
+                val upsertCustCmd = BsonDocument("findAndModify", BsonString("customers"))
+                    .append("query", BsonDocument("name", BsonString(trimmedCustomer)))
+                    .append(
+                        "update",
+                        BsonDocument("\$inc", BsonDocument("totalPurchases", BsonDouble(finalTotal)))
+                            .append("\$set", BsonDocument("lastPurchaseDate", BsonDateTime(nowMs)))
+                            .append(
+                                "\$setOnInsert",
+                                BsonDocument("name", BsonString(trimmedCustomer))
+                                    .append("createdAt", BsonDateTime(nowMs))
+                            )
+                    )
+                    .append("upsert", BsonBoolean.TRUE)
+                    .append("new", BsonBoolean.TRUE)
+                    .append(
+                        "collation",
+                        BsonDocument("locale", BsonString("en")).append("strength", BsonInt32(2))
+                    )
+                val custResp = try {
+                    wire.runCommand(upsertCustCmd)
+                } catch (e: MongoCommandException) {
+                    if (e.code == 11000) wire.runCommand(upsertCustCmd) else throw e
+                }
                 val custDoc = custResp["value"]?.takeIf { it.isDocument }?.asDocument()
                 val custOid = custDoc?.get("_id")?.takeIf { it.isObjectId }?.asObjectId()?.value
                 if (custOid != null) {
@@ -1007,10 +1202,14 @@ class DirectMongoRepository(
                     .append("payments", BsonArray())
                     .append("createdAt", BsonDateTime(nowMs))
                     .append("updatedAt", BsonDateTime(nowMs))
-                wire.runCommand(
+                val creditResp = wire.runCommand(
                     BsonDocument("insert", BsonString("credits"))
                         .append("documents", BsonArray(listOf(creditDoc)))
                 )
+                val creditWriteErrors = creditResp["writeErrors"]?.takeIf { it.isArray }?.asArray()
+                if (creditWriteErrors != null && creditWriteErrors.isNotEmpty()) {
+                    throw IOException("Failed to insert credit record: ${creditWriteErrors[0]}")
+                }
             }
 
             // 10. Complete idempotency lock
@@ -1082,6 +1281,41 @@ class DirectMongoRepository(
             }
             customerInc?.let { (custOid, amt) ->
                 runCatching {
+                    val custRollbackPipeline = BsonArray(
+                        listOf(
+                            BsonDocument(
+                                "\$set",
+                                BsonDocument(
+                                    "totalPurchases",
+                                    BsonDocument(
+                                        "\$max",
+                                        BsonArray(
+                                            listOf(
+                                                BsonDouble(0.0),
+                                                BsonDocument(
+                                                    "\$round",
+                                                    BsonArray(
+                                                        listOf(
+                                                            BsonDocument(
+                                                                "\$subtract",
+                                                                BsonArray(
+                                                                    listOf(
+                                                                        BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$totalPurchases"), BsonDouble(0.0)))),
+                                                                        BsonDouble(amt),
+                                                                    )
+                                                                )
+                                                            ),
+                                                            BsonInt32(2),
+                                                        )
+                                                    )
+                                                ),
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
                     wire.runCommand(
                         BsonDocument("update", BsonString("customers"))
                             .append(
@@ -1089,7 +1323,7 @@ class DirectMongoRepository(
                                 BsonArray(
                                     listOf(
                                         BsonDocument("q", BsonDocument("_id", BsonObjectId(custOid)))
-                                            .append("u", BsonDocument("\$inc", BsonDocument("totalPurchases", BsonDouble(-amt))))
+                                            .append("u", custRollbackPipeline)
                                     )
                                 )
                             )
@@ -1233,7 +1467,7 @@ class DirectMongoRepository(
     }
 
     private fun formatTime12h(date: Date): String {
-        return SimpleDateFormat("h:mm:ss a", Locale.US).format(date)
+        return SimpleDateFormat("h:mm a", Locale.US).format(date)
     }
 
     private fun allocatePaymentShares(itemTotals: List<Double>, paymentAmount: Double): List<Double> {

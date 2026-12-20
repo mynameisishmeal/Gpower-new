@@ -1,13 +1,14 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
-import { usePageGuard } from '@/lib/auth/usePageGuard';
+import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 import { BluetoothPrinter } from '@/lib/bluetooth';
 import { formatReceiptWithSettings, ReceiptSettings } from '@/lib/receiptFormatter';
 import { formatDateDMY, formatTime12h } from '@/lib/dateUtils';
-import { Printer, Loader2, Save } from 'lucide-react';
+import { Printer, Loader2, Save, Laptop, LogOut } from 'lucide-react';
 
 interface UserProfile {
   _id?: string;
@@ -17,6 +18,11 @@ interface UserProfile {
   email?: string;
   role?: string;
   phonenumber?: string;
+  device?: {
+    deviceId?: string;
+    deviceName?: string;
+    deviceType?: string;
+  };
 }
 
 interface DetectedPrinter {
@@ -27,13 +33,19 @@ interface DetectedPrinter {
 type PrinterMode = 'wireless' | 'wired' | 'test';
 
 export default function SettingsProfilePage() {
+  const router = useRouter();
   const { showToast, ToastContainer } = useToast();
-  const { isAuthorized, loading: authLoading } = usePageGuard({
-    requiredPermission: 'canViewSettings',
-    redirectTo: '/dashboard',
-  });
+  // Always accessible to any signed-in user so users with all permissions revoked never get stuck
+  // in an infinite redirect loop and can always view their identity or log out.
+  const { isAuthorized, loading: authLoading, role, permissions } = usePageGuard({});
+
+  const isSuperAdmin = isSuperAdminRole(role);
+  const canManagePrinterSection =
+    isSuperAdmin || permissions.canManagePrinters === true || permissions.canViewSettings === true;
 
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [deviceNameDraft, setDeviceNameDraft] = useState('');
+  const [renamingDevice, setRenamingDevice] = useState(false);
   const [loadingProfile, setLoadingProfile] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -61,7 +73,9 @@ export default function SettingsProfilePage() {
         if (!active) return;
 
         if (res.ok && data) {
-          setUser(data as UserProfile);
+          const profile = data as UserProfile;
+          setUser(profile);
+          setDeviceNameDraft(profile.device?.deviceName || '');
         } else {
           showToast('Failed to load profile details', 'error');
         }
@@ -313,6 +327,62 @@ export default function SettingsProfilePage() {
     }
   };
 
+  const handleRenameThisDevice = async () => {
+    const deviceId = user?.device?.deviceId;
+    const cleanName = deviceNameDraft.trim().replace(/\s+/g, ' ');
+    if (!deviceId || !cleanName || renamingDevice) return;
+    setRenamingDevice(true);
+    try {
+      const res = await fetch('/api/devices/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId, name: cleanName }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        const nextName = data.device?.name || cleanName;
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                device: { ...(prev.device || {}), deviceId, deviceName: nextName },
+              }
+            : prev
+        );
+        setDeviceNameDraft(nextName);
+        try {
+          localStorage.setItem('gpowerDeviceName', nextName);
+        } catch {
+          // ignore storage errors
+        }
+        showToast(`Terminal renamed to "${nextName}"`, 'success');
+      } else {
+        showToast(data.message || data.error || 'Failed to rename device', 'error');
+      }
+    } catch {
+      showToast('Network error renaming device', 'error');
+    } finally {
+      setRenamingDevice(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // still clear local state even if network request fails
+    } finally {
+      try {
+        localStorage.removeItem('user');
+        localStorage.removeItem('userId');
+        localStorage.removeItem('userEmail');
+      } catch {
+        // ignore
+      }
+      router.replace('/login');
+    }
+  };
+
   if (authLoading || !isAuthorized || loadingProfile) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
@@ -328,7 +398,17 @@ export default function SettingsProfilePage() {
         <Navigation />
         <div className="container mx-auto px-4 py-8">
           <div className="max-w-4xl mx-auto">
-            <h1 className="text-4xl font-bold text-gray-800 mb-8">Account Settings</h1>
+            <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
+              <h1 className="text-4xl font-bold text-gray-800">Account Settings</h1>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-white text-gray-700 border border-gray-300 rounded-lg hover:bg-gray-100 font-semibold shadow-sm transition cursor-pointer"
+              >
+                <LogOut className="h-4 w-4" />
+                Logout
+              </button>
+            </div>
 
             <div className="bg-white rounded-2xl shadow-lg p-8 mb-6">
               <h2 className="text-2xl font-semibold text-gray-800 mb-6">Profile Details</h2>
@@ -390,6 +470,70 @@ export default function SettingsProfilePage() {
               </div>
             </div>
 
+            {user?.device?.deviceId && (
+              <div className="bg-white rounded-2xl shadow-lg p-8 mb-6">
+                <div className="flex items-center gap-3 mb-4">
+                  <Laptop className="h-7 w-7 text-indigo-600" />
+                  <div>
+                    <h2 className="text-2xl font-semibold text-gray-800">This Device / Terminal</h2>
+                    <p className="text-xs text-gray-500">
+                      Every sale made from this screen is tagged with this terminal identity.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    <p className="text-xs font-semibold text-gray-500 uppercase">Terminal Name</p>
+                    <p className="font-bold text-gray-900 mt-1">
+                      {user.device.deviceName || 'Unnamed Terminal'}
+                    </p>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    <p className="text-xs font-semibold text-gray-500 uppercase">Type</p>
+                    <p className="font-bold text-gray-900 uppercase mt-1">
+                      {user.device.deviceType || 'web'}
+                    </p>
+                  </div>
+                  <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                    <p className="text-xs font-semibold text-gray-500 uppercase">Device ID</p>
+                    <p className="font-mono text-xs text-gray-700 mt-1 break-all">
+                      {user.device.deviceId}
+                    </p>
+                  </div>
+                </div>
+                {isSuperAdmin && (
+                  <div className="mt-4 pt-4 border-t border-gray-200 flex flex-col sm:flex-row gap-3">
+                    <input
+                      type="text"
+                      value={deviceNameDraft}
+                      onChange={(e) => setDeviceNameDraft(e.target.value)}
+                      placeholder="Friendly terminal name (e.g. Counter 1 PC)"
+                      maxLength={60}
+                      className="flex-1 px-4 py-2.5 border border-gray-300 rounded-lg text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleRenameThisDevice()}
+                      disabled={
+                        renamingDevice ||
+                        !deviceNameDraft.trim() ||
+                        deviceNameDraft.trim() === (user.device.deviceName || '')
+                      }
+                      className="px-5 py-2.5 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 font-semibold text-sm disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      {renamingDevice ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Save className="h-4 w-4" />
+                      )}
+                      {renamingDevice ? 'Renaming...' : 'Rename Terminal'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {canManagePrinterSection ? (
             <div className="bg-white rounded-2xl shadow-lg p-8">
               <div className="flex items-center gap-3 mb-6">
                 <Printer className="h-8 w-8 text-blue-600" />
@@ -629,6 +773,12 @@ export default function SettingsProfilePage() {
                 </div>
               </div>
             </div>
+            ) : (
+              <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6 text-sm text-amber-900">
+                Your account currently has restricted permissions. Contact a Super Admin if you need
+                access to POS, inventory, or printer settings.
+              </div>
+            )}
           </div>
         </div>
       </div>

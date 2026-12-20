@@ -22,6 +22,7 @@ data class UserSession(
     val role: String,
     val firstname: String = "",
     val lastname: String = "",
+    val phonenumber: String = "",
     val token: String,
     val permissions: Map<String, Boolean> = emptyMap(),
     val allowedDeviceIds: List<String> = emptyList(),
@@ -104,6 +105,7 @@ data class ReceiptData(
     val isOfflineQueued: Boolean = false,
     val dateTime: String,
     val seller: String,
+    val deviceName: String = "",
     val customerName: String = "",
     val items: List<ReceiptItem>,
     val subtotal: Double,
@@ -330,8 +332,10 @@ fun parseDateDMYToMillis(dmy: String): Long? {
     val d = parts[0].toIntOrNull() ?: return null
     val m = parts[1].toIntOrNull() ?: return null
     val y = parts[2].toIntOrNull() ?: return null
+    if (y !in 1970..2100 || m !in 1..12 || d !in 1..31) return null
     return runCatching {
-        Calendar.getInstance().apply {
+        val cal = Calendar.getInstance().apply {
+            isLenient = false
             set(Calendar.YEAR, y)
             set(Calendar.MONTH, m - 1)
             set(Calendar.DAY_OF_MONTH, d)
@@ -339,8 +343,26 @@ fun parseDateDMYToMillis(dmy: String): Long? {
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+        }
+        cal.timeInMillis
     }.getOrNull()
+}
+
+/** Accepts either D-M-YYYY or YYYY-MM-DD and returns canonical D-M-YYYY (or null if invalid). */
+fun normalizeDateToDMY(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val isoMatch = Regex("^(\\d{4})-(\\d{1,2})-(\\d{1,2})$").matchEntire(trimmed)
+    val dmyCandidate = if (isoMatch != null) {
+        val y = isoMatch.groupValues[1].toIntOrNull() ?: return null
+        val m = isoMatch.groupValues[2].toIntOrNull() ?: return null
+        val d = isoMatch.groupValues[3].toIntOrNull() ?: return null
+        "$d-$m-$y"
+    } else {
+        trimmed
+    }
+    val ms = parseDateDMYToMillis(dmyCandidate) ?: return null
+    return millisToDMY(ms)
 }
 
 fun millisToDMY(millis: Long): String {

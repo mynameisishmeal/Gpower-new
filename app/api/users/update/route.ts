@@ -94,10 +94,10 @@ export async function PUT(request: Request) {
           { status: 400 }
         );
       }
-      // Prevent demoting the last Super Admin (including legacy 'super admin' records)
+      // Prevent demoting the last Super Admin (including legacy 'super admin' / mixed-case records)
       if (targetIsSuperAdmin && nextRole !== 'sadmin') {
         const sadminCount = await User.countDocuments({
-          role: { $in: ['sadmin', 'super admin', 'Super Admin'] },
+          role: { $regex: /^\s*(sadmin|super\s+admin)\s*$/i },
         });
         if (sadminCount <= 1) {
           return NextResponse.json(

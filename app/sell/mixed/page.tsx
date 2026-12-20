@@ -524,6 +524,7 @@ export default function SellMixedPage() {
 
   const buildReceiptText = (payload: {
     seller: string;
+    deviceName?: string;
     saleNo?: number;
     customer: string;
     items: Array<{ name: string; price: number; quantity: number; total: number; saletype: string }>;
@@ -561,6 +562,10 @@ export default function SellMixedPage() {
 
     if (receiptSettings.showSeller) {
       receipt += `Seller: ${payload.seller}\n`;
+    }
+
+    if (payload.deviceName) {
+      receipt += `Device: ${payload.deviceName}\n`;
     }
 
     receipt += `${eq}\n\n`;
@@ -703,6 +708,7 @@ export default function SellMixedPage() {
         : paymentDetails;
       const receiptText = buildReceiptText({
         seller,
+        deviceName: saveResult.data?.deviceName || currentUser?.device?.deviceName || '',
         saleNo: saveResult.data?.saleNo,
         customer: saveResult.data?.customerName || trimmedCustomer,
         items: serverItems,
@@ -805,9 +811,16 @@ export default function SellMixedPage() {
               <h1 className="text-3xl md:text-4xl font-bold bg-gradient-to-r from-blue-600 to-indigo-600 bg-clip-text text-transparent">
                 Sell Mixed (Cartons + Kilos)
               </h1>
-              <p className="text-sm text-gray-600 mt-1">
-                Printer Mode: <span className="font-semibold capitalize">{printerMode}</span>
-              </p>
+              <div className="flex flex-wrap items-center gap-2 mt-1">
+                <p className="text-sm text-gray-600">
+                  Printer Mode: <span className="font-semibold capitalize">{printerMode}</span>
+                </p>
+                {currentUser?.device?.deviceName && (
+                  <span className="inline-flex items-center rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-0.5 text-xs font-semibold">
+                    Terminal: {currentUser.device.deviceName}
+                  </span>
+                )}
+              </div>
             </div>
             {printerMode === 'wireless' && (
               <button

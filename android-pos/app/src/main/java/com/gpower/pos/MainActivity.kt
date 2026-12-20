@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,6 +78,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.data.model.UserSession
@@ -109,6 +112,8 @@ class MainActivity : ComponentActivity() {
     // USB/HID hardware barcode scanner buffer (captures rapid keystrokes ending with Enter)
     private val hidBuffer = StringBuilder()
     private var lastHidKeyAt = 0L
+    @Volatile
+    private var activeRoute: String = "settings"
 
     private val bluetoothPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -175,6 +180,9 @@ class MainActivity : ComponentActivity() {
                     onRequestBluetoothPermission = {
                         requestBluetoothPermissions()
                     },
+                    onRouteChanged = { route ->
+                        activeRoute = route
+                    },
                 )
             }
         }
@@ -187,6 +195,12 @@ class MainActivity : ComponentActivity() {
         controller.refreshPairedPrinters()
     }
 
+    override fun onPause() {
+        super.onPause()
+        customerDisplay.stop()
+        controller.nfc.stopCardTapListener(this)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         controller.destroy()
@@ -194,10 +208,12 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Captures external USB/Bluetooth HID laser barcode scanners when no text field is focused
-     * (rapid burst of digits/letters ending in Enter).
+     * (rapid burst of digits/letters ending in Enter). Only active on the Sell POS screen
+     * for users permitted to sell.
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && currentFocus == null) {
+        val canScanToCart = controller.session.value?.hasPermission("canSell") == true && activeRoute == "sell"
+        if (canScanToCart && event.action == KeyEvent.ACTION_DOWN && currentFocus == null) {
             val now = System.currentTimeMillis()
             if (now - lastHidKeyAt > 250L) {
                 hidBuffer.setLength(0)
@@ -267,6 +283,7 @@ private fun GpowerPosApp(
     onShowToast: (String) -> Unit,
     onOpenCameraScanner: () -> Unit,
     onRequestBluetoothPermission: () -> Unit,
+    onRouteChanged: (String) -> Unit,
 ) {
     val session by controller.session.collectAsState()
     val storeSettings by controller.storeSettings.collectAsState()
@@ -280,13 +297,29 @@ private fun GpowerPosApp(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
 
-    var currentRoute by remember { mutableStateOf(session?.let { defaultRouteFor(it) } ?: "sell") }
+    var currentRoute by rememberSaveable { mutableStateOf(session?.let { defaultRouteFor(it) } ?: "settings") }
+    var lastUserId by rememberSaveable { mutableStateOf(session?.id ?: "") }
 
-    LaunchedEffect(session?.id) {
+    LaunchedEffect(session) {
         val user = session
-        if (user != null) {
-            currentRoute = defaultRouteFor(user)
+        if (user == null) {
+            lastUserId = ""
+            onRouteChanged("login")
+            return@LaunchedEffect
         }
+        if (user.id != lastUserId) {
+            lastUserId = user.id
+            currentRoute = defaultRouteFor(user)
+        } else {
+            val allowedCurrent = ALL_NAV_ITEMS.firstOrNull { it.route == currentRoute }?.allowed?.invoke(user) == true
+            if (!allowedCurrent) {
+                currentRoute = defaultRouteFor(user)
+            }
+        }
+    }
+
+    LaunchedEffect(currentRoute, session != null) {
+        onRouteChanged(if (session != null) currentRoute else "login")
     }
 
     LaunchedEffect(toastMsg) {
@@ -313,13 +346,6 @@ private fun GpowerPosApp(
             return
         }
         currentRoute = route
-        when (route) {
-            "dashboard" -> controller.loadDashboardStats()
-            "history" -> controller.loadSalesHistory()
-            "credits" -> controller.loadCredits("all")
-            "expenses" -> controller.loadExpenses()
-            "users" -> controller.loadUsers()
-        }
     }
 
     val roleBadge = when (currentUser.role.trim().lowercase(Locale.US)) {
@@ -371,6 +397,7 @@ private fun GpowerPosApp(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 15.sp,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "Standalone POS • v${BuildConfig.VERSION_NAME}",
@@ -392,12 +419,14 @@ private fun GpowerPosApp(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = currentUser.email,
                                     color = Color(0xFFCBD5E1),
                                     fontSize = 11.sp,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Surface(
@@ -475,6 +504,7 @@ private fun GpowerPosApp(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(GpowerNavy)
+                            .statusBarsPadding()
                             .padding(horizontal = 6.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -508,6 +538,7 @@ private fun GpowerPosApp(
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 15.sp,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
 
@@ -603,6 +634,7 @@ private fun GpowerPosApp(
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -699,7 +731,7 @@ private fun GpowerPosApp(
                     "analytics" -> AnalyticsScreen(controller)
                     "users" -> UsersScreen(controller)
                     "settings" -> SettingsScreen(controller, onRequestBluetoothPermission = onRequestBluetoothPermission)
-                    else -> PosScreen(controller, onOpenCameraScanner, onRequestBluetoothPermission)
+                    else -> SettingsScreen(controller, onRequestBluetoothPermission = onRequestBluetoothPermission)
                 }
             }
         }

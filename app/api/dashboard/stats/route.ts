@@ -32,7 +32,7 @@ export async function GET(request: Request) {
         { $match: applyScope({ saledate: todayString }, scope) },
         {
           $group: {
-            _id: '$sharedid',
+            _id: { $ifNull: ['$sharedid', '$_id'] },
             revenue: {
               $sum: {
                 $convert: { input: '$producttotal', to: 'double', onError: 0, onNull: 0 },

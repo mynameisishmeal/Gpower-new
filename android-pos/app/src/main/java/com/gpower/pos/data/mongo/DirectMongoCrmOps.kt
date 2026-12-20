@@ -18,6 +18,7 @@ import com.gpower.pos.data.model.UserSession
 import com.gpower.pos.data.model.dateOffsetDMY
 import com.gpower.pos.data.model.dateRangeDMYList
 import com.gpower.pos.data.model.formatDateDMY
+import com.gpower.pos.data.model.normalizeDateToDMY
 import com.gpower.pos.data.model.normalizeName
 import com.gpower.pos.data.model.parseDateDMYToMillis
 import com.gpower.pos.data.model.roundCurrency
@@ -50,6 +51,7 @@ data class SalesScopeSpec(
     /** null means unrestricted (all devices) */
     val allowedDeviceIds: List<String>? = null,
     val selectedDeviceIds: List<String>? = null,
+    val includeLegacy: Boolean = false,
     val restrictToSellerEmail: String? = null,
     val label: String = "This device",
     val forbidden: Boolean = false,
@@ -73,8 +75,8 @@ data class SalesScopeSpec(
             if (rowDevice.isNotEmpty()) {
                 if (rowDevice !in selDevices) return false
             } else {
-                // Legacy untagged sale: visible only to its own seller
-                if (viewerEmail.isEmpty() || rowSeller != viewerEmail) return false
+                // Legacy untagged sale: only included when legacy fallback is active and owned by viewer
+                if (!includeLegacy || viewerEmail.isEmpty() || rowSeller != viewerEmail) return false
             }
         }
         return true
@@ -103,12 +105,14 @@ class DirectMongoCrmOps(
         requestedDeviceId: String = "",
         requestedSellerScope: String = "",
         deviceNamesById: Map<String, String> = emptyMap(),
+        includeLegacy: Boolean = true,
     ): SalesScopeSpec {
         if (user == null) {
             return SalesScopeSpec(forbidden = true, label = "Unauthorized")
         }
         val isSuperAdmin = user.isSuperAdmin
         val email = user.email.trim().lowercase(Locale.US)
+        val sellerExactRx = BsonRegularExpression("^${DirectMongoRepository.escapeRegex(email)}$", "i")
         val canViewAll = user.canViewAllDevices
         val canViewOthers = user.canViewOthersSales
         val cleanCurDevice = currentDeviceId.trim()
@@ -149,6 +153,7 @@ class DirectMongoCrmOps(
             }
         }
 
+        val allowLegacyFallback = includeLegacy && (req == "all" || cleanCurDevice.isEmpty())
         val clauses = mutableListOf<BsonDocument>()
         if (selectedDevices != null) {
             val orParts = BsonArray()
@@ -160,19 +165,25 @@ class DirectMongoCrmOps(
                     )
                 )
             }
-            // Legacy untagged rows: visible to their own seller
-            orParts.add(
-                BsonDocument("deviceId", BsonDocument("\$in", BsonArray(listOf(BsonNull.VALUE, BsonString("")))))
-                    .append("seller", BsonString(email))
-            )
-            clauses.add(BsonDocument("\$or", orParts))
+            if (allowLegacyFallback) {
+                // Legacy untagged rows: visible to their own seller only when viewing all/unbound
+                orParts.add(
+                    BsonDocument("deviceId", BsonDocument("\$in", BsonArray(listOf(BsonNull.VALUE, BsonString("")))))
+                        .append("seller", sellerExactRx)
+                )
+            }
+            when (orParts.size) {
+                0 -> clauses.add(BsonDocument("_id", BsonNull.VALUE))
+                1 -> clauses.add(orParts[0].asDocument())
+                else -> clauses.add(BsonDocument("\$or", orParts))
+            }
         }
 
         val wantsMineOnly = requestedSellerScope.trim().lowercase(Locale.US) == "mine"
         var restrictSeller: String? = null
         if (!canViewOthers || wantsMineOnly) {
             restrictSeller = email
-            clauses.add(BsonDocument("seller", BsonString(email)))
+            clauses.add(BsonDocument("seller", sellerExactRx))
             label += if (!canViewOthers) " (own sales only)" else " (my sales)"
         }
 
@@ -185,6 +196,7 @@ class DirectMongoCrmOps(
             isSuperAdmin = isSuperAdmin,
             allowedDeviceIds = allowed,
             selectedDeviceIds = selectedDevices,
+            includeLegacy = allowLegacyFallback,
             restrictToSellerEmail = restrictSeller,
             label = label,
             forbidden = false,
@@ -270,6 +282,54 @@ class DirectMongoCrmOps(
 
     // ---- Stock (Cartons) CRUD ----
 
+    private fun buildWhitespaceTolerantExactRegex(cleanName: String): BsonRegularExpression {
+        val pattern = normalizeName(cleanName)
+            .split(" ")
+            .joinToString("\\s+") { DirectMongoRepository.escapeRegex(it) }
+        return BsonRegularExpression("^\\s*$pattern\\s*$", "i")
+    }
+
+    private fun checkInventoryDuplicates(
+        collection: String,
+        nameField: String,
+        cleanName: String,
+        cleanBarcode: String,
+        excludeId: String? = null,
+    ): ApiResult.HttpError? {
+        val nameFilter = BsonDocument(nameField, buildWhitespaceTolerantExactRegex(cleanName))
+        if (!excludeId.isNullOrBlank() && ObjectId.isValid(excludeId)) {
+            nameFilter.append("_id", BsonDocument("\$ne", BsonObjectId(ObjectId(excludeId))))
+        }
+        val dupName = wire.findOne(collection, nameFilter, BsonDocument(nameField, BsonInt32(1)))
+        if (dupName != null) {
+            return ApiResult.HttpError(409, "Item \"${dupName.str(nameField)}\" already exists")
+        }
+
+        if (cleanBarcode.isNotEmpty()) {
+            if (!Regex("^[a-zA-Z0-9._-]{3,64}$").matches(cleanBarcode)) {
+                return ApiResult.HttpError(400, "Barcode must be 3-64 characters (letters, digits, ., _, or -)")
+            }
+            val stockFilter = BsonDocument("barcode", BsonString(cleanBarcode))
+            if (collection == "stocks" && !excludeId.isNullOrBlank() && ObjectId.isValid(excludeId)) {
+                stockFilter.append("_id", BsonDocument("\$ne", BsonObjectId(ObjectId(excludeId))))
+            }
+            val dupStock = wire.findOne("stocks", stockFilter, BsonDocument("stockname", BsonInt32(1)))
+            if (dupStock != null) {
+                return ApiResult.HttpError(409, "Barcode \"$cleanBarcode\" is already assigned to \"${dupStock.str("stockname")}\"")
+            }
+
+            val prodFilter = BsonDocument("barcode", BsonString(cleanBarcode))
+            if (collection == "products" && !excludeId.isNullOrBlank() && ObjectId.isValid(excludeId)) {
+                prodFilter.append("_id", BsonDocument("\$ne", BsonObjectId(ObjectId(excludeId))))
+            }
+            val dupProd = wire.findOne("products", prodFilter, BsonDocument("productname", BsonInt32(1)))
+            if (dupProd != null) {
+                return ApiResult.HttpError(409, "Barcode \"$cleanBarcode\" is already assigned to \"${dupProd.str("productname")}\"")
+            }
+        }
+        return null
+    }
+
     suspend fun createStock(
         name: String,
         price: Double,
@@ -285,6 +345,9 @@ class DirectMongoCrmOps(
         if (!weight.isFinite() || weight < 0) return@withContext ApiResult.HttpError(400, "Weight must be >= 0")
 
         try {
+            val cleanBarcode = barcode.trim()
+            checkInventoryDuplicates("stocks", "stockname", cleanName, cleanBarcode)?.let { return@withContext it }
+
             val oid = ObjectId()
             val doc = BsonDocument("_id", BsonObjectId(oid))
                 .append("stockname", BsonString(cleanName))
@@ -293,7 +356,6 @@ class DirectMongoCrmOps(
                 .append("stockweight", BsonDouble(roundCurrency(weight)))
                 .append("email", BsonString(actorEmail))
                 .append("regtime", BsonDateTime(System.currentTimeMillis()))
-            val cleanBarcode = barcode.trim()
             if (cleanBarcode.isNotEmpty()) {
                 doc.append("barcode", BsonString(cleanBarcode))
             }
@@ -327,12 +389,14 @@ class DirectMongoCrmOps(
         }
 
         try {
+            val cleanBarcode = barcode.trim()
+            checkInventoryDuplicates("stocks", "stockname", cleanName, cleanBarcode, excludeId = id)?.let { return@withContext it }
+
             val setDoc = BsonDocument("stockname", BsonString(cleanName))
                 .append("stockprice", BsonDouble(roundCurrency(price)))
                 .append("stockquantity", BsonDouble(roundCurrency(quantity)))
                 .append("stockweight", BsonDouble(roundCurrency(weight)))
             val updateDoc = BsonDocument("\$set", setDoc)
-            val cleanBarcode = barcode.trim()
             if (cleanBarcode.isNotEmpty()) {
                 setDoc.append("barcode", BsonString(cleanBarcode))
             } else {
@@ -396,6 +460,9 @@ class DirectMongoCrmOps(
         if (!weight.isFinite() || weight < 0) return@withContext ApiResult.HttpError(400, "Weight must be >= 0")
 
         try {
+            val cleanBarcode = barcode.trim()
+            checkInventoryDuplicates("products", "productname", cleanName, cleanBarcode)?.let { return@withContext it }
+
             val oid = ObjectId()
             val doc = BsonDocument("_id", BsonObjectId(oid))
                 .append("productname", BsonString(cleanName))
@@ -404,7 +471,6 @@ class DirectMongoCrmOps(
                 .append("productquantity", BsonDouble(0.0))
                 .append("email", BsonString(actorEmail))
                 .append("regtime", BsonDateTime(System.currentTimeMillis()))
-            val cleanBarcode = barcode.trim()
             if (cleanBarcode.isNotEmpty()) {
                 doc.append("barcode", BsonString(cleanBarcode))
             }
@@ -437,11 +503,13 @@ class DirectMongoCrmOps(
         }
 
         try {
+            val cleanBarcode = barcode.trim()
+            checkInventoryDuplicates("products", "productname", cleanName, cleanBarcode, excludeId = id)?.let { return@withContext it }
+
             val setDoc = BsonDocument("productname", BsonString(cleanName))
                 .append("productprice", BsonDouble(roundCurrency(price)))
                 .append("productweight", BsonDouble(roundCurrency(weight)))
             val updateDoc = BsonDocument("\$set", setDoc)
-            val cleanBarcode = barcode.trim()
             if (cleanBarcode.isNotEmpty()) {
                 setDoc.append("barcode", BsonString(cleanBarcode))
             } else {
@@ -582,6 +650,20 @@ class DirectMongoCrmOps(
     suspend fun deleteCustomer(id: String): ApiResult<Boolean> = withContext(Dispatchers.IO) {
         if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid customer ID")
         try {
+            // Block deletion if customer still has unpaid/partial credit balances (parity with Web API 409)
+            val unpaidCredit = wire.findOne(
+                "credits",
+                BsonDocument("customerId", BsonString(id))
+                    .append("status", BsonDocument("\$ne", BsonString("paid")))
+                    .append("amountRemaining", BsonDocument("\$gt", BsonDouble(0.009))),
+                BsonDocument("_id", BsonInt32(1)),
+            )
+            if (unpaidCredit != null) {
+                return@withContext ApiResult.HttpError(
+                    409,
+                    "Cannot delete customer with unpaid credit balances. Settle their credits first."
+                )
+            }
             wire.runCommand(
                 BsonDocument("delete", BsonString("customers"))
                     .append(
@@ -632,7 +714,29 @@ class DirectMongoCrmOps(
             }
         }
 
-    // ---- Safe Receipt Deletion & Reversal (100% Parity With lib/salesReversal.ts) ----
+    // ---- Complete Receipt Fetch & Safe Receipt Deletion / Reversal (100% Parity With lib/salesReversal.ts) ----
+
+    suspend fun fetchReceiptBySharedId(
+        sharedId: String,
+        scope: SalesScopeSpec? = null,
+    ): ApiResult<List<SaleHistoryRow>> = withContext(Dispatchers.IO) {
+        if (scope?.forbidden == true) {
+            return@withContext ApiResult.HttpError(403, "Forbidden device access")
+        }
+        val sid = sharedId.trim()
+        if (sid.isBlank()) return@withContext ApiResult.HttpError(400, "Invalid receipt ID")
+        try {
+            val docs = wire.findAll(
+                collection = "sales",
+                filter = applyScope(BsonDocument("sharedid", BsonString(sid)), scope),
+                sort = BsonDocument("_id", BsonInt32(1)),
+                limit = 200,
+            )
+            ApiResult.Success(docs.map { it.toSaleHistoryRow() })
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not load receipt: ${e.message ?: "offline"}")
+        }
+    }
 
     suspend fun reverseAndDeleteReceipt(
         sharedId: String,
@@ -662,7 +766,19 @@ class DirectMongoCrmOps(
                 )
             }
 
-            // Atomically claim and remove each row so concurrent deletes never double-restore stock
+            // Precompute true full-receipt split factor BEFORE claiming any row so concurrent
+            // deletes claiming partial subsets never double-restore stock.
+            val allSiblingRows = wire.findAll(
+                collection = "sales",
+                filter = BsonDocument("sharedid", BsonString(sid)),
+                projection = BsonDocument("paymentmethod", BsonInt32(1)),
+            )
+            val precomputedSplitFactor = max(
+                1,
+                allSiblingRows.mapNotNull { it.str("paymentmethod").takeIf { m -> m.isNotBlank() } }.toSet().size
+            )
+
+            // Atomically claim and remove each row so concurrent deletes never double-reverse stock
             val deletedDocs = mutableListOf<BsonDocument>()
             for (doc in candidates) {
                 val idVal = doc["_id"] ?: continue
@@ -679,8 +795,8 @@ class DirectMongoCrmOps(
                 return@withContext ApiResult.Success(0)
             }
 
-            val distinctMethods = deletedDocs.map { it.str("paymentmethod") }.toSet()
-            val splitFactor = max(1, distinctMethods.size)
+            val distinctMethods = deletedDocs.mapNotNull { it.str("paymentmethod").takeIf { m -> m.isNotBlank() } }.toSet()
+            val splitFactor = max(precomputedSplitFactor, distinctMethods.size)
 
             val cartonRestores = mutableMapOf<String, Double>()
             val kiloRestores = mutableMapOf<String, Double>()
@@ -706,10 +822,39 @@ class DirectMongoCrmOps(
                 }
             }
 
-            // Restore Carton stock quantities (tolerates legacy leading/trailing spaces)
+            fun roundedAddPipeline(fieldName: String, delta: Double): BsonArray = BsonArray(
+                listOf(
+                    BsonDocument(
+                        "\$set",
+                        BsonDocument(
+                            fieldName,
+                            BsonDocument(
+                                "\$round",
+                                BsonArray(
+                                    listOf(
+                                        BsonDocument(
+                                            "\$add",
+                                            BsonArray(
+                                                listOf(
+                                                    BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$$fieldName"), BsonDouble(0.0)))),
+                                                    BsonDouble(delta),
+                                                )
+                                            )
+                                        ),
+                                        BsonInt32(4),
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+
+            // Restore Carton stock quantities with atomic 4-decimal rounding (tolerates legacy spaces)
             for ((stockName, rawQty) in cartonRestores) {
-                val qty = roundCurrency(rawQty / splitFactor)
+                val qty = kotlin.math.round((rawQty / splitFactor) * 10000.0) / 10000.0
                 if (qty <= 0.0) continue
+                val restorePipe = roundedAddPipeline("stockquantity", qty)
                 val exactResp = wire.runCommand(
                     BsonDocument("update", BsonString("stocks"))
                         .append(
@@ -717,7 +862,7 @@ class DirectMongoCrmOps(
                             BsonArray(
                                 listOf(
                                     BsonDocument("q", BsonDocument("stockname", BsonString(stockName)))
-                                        .append("u", BsonDocument("\$inc", BsonDocument("stockquantity", BsonDouble(qty))))
+                                        .append("u", restorePipe)
                                 )
                             )
                         )
@@ -735,7 +880,7 @@ class DirectMongoCrmOps(
                                                 "stockname",
                                                 BsonRegularExpression("^\\s*${DirectMongoRepository.escapeRegex(stockName.trim())}\\s*$")
                                             )
-                                        ).append("u", BsonDocument("\$inc", BsonDocument("stockquantity", BsonDouble(qty))))
+                                        ).append("u", restorePipe)
                                     )
                                 )
                             )
@@ -743,63 +888,116 @@ class DirectMongoCrmOps(
                 }
             }
 
-            // Restore Kilo weights only where originally deducted
+            // Restore Kilo weights only where originally deducted (with whitespace-tolerant fallback)
             for ((prodName, rawQty) in kiloRestores) {
-                val qty = roundCurrency(rawQty / splitFactor)
+                val qty = kotlin.math.round((rawQty / splitFactor) * 10000.0) / 10000.0
                 if (qty <= 0.0) continue
-                wire.runCommand(
+                val restorePipe = roundedAddPipeline("productweight", qty)
+                val exactResp = wire.runCommand(
                     BsonDocument("update", BsonString("products"))
                         .append(
                             "updates",
                             BsonArray(
                                 listOf(
                                     BsonDocument("q", BsonDocument("productname", BsonString(prodName)))
-                                        .append("u", BsonDocument("\$inc", BsonDocument("productweight", BsonDouble(qty))))
+                                        .append("u", restorePipe)
+                                )
+                            )
+                        )
+                )
+                if (exactResp.getNumber("n", BsonInt32(0)).intValue() == 0 && prodName.trim().isNotEmpty()) {
+                    wire.runCommand(
+                        BsonDocument("update", BsonString("products"))
+                            .append(
+                                "updates",
+                                BsonArray(
+                                    listOf(
+                                        BsonDocument(
+                                            "q",
+                                            BsonDocument(
+                                                "productname",
+                                                BsonRegularExpression("^\\s*${DirectMongoRepository.escapeRegex(prodName.trim())}\\s*$")
+                                            )
+                                        ).append("u", restorePipe)
+                                    )
+                                )
+                            )
+                    )
+                }
+            }
+
+            // Atomically subtract from customer totalPurchases (clamped >= 0)
+            for ((custId, amount) in customerDeductions) {
+                if (amount > 0.0 && ObjectId.isValid(custId)) {
+                    val custPipe = BsonArray(
+                        listOf(
+                            BsonDocument(
+                                "\$set",
+                                BsonDocument(
+                                    "totalPurchases",
+                                    BsonDocument(
+                                        "\$max",
+                                        BsonArray(
+                                            listOf(
+                                                BsonDouble(0.0),
+                                                BsonDocument(
+                                                    "\$round",
+                                                    BsonArray(
+                                                        listOf(
+                                                            BsonDocument(
+                                                                "\$subtract",
+                                                                BsonArray(
+                                                                    listOf(
+                                                                        BsonDocument("\$ifNull", BsonArray(listOf(BsonString("\$totalPurchases"), BsonDouble(0.0)))),
+                                                                        BsonDouble(amount),
+                                                                    )
+                                                                )
+                                                            ),
+                                                            BsonInt32(2),
+                                                        )
+                                                    )
+                                                ),
+                                            )
+                                        )
+                                    )
+                                )
+                            )
+                        )
+                    )
+                    wire.runCommand(
+                        BsonDocument("update", BsonString("customers"))
+                            .append(
+                                "updates",
+                                BsonArray(
+                                    listOf(
+                                        BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(custId))))
+                                            .append("u", custPipe)
+                                    )
+                                )
+                            )
+                    )
+                }
+            }
+
+            // Remove unpaid linked credit record ONLY if zero sales rows remain for this sharedid
+            val remainingRows = wire.countDocuments("sales", BsonDocument("sharedid", BsonString(sid)))
+            if (remainingRows == 0) {
+                wire.runCommand(
+                    BsonDocument("delete", BsonString("credits"))
+                        .append(
+                            "deletes",
+                            BsonArray(
+                                listOf(
+                                    BsonDocument(
+                                        "q",
+                                        BsonDocument("saleId", BsonString(sid))
+                                            .append("amountPaid", BsonDouble(0.0))
+                                    ).append("limit", BsonInt32(0))
                                 )
                             )
                         )
                 )
             }
-
-            // Clamp customer totalPurchases >= 0
-            for ((custId, amount) in customerDeductions) {
-                if (amount > 0.0 && ObjectId.isValid(custId)) {
-                    val custDoc = wire.findOne("customers", BsonDocument("_id", BsonObjectId(ObjectId(custId))))
-                    if (custDoc != null) {
-                        val currentTotal = custDoc.doubleOr("totalPurchases", 0.0)
-                        val nextTotal = max(0.0, roundCurrency(currentTotal - amount))
-                        wire.runCommand(
-                            BsonDocument("update", BsonString("customers"))
-                                .append(
-                                    "updates",
-                                    BsonArray(
-                                        listOf(
-                                            BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(custId))))
-                                                .append("u", BsonDocument("\$set", BsonDocument("totalPurchases", BsonDouble(nextTotal))))
-                                        )
-                                    )
-                                )
-                        )
-                    }
-                }
-            }
-
-            // Remove unpaid linked credit record
-            wire.runCommand(
-                BsonDocument("delete", BsonString("credits"))
-                    .append(
-                        "deletes",
-                        BsonArray(
-                            listOf(
-                                BsonDocument(
-                                    "q",
-                                    BsonDocument("saleId", BsonString(sid))
-                                        .append("amountPaid", BsonDouble(0.0))
-                                ).append("limit", BsonInt32(0))
-                            )
-                        )
-                    )
-            )
 
             ApiResult.Success(deletedDocs.size)
         } catch (e: Exception) {
@@ -890,20 +1088,22 @@ class DirectMongoCrmOps(
             }
 
             val nextPaid = roundCurrency(alreadyPaid + cleanAmt)
-            val nextRemaining = max(0.0, roundCurrency(totalAmt - nextPaid))
-            val nextStatus = if (nextRemaining <= 0.01) "paid" else "partial"
+            val rawNextRemaining = max(0.0, roundCurrency(totalAmt - nextPaid))
+            val nextRemaining = if (rawNextRemaining <= 0.009) 0.0 else rawNextRemaining
+            val nextStatus = if (nextRemaining <= 0.009) "paid" else "partial"
             val paymentEntry = BsonDocument("amount", BsonDouble(cleanAmt))
                 .append("paymentDate", BsonString(todayDMY()))
                 .append("paymentMethod", BsonString(method))
 
-            // Atomic conditional update ensuring remaining balance didn't drop concurrently
+            // Optimistic concurrency guard (matches app/api/credits/payment/route.ts) so concurrent
+            // payments never overwrite each other's amountPaid / amountRemaining balances.
+            val concurrencyQuery = BsonDocument("_id", BsonObjectId(oid))
+                .append("status", BsonDocument("\$ne", BsonString("paid")))
+                .append("amountPaid", BsonDouble(alreadyPaid))
+                .append("amountRemaining", BsonDouble(remaining))
             val fam = wire.runCommand(
                 BsonDocument("findAndModify", BsonString("credits"))
-                    .append(
-                        "query",
-                        BsonDocument("_id", BsonObjectId(oid))
-                            .append("amountRemaining", BsonDocument("\$gte", BsonDouble(roundCurrency(cleanAmt - 0.01))))
-                    )
+                    .append("query", concurrencyQuery)
                     .append(
                         "update",
                         BsonDocument(
@@ -1078,6 +1278,8 @@ class DirectMongoCrmOps(
         val cleanAmt = roundCurrency(amount)
         if (cleanDesc.isBlank()) return@withContext ApiResult.HttpError(400, "Description is required")
         if (!cleanAmt.isFinite() || cleanAmt <= 0.0) return@withContext ApiResult.HttpError(400, "Amount must be > 0")
+        val canonicalDate = if (expenseDate.isBlank()) todayDMY()
+        else normalizeDateToDMY(expenseDate) ?: return@withContext ApiResult.HttpError(400, "Invalid expense date (use D-M-YYYY)")
 
         try {
             val oid = ObjectId()
@@ -1086,7 +1288,7 @@ class DirectMongoCrmOps(
                 .append("description", BsonString(cleanDesc))
                 .append("amount", BsonDouble(cleanAmt))
                 .append("category", BsonString(category.trim().ifBlank { "Other" }))
-                .append("expenseDate", BsonString(expenseDate.trim().ifBlank { todayDMY() }))
+                .append("expenseDate", BsonString(canonicalDate))
                 .append("paymentMethod", BsonString(paymentMethod.trim().lowercase(Locale.US).ifBlank { "cash" }))
                 .append("addedBy", BsonString(addedBy.ifBlank { "admin" }))
                 .append("createdAt", BsonDateTime(nowMs))
@@ -1118,12 +1320,14 @@ class DirectMongoCrmOps(
         val cleanAmt = roundCurrency(amount)
         if (cleanDesc.isBlank()) return@withContext ApiResult.HttpError(400, "Description is required")
         if (!cleanAmt.isFinite() || cleanAmt <= 0.0) return@withContext ApiResult.HttpError(400, "Amount must be > 0")
+        val canonicalDate = if (expenseDate.isBlank()) todayDMY()
+        else normalizeDateToDMY(expenseDate) ?: return@withContext ApiResult.HttpError(400, "Invalid expense date (use D-M-YYYY)")
 
         try {
             val setDoc = BsonDocument("description", BsonString(cleanDesc))
                 .append("amount", BsonDouble(cleanAmt))
                 .append("category", BsonString(category.trim().ifBlank { "Other" }))
-                .append("expenseDate", BsonString(expenseDate.trim().ifBlank { todayDMY() }))
+                .append("expenseDate", BsonString(canonicalDate))
                 .append("paymentMethod", BsonString(paymentMethod.trim().lowercase(Locale.US).ifBlank { "cash" }))
                 .append("updatedAt", BsonDateTime(System.currentTimeMillis()))
             val updateDoc = BsonDocument("\$set", setDoc)
@@ -1313,7 +1517,7 @@ class DirectMongoCrmOps(
                 for (st in stocks) {
                     val qty = st.doubleOr("stockquantity", 0.0)
                     totalUnits += qty
-                    if (qty <= lowStockThreshold.toDouble()) {
+                    if (qty < lowStockThreshold.toDouble()) {
                         lowStock.add(
                             CatalogItem(
                                 id = st.objectIdHex("_id"),
@@ -1453,12 +1657,47 @@ class DirectMongoCrmOps(
                     "topProducts",
                     BsonArray(
                         listOf(
+                            // Group by (product, sharedid) first so split-payment rows divide rawQty by distinct methods (parity with Web analytics)
                             BsonDocument(
                                 "\$group",
-                                BsonDocument("_id", prodNameExpr)
-                                    .append("qty", BsonDocument("\$sum", safeDoubleExpr("\$productquantity")))
+                                BsonDocument("_id", BsonDocument("prod", prodNameExpr).append("sid", sidExpr))
+                                    .append("rawQty", BsonDocument("\$sum", safeDoubleExpr("\$productquantity")))
                                     .append("rev", BsonDocument("\$sum", safeDoubleExpr("\$producttotal")))
+                                    .append("methods", BsonDocument("\$addToSet", pmExpr))
                                     .append("saleType", BsonDocument("\$first", saleTypeExpr))
+                            ),
+                            BsonDocument(
+                                "\$project",
+                                BsonDocument("prod", BsonString("\$_id.prod"))
+                                    .append("rev", BsonInt32(1))
+                                    .append("saleType", BsonInt32(1))
+                                    .append(
+                                        "qty",
+                                        BsonDocument(
+                                            "\$divide",
+                                            BsonArray(
+                                                listOf(
+                                                    BsonString("\$rawQty"),
+                                                    BsonDocument(
+                                                        "\$max",
+                                                        BsonArray(
+                                                            listOf(
+                                                                BsonInt32(1),
+                                                                BsonDocument("\$size", BsonString("\$methods")),
+                                                            )
+                                                        )
+                                                    ),
+                                                )
+                                            )
+                                        )
+                                    )
+                            ),
+                            BsonDocument(
+                                "\$group",
+                                BsonDocument("_id", BsonString("\$prod"))
+                                    .append("qty", BsonDocument("\$sum", BsonString("\$qty")))
+                                    .append("rev", BsonDocument("\$sum", BsonString("\$rev")))
+                                    .append("saleType", BsonDocument("\$first", BsonString("\$saleType")))
                             ),
                             BsonDocument("\$sort", BsonDocument("rev", BsonInt32(-1))),
                             BsonDocument("\$limit", BsonInt32(10)),
@@ -1567,12 +1806,22 @@ class DirectMongoCrmOps(
             }
 
             val expPipeline = mutableListOf<BsonDocument>()
+            val expMatch = BsonDocument()
             if (dateList != null) {
-                val expMatch = if (dateList.size == 1) {
-                    BsonDocument("expenseDate", BsonString(dateList.first()))
+                if (dateList.size == 1) {
+                    expMatch.append("expenseDate", BsonString(dateList.first()))
                 } else {
-                    BsonDocument("expenseDate", BsonDocument("\$in", BsonArray(dateList.map { BsonString(it) })))
+                    expMatch.append("expenseDate", BsonDocument("\$in", BsonArray(dateList.map { BsonString(it) })))
                 }
+            }
+            val cleanPayFilter = paymentFilter.trim().lowercase(Locale.US)
+            if (cleanPayFilter.isNotEmpty() && cleanPayFilter != "all" && cleanPayFilter != "credit") {
+                expMatch.append(
+                    "paymentMethod",
+                    BsonRegularExpression("^${DirectMongoRepository.escapeRegex(cleanPayFilter)}$", "i")
+                )
+            }
+            if (expMatch.isNotEmpty()) {
                 expPipeline.add(BsonDocument("\$match", expMatch))
             }
             expPipeline.add(
@@ -1779,11 +2028,11 @@ class DirectMongoCrmOps(
         permissions: Map<String, Boolean>,
     ): ApiResult<String> = withContext(Dispatchers.IO) {
         val cleanEmail = email.trim().lowercase(Locale.US)
-        if (cleanEmail.isBlank() || !cleanEmail.contains("@")) {
+        if (cleanEmail.isBlank() || !Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$").matches(cleanEmail)) {
             return@withContext ApiResult.HttpError(400, "Enter a valid email address")
         }
-        if (password.length < 4) {
-            return@withContext ApiResult.HttpError(400, "Password must be at least 4 characters")
+        if (password.length < 4 || password.isBlank()) {
+            return@withContext ApiResult.HttpError(400, "Password must be at least 4 non-space characters")
         }
         val normRole = when (role.trim().lowercase(Locale.US)) {
             "sadmin", "super admin" -> "sadmin"
@@ -1791,6 +2040,14 @@ class DirectMongoCrmOps(
             else -> "worker"
         }
         try {
+            val dupEmail = wire.findOne(
+                "users",
+                BsonDocument("email", BsonRegularExpression("^${DirectMongoRepository.escapeRegex(cleanEmail)}$", "i")),
+                BsonDocument("_id", BsonInt32(1)),
+            )
+            if (dupEmail != null) {
+                return@withContext ApiResult.HttpError(409, "A user with this email already exists")
+            }
             val hashed = DirectMongoRepository.hashPassword(password)
             val permsDoc = BsonDocument()
             permissions.forEach { (k, v) -> permsDoc.append(k, BsonBoolean(v)) }
@@ -1798,8 +2055,8 @@ class DirectMongoCrmOps(
             val doc = BsonDocument("_id", BsonObjectId(oid))
                 .append("email", BsonString(cleanEmail))
                 .append("password", BsonString(hashed))
-                .append("firstname", BsonString(firstname.trim()))
-                .append("lastname", BsonString(lastname.trim()))
+                .append("firstname", BsonString(normalizeName(firstname)))
+                .append("lastname", BsonString(normalizeName(lastname)))
                 .append("phonenumber", BsonString(phonenumber.trim()))
                 .append("role", BsonString(normRole))
                 .append("permissions", permsDoc)
@@ -1814,6 +2071,13 @@ class DirectMongoCrmOps(
         } catch (e: Exception) {
             ApiResult.NetworkError("Could not create user: ${e.message ?: "offline"}")
         }
+    }
+
+    private fun countSuperAdmins(): Int {
+        return wire.countDocuments(
+            "users",
+            BsonDocument("role", BsonRegularExpression("^\\s*(sadmin|super\\s+admin)\\s*$", "i"))
+        )
     }
 
     suspend fun updateUser(
@@ -1831,13 +2095,24 @@ class DirectMongoCrmOps(
             else -> "worker"
         }
         try {
-            val setDoc = BsonDocument("firstname", BsonString(firstname.trim()))
-                .append("lastname", BsonString(lastname.trim()))
+            val targetDoc = wire.findOne(
+                "users",
+                BsonDocument("_id", BsonObjectId(ObjectId(id))),
+                BsonDocument("role", BsonInt32(1)),
+            ) ?: return@withContext ApiResult.HttpError(404, "User not found")
+            val targetRole = targetDoc.str("role").trim().lowercase(Locale.US)
+            val targetIsSadmin = targetRole == "sadmin" || targetRole == "super admin"
+            if (targetIsSadmin && normRole != "sadmin" && countSuperAdmins() <= 1) {
+                return@withContext ApiResult.HttpError(400, "Cannot demote the last remaining Super Admin account")
+            }
+
+            val setDoc = BsonDocument("firstname", BsonString(normalizeName(firstname)))
+                .append("lastname", BsonString(normalizeName(lastname)))
                 .append("phonenumber", BsonString(phonenumber.trim()))
                 .append("role", BsonString(normRole))
-            if (newPassword.isNotBlank()) {
-                if (newPassword.length < 4) {
-                    return@withContext ApiResult.HttpError(400, "New password must be at least 4 characters")
+            if (newPassword.isNotEmpty()) {
+                if (newPassword.length < 4 || newPassword.isBlank()) {
+                    return@withContext ApiResult.HttpError(400, "New password must be at least 4 non-space characters")
                 }
                 setDoc.append("password", BsonString(DirectMongoRepository.hashPassword(newPassword)))
             }
@@ -1867,13 +2142,19 @@ class DirectMongoCrmOps(
         withContext(Dispatchers.IO) {
             if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid user ID")
             try {
-                val permsDoc = BsonDocument()
-                permissions.forEach { (k, v) -> permsDoc.append(k, BsonBoolean(v)) }
-                val setDoc = BsonDocument("permissions", permsDoc)
+                // Dot-notation $set preserves any future permission keys added by newer clients
+                val setDoc = BsonDocument()
+                permissions.forEach { (k, v) ->
+                    val cleanKey = k.trim()
+                    if (cleanKey.isNotEmpty() && !cleanKey.contains('.') && !cleanKey.startsWith("\$")) {
+                        setDoc.append("permissions.$cleanKey", BsonBoolean(v))
+                    }
+                }
                 if (allowedDeviceIds != null) {
                     val cleanIds = allowedDeviceIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                     setDoc.append("allowedDeviceIds", BsonArray(cleanIds.map { BsonString(it) }))
                 }
+                if (setDoc.isEmpty()) return@withContext ApiResult.Success(true)
                 wire.runCommand(
                     BsonDocument("update", BsonString("users"))
                         .append(
@@ -1895,6 +2176,15 @@ class DirectMongoCrmOps(
     suspend fun deleteUser(id: String): ApiResult<Boolean> = withContext(Dispatchers.IO) {
         if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid user ID")
         try {
+            val targetDoc = wire.findOne(
+                "users",
+                BsonDocument("_id", BsonObjectId(ObjectId(id))),
+                BsonDocument("role", BsonInt32(1)),
+            ) ?: return@withContext ApiResult.HttpError(404, "User not found")
+            val targetRole = targetDoc.str("role").trim().lowercase(Locale.US)
+            if ((targetRole == "sadmin" || targetRole == "super admin") && countSuperAdmins() <= 1) {
+                return@withContext ApiResult.HttpError(400, "Cannot delete the last remaining Super Admin account")
+            }
             wire.runCommand(
                 BsonDocument("delete", BsonString("users"))
                     .append(
@@ -1913,6 +2203,10 @@ class DirectMongoCrmOps(
         }
     }
 
+    /**
+     * Updates the signed-in user's profile and optionally rotates their password.
+     * Returns the new bcrypt hash (when password changed) or null so callers can sync SQLite offline cache.
+     */
     suspend fun updateOwnProfile(
         userId: String,
         firstname: String,
@@ -1920,17 +2214,18 @@ class DirectMongoCrmOps(
         phonenumber: String,
         currentPassword: String,
         newPassword: String,
-    ): ApiResult<Boolean> = withContext(Dispatchers.IO) {
+    ): ApiResult<String?> = withContext(Dispatchers.IO) {
         if (!ObjectId.isValid(userId)) return@withContext ApiResult.HttpError(400, "Invalid user ID")
         try {
             val oid = ObjectId(userId)
-            val setDoc = BsonDocument("firstname", BsonString(firstname.trim()))
-                .append("lastname", BsonString(lastname.trim()))
+            val setDoc = BsonDocument("firstname", BsonString(normalizeName(firstname)))
+                .append("lastname", BsonString(normalizeName(lastname)))
                 .append("phonenumber", BsonString(phonenumber.trim()))
 
+            var newBcryptHash: String? = null
             if (newPassword.isNotEmpty()) {
-                if (newPassword.length < 4) {
-                    return@withContext ApiResult.HttpError(400, "New password must be at least 4 characters")
+                if (newPassword.length < 4 || newPassword.isBlank()) {
+                    return@withContext ApiResult.HttpError(400, "New password must be at least 4 non-space characters")
                 }
                 if (currentPassword.isEmpty()) {
                     return@withContext ApiResult.HttpError(400, "Enter your current password to set a new password")
@@ -1942,7 +2237,9 @@ class DirectMongoCrmOps(
                 if (!valid) {
                     return@withContext ApiResult.HttpError(401, "Current password is incorrect")
                 }
-                setDoc.append("password", BsonString(DirectMongoRepository.hashPassword(newPassword)))
+                val hashed = DirectMongoRepository.hashPassword(newPassword)
+                newBcryptHash = hashed
+                setDoc.append("password", BsonString(hashed))
             }
 
             wire.runCommand(
@@ -1957,7 +2254,7 @@ class DirectMongoCrmOps(
                         )
                     )
             )
-            ApiResult.Success(true)
+            ApiResult.Success(newBcryptHash)
         } catch (e: Exception) {
             ApiResult.NetworkError("Could not update profile: ${e.message ?: "offline"}")
         }

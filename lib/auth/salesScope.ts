@@ -1,11 +1,18 @@
 import { NextResponse } from 'next/server';
 import { isSuperAdminRole, type AuthResult } from '@/lib/auth/serverAuth';
+import { escapeRegex } from '@/lib/dateUtils';
 
 export interface SalesScopeParams {
   /** 'all' | 'current' | '<deviceId>' | '' (default depends on permissions) */
   deviceParam?: string | null;
   /** 'mine' limits results to the signed-in user's own sales */
   scopeParam?: string | null;
+  /** Set false on destructive bulk deletes so legacy untagged sales are never caught by a device filter */
+  includeLegacy?: boolean;
+}
+
+export function buildCaseInsensitiveExactRegex(value: string): RegExp {
+  return new RegExp(`^${escapeRegex(value.trim())}$`, 'i');
 }
 
 export interface SalesScope {
@@ -78,20 +85,37 @@ export function resolveSalesScope(
   }
 
   const clauses: Record<string, unknown>[] = [];
+  const sellerMatcher = buildCaseInsensitiveExactRegex(email);
+
+  // Only include legacy untagged (pre-device) rows when viewing "all", when the session has no
+  // bound device yet, or when a single-device worker has no device switcher — never when filtering
+  // explicitly to a single device or when caller disables legacy matching.
+  const allowLegacyFallback =
+    params.includeLegacy !== false &&
+    (requested === 'all' || !currentDeviceId);
 
   if (selectedDevices !== null) {
     const orParts: Record<string, unknown>[] = [];
     if (selectedDevices.length > 0) {
       orParts.push({ deviceId: { $in: selectedDevices } });
     }
-    // Legacy rows: tagged with no device — only their own seller may see them
-    orParts.push({ deviceId: { $in: [null, ''] }, seller: email });
-    clauses.push({ $or: orParts });
+    if (allowLegacyFallback) {
+      // Legacy rows: tagged with no device — only their own seller may see them
+      orParts.push({ deviceId: { $in: [null, ''] }, seller: sellerMatcher });
+    }
+    if (orParts.length === 1) {
+      clauses.push(orParts[0]);
+    } else if (orParts.length > 1) {
+      clauses.push({ $or: orParts });
+    } else {
+      // No permitted device and legacy disabled -> match nothing
+      clauses.push({ _id: null });
+    }
   }
 
   const wantsMineOnly = params.scopeParam === 'mine';
   if (!canViewOthers || wantsMineOnly) {
-    clauses.push({ seller: email });
+    clauses.push({ seller: sellerMatcher });
     if (!canViewOthers) label += ' (own sales only)';
     else label += ' (my sales)';
   }

@@ -10,12 +10,13 @@ import Credit from '@/models/Credit';
 import IdempotencyKey from '@/models/IdempotencyKey';
 import { getNextSaleNo } from '@/models/Counter';
 import { ApiResponse, IPaymentMethod } from '@/types';
-import { checkServerPermission } from '@/lib/auth/serverAuth';
+import { checkServerPermission, isSuperAdminRole } from '@/lib/auth/serverAuth';
 import { resolveDeviceTag } from '@/lib/device';
 import {
   escapeRegex,
   formatDateDMY,
   formatTime12h,
+  normalizeName,
   parseFiniteNumber,
   roundCurrency,
 } from '@/lib/dateUtils';
@@ -96,7 +97,15 @@ export async function POST(request: NextRequest) {
     while (decrementedStocks.length > 0) {
       const prev = decrementedStocks.pop()!;
       try {
-        await Stock.findByIdAndUpdate(prev.stockId, { $inc: { stockquantity: prev.quantity } });
+        await Stock.findByIdAndUpdate(prev.stockId, [
+          {
+            $set: {
+              stockquantity: {
+                $round: [{ $add: [{ $ifNull: ['$stockquantity', 0] }, prev.quantity] }, 4],
+              },
+            },
+          },
+        ]);
       } catch {
         // best-effort rollback
       }
@@ -150,11 +159,106 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const seller = auth.user.email;
+    const seller = auth.user.email.trim().toLowerCase();
+    const isSuperAdmin = isSuperAdminRole(auth.user.role);
+
+    // Helper: reconstruct a replay response if sales already exist for this clientRequestId
+    const buildReplayFromExistingSales = async (requestId: string) => {
+      const existingSales = await Sales.find({ clientRequestId: requestId })
+        .sort({ _id: 1 })
+        .lean();
+      if (existingSales.length === 0) return null;
+      const first = existingSales[0];
+      const existingSeller = String(first.seller || '').trim().toLowerCase();
+      if (existingSeller && existingSeller !== seller && !isSuperAdmin) {
+        return { forbidden: true as const };
+      }
+      const methodMap = new Map<string, number>();
+      for (const r of existingSales) {
+        const m = String(r.paymentmethod || 'cash').toLowerCase();
+        methodMap.set(m, roundCurrency((methodMap.get(m) || 0) + (Number(r.producttotal) || 0)));
+      }
+      const firstMethod = existingSales[0]?.paymentmethod;
+      const itemRows = existingSales.filter((r) => r.paymentmethod === firstMethod);
+      const items = itemRows.map((r) => ({
+        name: String(r.productname || ''),
+        price: Number(r.productprice) || 0,
+        quantity: Number(r.productquantity) || 0,
+        total: roundCurrency((Number(r.productprice) || 0) * (Number(r.productquantity) || 0)),
+        saletype: (r.saletype === 'Kilos' ? 'Kilos' : 'Cartons') as 'Cartons' | 'Kilos',
+      }));
+      const replaySubtotal = roundCurrency(items.reduce((s, it) => s + it.total, 0));
+      const replayDiscount = roundCurrency(
+        existingSales.reduce((m, r) => Math.max(m, Number(r.discount) || 0), 0)
+      );
+      const replayTotal = roundCurrency(
+        existingSales.reduce((s, r) => s + (Number(r.producttotal) || 0), 0)
+      );
+      return {
+        forbidden: false as const,
+        data: {
+          sharedId: String(first.sharedid || ''),
+          saleNo: Number(first.sale_no) || 0,
+          subtotal: replaySubtotal,
+          discount: replayDiscount,
+          total: replayTotal,
+          items,
+          payments: Array.from(methodMap.entries()).map(([method, amount]) => ({
+            method: method as IPaymentMethod['method'],
+            amount,
+          })),
+          customerName: first.customerName || undefined,
+          deviceName: first.deviceName || '',
+          datentime: first.datentime || '',
+        },
+      };
+    };
+
+    // 0. Check completed idempotency replay BEFORE stock validation so retries after buying
+    // the last cartons return the original receipt instead of failing with 400 Insufficient stock.
+    if (safeClientRequestId) {
+      const lockId = `sale:${safeClientRequestId}`;
+      const existingLock = await IdempotencyKey.findById(lockId).lean();
+      if (existingLock?.status === 'completed' && existingLock.response) {
+        if (existingLock.seller && existingLock.seller !== seller && !isSuperAdmin) {
+          return NextResponse.json<ApiResponse>(
+            { success: false, message: 'Forbidden: Idempotency key belongs to another seller' },
+            { status: 403 }
+          );
+        }
+        return NextResponse.json<ApiResponse>({
+          success: true,
+          message: 'Sale already recorded (idempotent replay)',
+          data: {
+            ...(existingLock.response as Record<string, unknown>),
+            idempotentReplay: true,
+          },
+        });
+      }
+      const existingSalesReplay = await buildReplayFromExistingSales(safeClientRequestId);
+      if (existingSalesReplay) {
+        if (existingSalesReplay.forbidden) {
+          return NextResponse.json<ApiResponse>(
+            { success: false, message: 'Forbidden: Idempotency key belongs to another seller' },
+            { status: 403 }
+          );
+        }
+        await IdempotencyKey.updateOne(
+          { _id: lockId },
+          { $set: { status: 'completed', seller, response: existingSalesReplay.data } },
+          { upsert: true }
+        ).catch(() => {});
+        return NextResponse.json<ApiResponse>({
+          success: true,
+          message: 'Sale already recorded (idempotent replay)',
+          data: { ...existingSalesReplay.data, idempotentReplay: true },
+        });
+      }
+    }
+
     // Device attribution comes from the signed session (never from the request body)
     const deviceTag = await resolveDeviceTag(auth.device?.deviceId);
-    const trimmedCustomerName =
-      typeof customerName === 'string' ? customerName.trim() : '';
+    const trimmedCustomerName = normalizeName(customerName);
 
     // 1. Validate every item against DB records and compute authoritative server-side prices/totals
     const normalizedItems: NormalizedSaleItem[] = [];
@@ -227,7 +331,7 @@ export async function POST(request: NextRequest) {
         const displayName = stock.stockname.trim() || trimmedName;
         const prevEntry = requiredCartonTotals.get(stockId);
         const totalNeeded = roundCurrency((prevEntry?.totalNeeded || 0) + qty);
-        if (totalNeeded > stock.stockquantity) {
+        if (totalNeeded > Number((stock.stockquantity + 1e-6).toFixed(6))) {
           return NextResponse.json<ApiResponse>(
             {
               success: false,
@@ -389,13 +493,19 @@ export async function POST(request: NextRequest) {
     if (safeClientRequestId) {
       const lockId = `sale:${safeClientRequestId}`;
       try {
-        await IdempotencyKey.create({ _id: lockId, status: 'in_progress' });
+        await IdempotencyKey.create({ _id: lockId, status: 'in_progress', seller });
         claimedIdempotencyId = lockId;
       } catch (dupErr: unknown) {
         const code = (dupErr as { code?: number })?.code;
         if (code === 11000) {
           const existingLock = await IdempotencyKey.findById(lockId).lean();
           if (existingLock?.status === 'completed' && existingLock.response) {
+            if (existingLock.seller && existingLock.seller !== seller && !isSuperAdmin) {
+              return NextResponse.json<ApiResponse>(
+                { success: false, message: 'Forbidden: Idempotency key belongs to another seller' },
+                { status: 403 }
+              );
+            }
             return NextResponse.json<ApiResponse>({
               success: true,
               message: 'Sale already recorded (idempotent replay)',
@@ -405,23 +515,72 @@ export async function POST(request: NextRequest) {
               },
             });
           }
-          return NextResponse.json<ApiResponse>(
-            {
-              success: false,
-              message: 'This sale request is already being processed. Please wait and check receipts.',
-            },
-            { status: 409 }
-          );
+          // Reclaim stale in_progress locks older than 2 minutes (e.g. crashed process)
+          const staleCutoff = new Date(Date.now() - 120_000);
+          if (
+            existingLock?.status === 'in_progress' &&
+            existingLock.createdAt &&
+            existingLock.createdAt.getTime() < staleCutoff.getTime()
+          ) {
+            const existingSalesReplay = await buildReplayFromExistingSales(safeClientRequestId);
+            if (existingSalesReplay) {
+              if (existingSalesReplay.forbidden) {
+                return NextResponse.json<ApiResponse>(
+                  { success: false, message: 'Forbidden: Idempotency key belongs to another seller' },
+                  { status: 403 }
+                );
+              }
+              await IdempotencyKey.updateOne(
+                { _id: lockId },
+                { $set: { status: 'completed', seller, response: existingSalesReplay.data } }
+              ).catch(() => {});
+              return NextResponse.json<ApiResponse>({
+                success: true,
+                message: 'Sale already recorded (idempotent replay)',
+                data: { ...existingSalesReplay.data, idempotentReplay: true },
+              });
+            }
+            const reclaimed = await IdempotencyKey.findOneAndUpdate(
+              { _id: lockId, status: 'in_progress', createdAt: { $lt: staleCutoff } },
+              { $set: { createdAt: new Date(), seller } },
+              { new: true }
+            );
+            if (reclaimed) {
+              claimedIdempotencyId = lockId;
+            }
+          }
+          if (!claimedIdempotencyId) {
+            return NextResponse.json<ApiResponse>(
+              {
+                success: false,
+                message: 'This sale request is already being processed. Please wait and check receipts.',
+              },
+              { status: 409 }
+            );
+          }
+        } else {
+          throw dupErr;
         }
-        throw dupErr;
       }
     }
 
-    // 5. Atomically deduct carton stocks by exact _id with conditional $gte guard
+    // 5. Atomically deduct carton stocks by exact _id with conditional $gte guard & 4-decimal rounding
     for (const { stockId, displayName, totalNeeded } of requiredCartonTotals.values()) {
+      const minRequired = Math.max(0, Number((totalNeeded - 1e-6).toFixed(6)));
       const updatedStock = await Stock.findOneAndUpdate(
-        { _id: stockId, stockquantity: { $gte: totalNeeded } },
-        { $inc: { stockquantity: -totalNeeded } },
+        { _id: stockId, stockquantity: { $gte: minRequired } },
+        [
+          {
+            $set: {
+              stockquantity: {
+                $max: [
+                  0,
+                  { $round: [{ $subtract: ['$stockquantity', totalNeeded] }, 4] },
+                ],
+              },
+            },
+          },
+        ],
         { new: true }
       );
       if (!updatedStock) {
@@ -452,24 +611,35 @@ export async function POST(request: NextRequest) {
       second: 'numeric',
     });
 
-    // 7. Upsert customer atomically with case-insensitive collation
+    // 7. Upsert customer atomically with case-insensitive collation (retry once on concurrent insert race)
     let customerId: string | undefined;
     if (trimmedCustomerName) {
-      const customer = await Customer.findOneAndUpdate(
-        { name: trimmedCustomerName },
-        {
-          $inc: { totalPurchases: finalTotal },
-          $set: { lastPurchaseDate: now },
-          $setOnInsert: { name: trimmedCustomerName },
-        },
-        {
-          upsert: true,
-          new: true,
-          setDefaultsOnInsert: true,
-          collation: { locale: 'en', strength: 2 },
+      const upsertCustomer = () =>
+        Customer.findOneAndUpdate(
+          { name: trimmedCustomerName },
+          {
+            $inc: { totalPurchases: finalTotal },
+            $set: { lastPurchaseDate: now },
+            $setOnInsert: { name: trimmedCustomerName },
+          },
+          {
+            upsert: true,
+            new: true,
+            setDefaultsOnInsert: true,
+            collation: { locale: 'en', strength: 2 },
+          }
+        );
+      let customer;
+      try {
+        customer = await upsertCustomer();
+      } catch (custErr: unknown) {
+        if ((custErr as { code?: number })?.code === 11000) {
+          customer = await upsertCustomer();
+        } else {
+          throw custErr;
         }
-      );
-      customerId = customer._id?.toString();
+      }
+      customerId = customer?._id?.toString();
       if (customerId && finalTotal > 0) {
         customerPurchaseIncrement = { customerId, amount: finalTotal };
       }
@@ -543,6 +713,7 @@ export async function POST(request: NextRequest) {
       items: normalizedItems,
       payments,
       customerName: trimmedCustomerName || undefined,
+      deviceName: deviceTag?.deviceName || '',
       datentime,
     };
 

@@ -1,8 +1,9 @@
 'use client';
 
 import { useState, useCallback, useEffect } from 'react';
+import Link from 'next/link';
 import Navigation from '@/components/Navigation';
-import { Trash2 } from 'lucide-react';
+import { Trash2, Receipt } from 'lucide-react';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
 import { useToast } from '@/components/Toast';
 import { useConfirmModal } from '@/components/ConfirmModal';
@@ -31,6 +32,7 @@ export default function ReceiptManagePage() {
   const { showConfirm, ConfirmModalComponent } = useConfirmModal();
 
   const [receipts, setReceipts] = useState<ReceiptRow[]>([]);
+  const [scopeLabel, setScopeLabel] = useState('');
   const [loading, setLoading] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deviceOptions, setDeviceOptions] = useState<
@@ -41,6 +43,14 @@ export default function ReceiptManagePage() {
     canViewOthers: true,
   });
   const [filters, setFilters] = useState({
+    date: '',
+    seller: '',
+    saletype: '',
+    paymentmethod: '',
+    deviceId: '',
+    sellerScope: '',
+  });
+  const [appliedFilters, setAppliedFilters] = useState({
     date: '',
     seller: '',
     saletype: '',
@@ -79,33 +89,44 @@ export default function ReceiptManagePage() {
     };
   }, [isAuthorized]);
 
-  const fetchReceipts = useCallback(async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (filters.date) params.append('date', filters.date);
-      if (filters.seller.trim()) params.append('seller', filters.seller.trim());
-      if (filters.saletype) params.append('saletype', filters.saletype);
-      if (filters.paymentmethod) params.append('paymentmethod', filters.paymentmethod);
-      if (filters.deviceId) params.append('deviceId', filters.deviceId);
-      if (filters.sellerScope === 'mine') params.append('scope', 'mine');
+  const fetchReceipts = useCallback(
+    async (targetFilters = filters) => {
+      setLoading(true);
+      try {
+        const snapshot = { ...targetFilters };
+        setAppliedFilters(snapshot);
+        const params = new URLSearchParams();
+        if (snapshot.date) params.append('date', snapshot.date);
+        if (deviceAccess.canViewOthers && snapshot.sellerScope !== 'mine' && snapshot.seller.trim()) {
+          params.append('seller', snapshot.seller.trim());
+        }
+        if (snapshot.saletype) params.append('saletype', snapshot.saletype);
+        if (snapshot.paymentmethod) params.append('paymentmethod', snapshot.paymentmethod);
+        if (snapshot.deviceId) params.append('deviceId', snapshot.deviceId);
+        if (!deviceAccess.canViewOthers || snapshot.sellerScope === 'mine') {
+          params.append('scope', 'mine');
+        }
 
-      const res = await fetch(`/api/receipt/filter?${params.toString()}`);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || data.success === false) {
-        showToast(data.message || data.error || 'Failed to load receipts', 'error');
-        return;
+        const res = await fetch(`/api/receipt/filter?${params.toString()}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.success === false) {
+          showToast(data.message || data.error || 'Failed to load receipts', 'error');
+          return;
+        }
+
+        setReceipts(Array.isArray(data.sales) ? data.sales : []);
+        setScopeLabel(typeof data.scope?.label === 'string' ? data.scope.label : '');
+      } catch {
+        showToast('Failed to fetch receipts', 'error');
+      } finally {
+        setLoading(false);
       }
-
-      setReceipts(Array.isArray(data.sales) ? data.sales : []);
-    } catch {
-      showToast('Failed to fetch receipts', 'error');
-    } finally {
-      setLoading(false);
-    }
-  }, [filters, showToast]);
+    },
+    [filters, deviceAccess.canViewOthers, showToast]
+  );
 
   const deleteBySharedId = (sharedid: string) => {
+    const scopeSnapshot = { ...appliedFilters };
     showConfirm(
       'Delete Entire Receipt',
       `Delete ALL items under Receipt ID "${sharedid}"? Stock and customer totals will be reversed.`,
@@ -113,13 +134,15 @@ export default function ReceiptManagePage() {
         setDeleting(true);
         try {
           const params = new URLSearchParams({ sharedid });
-          if (filters.deviceId) params.set('deviceId', filters.deviceId);
-          if (filters.sellerScope === 'mine') params.set('scope', 'mine');
+          if (scopeSnapshot.deviceId) params.set('deviceId', scopeSnapshot.deviceId);
+          if (!deviceAccess.canViewOthers || scopeSnapshot.sellerScope === 'mine') {
+            params.set('scope', 'mine');
+          }
           const res = await fetch(`/api/receipt/filter?${params.toString()}`, { method: 'DELETE' });
           const data = await res.json().catch(() => ({}));
           if (res.ok && data.success) {
             showToast(data.message || 'Receipt deleted', 'success');
-            await fetchReceipts();
+            await fetchReceipts(scopeSnapshot);
           } else {
             showToast(data.message || data.error || 'Failed to delete receipt', 'error');
           }
@@ -134,25 +157,28 @@ export default function ReceiptManagePage() {
   };
 
   const deleteByDate = () => {
-    if (!filters.date) {
-      showToast('Please select a date first', 'warning');
+    if (!appliedFilters.date) {
+      showToast('Select a date and click Search first before deleting by date', 'warning');
       return;
     }
 
+    const scopeSnapshot = { ...appliedFilters };
     showConfirm(
       'Delete All Receipts for Date',
-      `Delete ALL sales/receipts for ${filters.date}? Stock and customer totals will be reversed.`,
+      `Delete ALL sales/receipts for ${scopeSnapshot.date} in "${scopeLabel || 'current scope'}"? Stock and customer totals will be reversed.`,
       async () => {
         setDeleting(true);
         try {
-          const params = new URLSearchParams({ date: filters.date });
-          if (filters.deviceId) params.set('deviceId', filters.deviceId);
-          if (filters.sellerScope === 'mine') params.set('scope', 'mine');
+          const params = new URLSearchParams({ date: scopeSnapshot.date });
+          if (scopeSnapshot.deviceId) params.set('deviceId', scopeSnapshot.deviceId);
+          if (!deviceAccess.canViewOthers || scopeSnapshot.sellerScope === 'mine') {
+            params.set('scope', 'mine');
+          }
           const res = await fetch(`/api/receipt/filter?${params.toString()}`, { method: 'DELETE' });
           const data = await res.json().catch(() => ({}));
           if (res.ok && data.success) {
             showToast(data.message || 'Receipts deleted', 'success');
-            await fetchReceipts();
+            await fetchReceipts(scopeSnapshot);
           } else {
             showToast(data.message || data.error || 'No receipts deleted', 'error');
           }
@@ -193,7 +219,14 @@ export default function ReceiptManagePage() {
           </div>
 
           <div className="bg-white rounded-2xl shadow-lg p-6 mb-6">
-            <h2 className="text-xl font-semibold text-gray-800 mb-4">Filters</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+              <h2 className="text-xl font-semibold text-gray-800">Filters</h2>
+              {scopeLabel && (
+                <span className="inline-flex items-center rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-1 text-xs font-semibold">
+                  Showing: {scopeLabel}
+                </span>
+              )}
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
               <select
                 value={filters.deviceId}
@@ -235,10 +268,19 @@ export default function ReceiptManagePage() {
               />
               <input
                 type="text"
-                placeholder="Seller"
-                value={filters.seller}
+                placeholder={
+                  !deviceAccess.canViewOthers || filters.sellerScope === 'mine'
+                    ? 'Locked to your own sales'
+                    : 'Seller'
+                }
+                disabled={!deviceAccess.canViewOthers || filters.sellerScope === 'mine'}
+                value={
+                  !deviceAccess.canViewOthers || filters.sellerScope === 'mine'
+                    ? ''
+                    : filters.seller
+                }
                 onChange={(e) => setFilters({ ...filters, seller: e.target.value })}
-                className="px-4 py-3 border border-gray-300 rounded-lg"
+                className="px-4 py-3 border border-gray-300 rounded-lg disabled:bg-gray-100 disabled:cursor-not-allowed"
               />
               <select
                 value={filters.saletype}
@@ -334,15 +376,26 @@ export default function ReceiptManagePage() {
                         <td className="px-4 py-3 text-xs text-gray-600">{r.deviceName || '—'}</td>
                         <td className="px-4 py-3">{r.datentime}</td>
                         <td className="px-4 py-3">
-                          <button
-                            type="button"
-                            onClick={() => deleteBySharedId(r.sharedid)}
-                            disabled={deleting}
-                            title="Delete entire receipt"
-                            className="text-red-500 hover:text-red-700 disabled:opacity-50"
-                          >
-                            <Trash2 size={18} />
-                          </button>
+                          <div className="flex items-center gap-3">
+                            {r.sharedid && (
+                              <Link
+                                href={`/receipt?id=${encodeURIComponent(r.sharedid)}`}
+                                title="View receipt"
+                                className="text-blue-600 hover:text-blue-800"
+                              >
+                                <Receipt size={18} />
+                              </Link>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => deleteBySharedId(r.sharedid)}
+                              disabled={deleting}
+                              title="Delete entire receipt"
+                              className="text-red-500 hover:text-red-700 disabled:opacity-50"
+                            >
+                              <Trash2 size={18} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))

@@ -2,7 +2,11 @@ import { NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import Sales from '@/models/Sales';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
-import { applyScope, resolveSalesScope } from '@/lib/auth/salesScope';
+import {
+  applyScope,
+  buildCaseInsensitiveExactRegex,
+  resolveSalesScope,
+} from '@/lib/auth/salesScope';
 import { normalizeDateToDMY } from '@/lib/dateUtils';
 import { reverseAndDeleteSales } from '@/lib/salesReversal';
 
@@ -40,9 +44,10 @@ export async function GET(request: Request) {
       }
       query.saledate = normalized;
     }
-    if (seller && seller.trim()) query.seller = seller.trim();
+    if (seller && seller.trim()) query.seller = buildCaseInsensitiveExactRegex(seller);
     if (saletype && saletype !== 'all') query.saletype = saletype;
-    if (paymentmethod) query.paymentmethod = paymentmethod;
+    const normalizedPayment = (paymentmethod || '').trim().toLowerCase();
+    if (normalizedPayment && normalizedPayment !== 'all') query.paymentmethod = normalizedPayment;
     if (sharedid && sharedid.trim()) query.sharedid = sharedid.trim();
 
     const sales = await Sales.find(applyScope(query, scope))
@@ -57,7 +62,17 @@ export async function GET(request: Request) {
       return acc;
     }, {});
 
-    return NextResponse.json({ success: true, sales, grouped });
+    return NextResponse.json({
+      success: true,
+      sales,
+      grouped,
+      scope: {
+        label: scope.label,
+        currentDeviceId: scope.currentDeviceId,
+        canViewAllDevices: scope.canViewAllDevices,
+        canViewOthers: scope.canViewOthers,
+      },
+    });
   } catch {
     return NextResponse.json(
       { success: false, message: 'Failed to filter receipts' },
@@ -79,9 +94,11 @@ export async function DELETE(request: Request) {
     const date = searchParams.get('date');
 
     // Receipt deletion is limited to the sales the user is allowed to see (device + seller scope)
+    const deviceParam = searchParams.get('deviceId');
     const { scope, error: scopeError } = resolveSalesScope(auth, {
-      deviceParam: searchParams.get('deviceId'),
+      deviceParam,
       scopeParam: searchParams.get('scope'),
+      includeLegacy: !deviceParam && Boolean(sharedid && sharedid.trim()),
     });
     if (scopeError || !scope) {
       return scopeError!;

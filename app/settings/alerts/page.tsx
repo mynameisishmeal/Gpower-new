@@ -108,6 +108,12 @@ export default function AlertsSettingsPage() {
           </h1>
 
           <form onSubmit={handleSave} className="bg-white rounded-2xl shadow-lg p-6 max-w-2xl">
+            <div className="mb-6 p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+              <strong>Note:</strong> Your <strong>Low Stock Threshold</strong> is active immediately
+              across the Web Dashboard, Analytics, Inventory badges, and Z108 handhelds. Email and
+              Telegram contact details below are saved as your notification preferences for future
+              external delivery integration.
+            </div>
             <div className="mb-6">
               <label className="block text-sm font-semibold text-gray-700 mb-2">
                 Low Stock Threshold

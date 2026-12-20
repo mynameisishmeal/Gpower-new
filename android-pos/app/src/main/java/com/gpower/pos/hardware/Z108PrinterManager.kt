@@ -13,6 +13,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.gpower.pos.BuildConfig
 import com.gpower.pos.data.local.SessionStore
 import com.gpower.pos.data.model.CatalogItem
 import com.gpower.pos.data.model.ReceiptData
@@ -258,13 +259,19 @@ class Z108PrinterManager(
                     Thread.sleep(700L - sinceLast)
                 }
 
-                val targetMac = sessionStore.printerMac
+                val targetMac = sessionStore.printerMac.trim()
+                val isDefaultMac = targetMac.isBlank() ||
+                    targetMac.equals(BuildConfig.DEFAULT_PRINTER_MAC, ignoreCase = true)
                 val device: BluetoothDevice = try {
                     adapter.bondedDevices
                         ?.firstOrNull { it.address.equals(targetMac, ignoreCase = true) }
-                        ?: adapter.bondedDevices
-                            ?.firstOrNull { (it.name ?: "").contains("BluetoothPrint", ignoreCase = true) }
-                        ?: adapter.getRemoteDevice(targetMac)
+                        ?: if (isDefaultMac) {
+                            adapter.bondedDevices
+                                ?.firstOrNull { (it.name ?: "").contains("BluetoothPrint", ignoreCase = true) }
+                                ?: adapter.getRemoteDevice(targetMac.ifBlank { BuildConfig.DEFAULT_PRINTER_MAC })
+                        } else {
+                            adapter.getRemoteDevice(targetMac)
+                        }
                 } catch (e: Exception) {
                     return@withContext PrintResult.Error("Invalid printer address ($targetMac): ${e.message}")
                 }
@@ -353,7 +360,8 @@ class Z108PrinterManager(
         // Store address
         if (settings.storeAddress.isNotBlank()) {
             out.write(sizeCommand(settings.addressSize))
-            for (line in wrapText(asciiSafe(settings.storeAddress), cols)) {
+            val addrCols = effectiveCols(cols, settings.addressSize)
+            for (line in wrapText(asciiSafe(settings.storeAddress), addrCols)) {
                 out.writeLine(line)
             }
         }
@@ -378,6 +386,9 @@ class Z108PrinterManager(
         if (settings.showSeller && receipt.seller.isNotBlank()) {
             out.writeLine("Cashier: ${asciiSafe(receipt.seller)}")
         }
+        if (receipt.deviceName.isNotBlank()) {
+            out.writeLine("Device: ${asciiSafe(receipt.deviceName)}")
+        }
         if (settings.showCustomer && receipt.customerName.isNotBlank()) {
             out.writeLine("Customer: ${asciiSafe(receipt.customerName)}")
         }
@@ -385,14 +396,17 @@ class Z108PrinterManager(
 
         // Items
         out.write(sizeCommand(settings.itemsSize))
+        val itemsCols = effectiveCols(cols, settings.itemsSize)
         for (item in receipt.items) {
             val unitTag = if (item.saleType == "Kilos") "kg" else "ctn"
             out.write(BOLD_ON)
-            out.writeLine(asciiSafe(item.name))
+            for (nameLine in wrapText(asciiSafe(item.name), itemsCols)) {
+                out.writeLine(nameLine)
+            }
             out.write(BOLD_OFF)
             val left = "  ${formatQty(item.quantity)} $unitTag x ${formatNaira(item.price, asciiSafe = true)}"
             val right = formatNaira(item.total, asciiSafe = true)
-            out.writeLine(padColumns(left, right, cols))
+            out.writeLine(padColumns(left, right, itemsCols))
         }
 
         out.write(sizeCommand(0))
@@ -406,7 +420,7 @@ class Z108PrinterManager(
 
         out.write(BOLD_ON)
         out.write(sizeCommand(settings.totalSize))
-        val totalCols = if (settings.totalSize == 2 || settings.totalSize == 3) cols / 2 else cols
+        val totalCols = effectiveCols(cols, settings.totalSize)
         out.writeLine(padColumns("TOTAL:", formatNaira(receipt.total, asciiSafe = true), totalCols))
         out.write(BOLD_OFF)
         out.write(sizeCommand(0))
@@ -432,8 +446,9 @@ class Z108PrinterManager(
         // Footer & disclaimer
         out.write(ALIGN_CENTER)
         out.write(sizeCommand(settings.footerSize))
+        val footerCols = effectiveCols(cols, settings.footerSize)
         if (settings.receiptFooter.isNotBlank()) {
-            for (line in wrapText(asciiSafe(settings.receiptFooter), cols)) {
+            for (line in wrapText(asciiSafe(settings.receiptFooter), footerCols)) {
                 out.writeLine(line)
             }
         }
@@ -465,11 +480,21 @@ class Z108PrinterManager(
         return byteArrayOf(0x1D, 0x21, n)
     }
 
+    private fun effectiveCols(baseCols: Int, sizeCode: Int): Int {
+        return if (sizeCode == 2 || sizeCode == 3) (baseCols / 2).coerceAtLeast(12) else baseCols
+    }
+
     private fun asciiSafe(text: String): String {
         return text
             .replace("\u20A6", "N") // Convert Naira symbol to ASCII 'N' for thermal printer compatibility
-            .replace("\u2014", "-")
-            .replace("\u2013", "-")
+            .replace(Regex("[\u201C\u201D\u201E\u201F]"), "\"")
+            .replace(Regex("[\u2018\u2019\u201A\u201B]"), "'")
+            .replace(Regex("[\u2013\u2014\u2212]"), "-")
+            .replace("\u2026", "...")
+            .replace("\u00A0", " ")
+            // Strip ASCII control characters (prevents ESC/GS byte injection) while preserving newlines
+            .replace(Regex("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F]"), "")
+            .replace(Regex("[^\\u0020-\\u007E\\n\\r\\t]"), "?")
     }
 
     private fun padColumns(left: String, right: String, width: Int): String {

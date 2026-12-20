@@ -106,21 +106,73 @@ export async function POST(request: Request) {
 
     const body = await request.json().catch(() => ({}));
     const itemId = typeof body?.itemId === 'string' ? body.itemId.trim() : '';
-    const itemType = body?.itemType === 'Cartons' || body?.itemType === 'Kilos' ? body.itemType : null;
+    const rawItemType = body?.itemType;
+    const itemType = rawItemType === 'Cartons' || rawItemType === 'Kilos' ? rawItemType : null;
+    const preferredCode = typeof body?.preferredCode === 'string' ? body.preferredCode.trim() : '';
+
+    if (itemId && !itemType) {
+      return NextResponse.json(
+        { success: false, message: 'itemType must be "Cartons" or "Kilos" when itemId is provided' },
+        { status: 400 }
+      );
+    }
+
+    if (itemId && !mongoose.Types.ObjectId.isValid(itemId)) {
+      return NextResponse.json(
+        { success: false, message: 'Invalid itemId' },
+        { status: 400 }
+      );
+    }
+
+    if (preferredCode && !/^[a-zA-Z0-9._-]{3,64}$/.test(preferredCode)) {
+      return NextResponse.json(
+        {
+          success: false,
+          message: 'preferredCode must be 3-64 characters (letters, digits, ., _, or -)',
+        },
+        { status: 400 }
+      );
+    }
 
     await dbConnect();
 
-    // Generate a unique EAN-13 not currently used by any Stock or Product
     let candidate = '';
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const code = generateEan13();
+    if (preferredCode) {
       const [inStock, inProduct] = await Promise.all([
-        Stock.exists({ barcode: code }),
-        Product.exists({ barcode: code }),
+        Stock.findOne(
+          itemId && itemType === 'Cartons'
+            ? { _id: { $ne: itemId }, barcode: preferredCode }
+            : { barcode: preferredCode }
+        )
+          .select('_id')
+          .lean(),
+        Product.findOne(
+          itemId && itemType === 'Kilos'
+            ? { _id: { $ne: itemId }, barcode: preferredCode }
+            : { barcode: preferredCode }
+        )
+          .select('_id')
+          .lean(),
       ]);
-      if (!inStock && !inProduct) {
-        candidate = code;
-        break;
+      if (inStock || inProduct) {
+        return NextResponse.json(
+          { success: false, message: `Barcode "${preferredCode}" is already in use` },
+          { status: 409 }
+        );
+      }
+      candidate = preferredCode;
+    } else {
+      // Generate a unique EAN-13 not currently used by any Stock or Product
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const code = generateEan13();
+        const [inStock, inProduct] = await Promise.all([
+          Stock.exists({ barcode: code }),
+          Product.exists({ barcode: code }),
+        ]);
+        if (!inStock && !inProduct) {
+          candidate = code;
+          break;
+        }
       }
     }
 
@@ -133,13 +185,6 @@ export async function POST(request: Request) {
 
     // Optionally assign immediately to an existing stock/product item
     if (itemId && itemType) {
-      if (!mongoose.Types.ObjectId.isValid(itemId)) {
-        return NextResponse.json(
-          { success: false, message: 'Invalid itemId' },
-          { status: 400 }
-        );
-      }
-
       if (itemType === 'Cartons') {
         const updated = await Stock.findByIdAndUpdate(
           itemId,
@@ -162,7 +207,13 @@ export async function POST(request: Request) {
     }
 
     return NextResponse.json({ success: true, barcode: candidate });
-  } catch {
+  } catch (error: unknown) {
+    if ((error as { code?: number })?.code === 11000) {
+      return NextResponse.json(
+        { success: false, message: 'Barcode is already in use; please retry' },
+        { status: 409 }
+      );
+    }
     return NextResponse.json(
       { success: false, message: 'Failed to generate barcode' },
       { status: 500 }

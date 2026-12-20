@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -40,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,13 +62,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.BuildConfig
 import com.gpower.pos.R
+import com.gpower.pos.data.network.FailoverApiClient
 import com.gpower.pos.ui.PosController
 import com.gpower.pos.ui.theme.GpowerAmber
 import com.gpower.pos.ui.theme.GpowerBlue
 import com.gpower.pos.ui.theme.GpowerEmerald
 import com.gpower.pos.ui.theme.GpowerNavy
 import com.gpower.pos.ui.theme.GpowerRed
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -80,6 +85,11 @@ fun LoginScreen(controller: PosController) {
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var offlineCredsReady by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        offlineCredsReady = withContext(Dispatchers.IO) { controller.hasOfflineCredentials() }
+    }
 
     // Hidden Super Admin setup dialog (only opened by long-pressing the footer version number)
     var showAdminSetup by remember { mutableStateOf(false) }
@@ -87,11 +97,13 @@ fun LoginScreen(controller: PosController) {
         mutableStateOf(servers.firstOrNull()?.url ?: "")
     }
     var adminMongoUri by remember { mutableStateOf("") }
+    var adminSetupError by remember { mutableStateOf("") }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(GpowerNavy)
+            .safeDrawingPadding()
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -165,6 +177,7 @@ fun LoginScreen(controller: PosController) {
                         }
                     },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -231,7 +244,7 @@ fun LoginScreen(controller: PosController) {
                 Text(
                     text = when {
                         activeServer.isOnline -> "Terminal Ready"
-                        controller.hasOfflineCredentials() -> "Offline Mode Ready"
+                        offlineCredsReady -> "Offline Mode Ready"
                         else -> "Connecting..."
                     },
                     color = Color(0xFFCBD5E1),
@@ -258,10 +271,15 @@ fun LoginScreen(controller: PosController) {
 
     if (showAdminSetup) {
         AlertDialog(
-            onDismissRequest = { showAdminSetup = false },
+            onDismissRequest = { showAdminSetup = false; adminSetupError = "" },
             title = { Text("Super Admin Server Override", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Text(
                         "Direct Cloud Database is ${if (controller.isDirectDbConfigured()) "configured (works even if all servers are off)" else "not configured yet"}.",
                         fontSize = 12.sp,
@@ -269,7 +287,7 @@ fun LoginScreen(controller: PosController) {
                     )
                     OutlinedTextField(
                         value = adminMongoUri,
-                        onValueChange = { adminMongoUri = it },
+                        onValueChange = { adminMongoUri = it; adminSetupError = "" },
                         label = { Text("Direct MongoDB URI (optional override)") },
                         placeholder = { Text("mongodb://... or mongodb+srv://...") },
                         singleLine = true,
@@ -277,25 +295,39 @@ fun LoginScreen(controller: PosController) {
                     )
                     OutlinedTextField(
                         value = adminServerUrl,
-                        onValueChange = { adminServerUrl = it },
+                        onValueChange = { adminServerUrl = it; adminSetupError = "" },
                         label = { Text("Backup Server URL (optional)") },
                         placeholder = { Text("https://your-store.vercel.app") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (adminSetupError.isNotBlank()) {
+                        Text(adminSetupError, color = GpowerRed, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (adminMongoUri.isNotBlank()) {
-                            controller.saveDirectMongoUriOverride(adminMongoUri)
+                        val cleanMongo = adminMongoUri.trim()
+                        val cleanServer = adminServerUrl.trim().trimEnd('/')
+                        if (cleanMongo.isNotEmpty() && !cleanMongo.startsWith("mongodb://") && !cleanMongo.startsWith("mongodb+srv://")) {
+                            adminSetupError = "MongoDB URI must start with mongodb:// or mongodb+srv://"
+                            return@Button
+                        }
+                        if (cleanServer.isNotEmpty() && !FailoverApiClient.isValidHttpUrl(cleanServer)) {
+                            adminSetupError = "Backup Server URL must start with http:// or https://"
+                            return@Button
+                        }
+                        if (cleanMongo.isNotEmpty()) {
+                            controller.saveDirectMongoUriOverride(cleanMongo)
                             adminMongoUri = ""
                         }
-                        if (adminServerUrl.isNotBlank()) {
-                            controller.addOrUpdateQuickServer(adminServerUrl)
+                        if (cleanServer.isNotEmpty()) {
+                            controller.addOrUpdateQuickServer(cleanServer)
                         }
                         scope.launch { controller.api.selectBestServer() }
+                        adminSetupError = ""
                         showAdminSetup = false
                         controller.showToast("Connection settings updated")
                     }
@@ -304,7 +336,7 @@ fun LoginScreen(controller: PosController) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAdminSetup = false }) { Text("Cancel") }
+                TextButton(onClick = { showAdminSetup = false; adminSetupError = "" }) { Text("Cancel") }
             },
         )
     }
