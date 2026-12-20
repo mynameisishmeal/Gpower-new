@@ -2,11 +2,15 @@ package com.gpower.pos.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import com.gpower.pos.BuildConfig
 import com.gpower.pos.data.model.StoreSettings
 import com.gpower.pos.data.model.UserSession
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
+import java.util.Locale
+import java.util.UUID
 
 class SessionStore(context: Context) {
     private val prefs: SharedPreferences =
@@ -15,6 +19,8 @@ class SessionStore(context: Context) {
     fun saveSession(session: UserSession) {
         val permsJson = JSONObject()
         session.permissions.forEach { (k, v) -> permsJson.put(k, v) }
+        val allowedArr = JSONArray()
+        session.allowedDeviceIds.distinct().forEach { allowedArr.put(it) }
         prefs.edit()
             .putString(KEY_USER_ID, session.id)
             .putString(KEY_EMAIL, session.email)
@@ -23,6 +29,7 @@ class SessionStore(context: Context) {
             .putString(KEY_LASTNAME, session.lastname)
             .putString(KEY_TOKEN, session.token)
             .putString(KEY_PERMISSIONS, permsJson.toString())
+            .putString(KEY_ALLOWED_DEVICES, allowedArr.toString())
             .apply()
     }
 
@@ -41,6 +48,17 @@ class SessionStore(context: Context) {
                 }
             }
         }
+        val allowedDevices = mutableListOf<String>()
+        val rawAllowed = prefs.getString(KEY_ALLOWED_DEVICES, null)
+        if (!rawAllowed.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(rawAllowed)
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i, "").trim()
+                    if (v.isNotEmpty()) allowedDevices.add(v)
+                }
+            }
+        }
         return UserSession(
             id = prefs.getString(KEY_USER_ID, "") ?: "",
             email = email,
@@ -49,6 +67,7 @@ class SessionStore(context: Context) {
             lastname = prefs.getString(KEY_LASTNAME, "") ?: "",
             token = token,
             permissions = perms,
+            allowedDeviceIds = allowedDevices,
         )
     }
 
@@ -61,8 +80,40 @@ class SessionStore(context: Context) {
             .remove(KEY_LASTNAME)
             .remove(KEY_TOKEN)
             .remove(KEY_PERMISSIONS)
+            .remove(KEY_ALLOWED_DEVICES)
             .apply()
     }
+
+    /**
+     * Stable terminal identifier (persists across logins/logouts so every sale made on this
+     * physical Z108 / Android terminal is reliably tagged to this device).
+     */
+    fun getOrCreateDeviceId(): String {
+        val existing = prefs.getString(KEY_DEVICE_ID, null)?.trim()
+        if (!existing.isNullOrEmpty() && DEVICE_ID_REGEX.matches(existing)) {
+            return existing
+        }
+        val generated = "and_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        prefs.edit().putString(KEY_DEVICE_ID, generated).apply()
+        return generated
+    }
+
+    private fun defaultDeviceName(): String {
+        val model = runCatching { Build.MODEL?.trim() }.getOrNull().orEmpty().ifBlank { "Android POS" }
+        val shortId = getOrCreateDeviceId().takeLast(4).uppercase(Locale.US)
+        return "$model ($shortId)".take(60)
+    }
+
+    var deviceName: String
+        get() = prefs.getString(KEY_DEVICE_NAME, null)?.trim()?.ifBlank { null } ?: defaultDeviceName()
+        set(value) {
+            val clean = value.trim().replace(Regex("\\s+"), " ").take(60)
+            if (clean.isNotEmpty()) {
+                prefs.edit().putString(KEY_DEVICE_NAME, clean).apply()
+            }
+        }
+
+    val deviceType: String = "android"
 
     var activeServerUrl: String
         get() = prefs.getString(KEY_ACTIVE_SERVER, "") ?: ""
@@ -173,6 +224,10 @@ class SessionStore(context: Context) {
         private const val KEY_LASTNAME = "user_lastname"
         private const val KEY_TOKEN = "jwt_token"
         private const val KEY_PERMISSIONS = "user_permissions"
+        private const val KEY_ALLOWED_DEVICES = "user_allowed_devices"
+        private const val KEY_DEVICE_ID = "pos_device_id"
+        private const val KEY_DEVICE_NAME = "pos_device_name"
+        private val DEVICE_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,64}$")
         private const val KEY_ACTIVE_SERVER = "active_server_url"
         private const val KEY_DIRECT_DB_ENABLED = "direct_db_enabled"
         private const val KEY_MONGO_URI_OVERRIDE = "mongo_uri_override"

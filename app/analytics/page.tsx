@@ -103,6 +103,11 @@ interface FilterOptions {
 }
 
 interface AnalyticsStats {
+  scope?: {
+    label: string;
+    canViewAllDevices: boolean;
+    canViewOthers: boolean;
+  };
   totalSales: number;
   todaySales: number;
   totalDiscount: number;
@@ -145,6 +150,8 @@ interface AnalyticsFilters {
   paymentmethod: string;
   product: string;
   customerId: string;
+  deviceId: string;
+  sellerScope: '' | 'mine';
   groupBy: GroupByOption;
   topCount: number;
   topMetric: TopMetricOption;
@@ -177,6 +184,8 @@ function createDefaultFilters(): AnalyticsFilters {
     paymentmethod: '',
     product: '',
     customerId: '',
+    deviceId: '',
+    sellerScope: '',
     groupBy: 'auto',
     topCount: 10,
     topMetric: 'revenue',
@@ -244,10 +253,49 @@ export default function AnalyticsPage() {
     products: [],
     customers: [],
   });
+  const [deviceOptions, setDeviceOptions] = useState<
+    Array<{ deviceId: string; name: string; isCurrent: boolean }>
+  >([]);
+  const [deviceAccess, setDeviceAccess] = useState({
+    canViewAllDevices: false,
+    canViewOthers: true,
+  });
   const optionsLoadedRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    let active = true;
+
+    const fetchDevices = async () => {
+      try {
+        const res = await fetch('/api/devices/list', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        if (!active || !Array.isArray(data.devices)) return;
+        setDeviceOptions(
+          data.devices.map((d: { deviceId: string; name: string; isCurrent?: boolean }) => ({
+            deviceId: d.deviceId,
+            name: d.name,
+            isCurrent: Boolean(d.isCurrent),
+          }))
+        );
+        setDeviceAccess({
+          canViewAllDevices: Boolean(data.canViewAllDevices),
+          canViewOthers: data.canViewOthers !== false,
+        });
+      } catch {
+        // optional dropdown; analytics still runs with default server scope
+      }
+    };
+
+    void fetchDevices();
+    return () => {
+      active = false;
+    };
+  }, [isAuthorized]);
 
   useEffect(() => {
     if (!isAuthorized) return;
@@ -276,6 +324,8 @@ export default function AnalyticsPage() {
         if (filters.paymentmethod) params.set('paymentmethod', filters.paymentmethod);
         if (filters.product) params.set('product', filters.product);
         if (filters.customerId) params.set('customerId', filters.customerId);
+        if (filters.deviceId) params.set('deviceId', filters.deviceId);
+        if (filters.sellerScope === 'mine') params.set('scope', 'mine');
         params.set('groupBy', filters.groupBy);
         params.set('top', String(filters.topCount));
         params.set('topMetric', filters.topMetric);
@@ -403,6 +453,26 @@ export default function AnalyticsPage() {
 
   const activeFilterChips = useMemo(() => {
     const chips: Array<{ key: string; label: string; onClear: () => void }> = [];
+    if (filters.deviceId) {
+      const devLabel =
+        filters.deviceId === 'all'
+          ? 'All permitted devices'
+          : filters.deviceId === 'current'
+          ? 'This device'
+          : deviceOptions.find((d) => d.deviceId === filters.deviceId)?.name || filters.deviceId;
+      chips.push({
+        key: 'deviceId',
+        label: `Device: ${devLabel}`,
+        onClear: () => setFilters((prev) => ({ ...prev, deviceId: '' })),
+      });
+    }
+    if (filters.sellerScope === 'mine') {
+      chips.push({
+        key: 'sellerScope',
+        label: 'Scope: Only my sales',
+        onClear: () => setFilters((prev) => ({ ...prev, sellerScope: '' })),
+      });
+    }
     if (filters.seller) {
       chips.push({
         key: 'seller',
@@ -446,7 +516,7 @@ export default function AnalyticsPage() {
       });
     }
     return chips;
-  }, [filters, selectedCustomerName]);
+  }, [filters, selectedCustomerName, deviceOptions]);
 
   const hasDimensionFilters = Boolean(
     filters.seller || filters.saletype !== 'all' || filters.product || filters.customerId
@@ -584,6 +654,58 @@ export default function AnalyticsPage() {
                 </button>
               );
             })}
+          </div>
+
+          {/* Device & Seller Scope Row */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+            <div>
+              <label className="block text-xs font-semibold text-gray-600 mb-1">Device</label>
+              <select
+                value={filters.deviceId}
+                onChange={(e) => setFilters((prev) => ({ ...prev, deviceId: e.target.value }))}
+                className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm bg-white"
+              >
+                <option value="">
+                  {deviceAccess.canViewAllDevices ? 'All devices' : 'This device'}
+                </option>
+                {!deviceAccess.canViewAllDevices && deviceOptions.length > 1 && (
+                  <option value="all">All my permitted devices</option>
+                )}
+                {deviceAccess.canViewAllDevices && (
+                  <option value="current">This device only</option>
+                )}
+                {deviceOptions.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>
+                    {d.name}
+                    {d.isCurrent ? ' (this device)' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-gray-600 mb-1">Whose sales</label>
+              <select
+                value={deviceAccess.canViewOthers ? filters.sellerScope : 'mine'}
+                disabled={!deviceAccess.canViewOthers}
+                onChange={(e) =>
+                  setFilters((prev) => ({
+                    ...prev,
+                    sellerScope: e.target.value === 'mine' ? 'mine' : '',
+                  }))
+                }
+                className="w-full px-3 py-2.5 border border-gray-300 rounded-lg text-sm bg-white"
+              >
+                <option value="">All sellers on selected device(s)</option>
+                <option value="mine">Only my sales</option>
+              </select>
+            </div>
+            <div className="flex items-end">
+              {stats.scope?.label && (
+                <span className="inline-flex items-center rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-1.5 text-xs font-semibold">
+                  Showing: {stats.scope.label}
+                </span>
+              )}
+            </div>
           </div>
 
           {/* Custom Date Range + Granularity Row */}

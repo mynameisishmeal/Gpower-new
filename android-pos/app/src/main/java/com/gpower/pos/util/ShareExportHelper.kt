@@ -25,7 +25,7 @@ object ShareExportHelper {
     fun exportSalesCsv(context: Context, rows: List<SaleHistoryRow>, filenameTag: String): Boolean {
         return runCatching {
             val sb = StringBuilder()
-            sb.appendLine("SaleNo,Date,Time,Product,Type,Price,Quantity,Total,Payment,Seller,Customer,Discount")
+            sb.appendLine("SaleNo,Date,Time,Product,Type,Price,Quantity,Total,Payment,Seller,Device,Customer,Discount")
             for (r in rows) {
                 sb.appendLine(
                     listOf(
@@ -39,6 +39,7 @@ object ShareExportHelper {
                         r.productTotal,
                         r.paymentMethod,
                         r.seller,
+                        r.deviceName,
                         r.customerName,
                         r.discount,
                     ).joinToString(",") { csvCell(it) }
@@ -53,6 +54,9 @@ object ShareExportHelper {
             val sb = StringBuilder()
             sb.appendLine("Gpower CRM Analytics Report")
             sb.appendLine("Period,${csvCell(summary.periodLabel)}")
+            if (summary.scopeLabel.isNotBlank()) {
+                sb.appendLine("Scope,${csvCell(summary.scopeLabel)}")
+            }
             sb.appendLine("Revenue,${summary.revenue}")
             sb.appendLine("Expenses,${summary.expenses}")
             sb.appendLine("Net Profit,${summary.netProfit}")
@@ -111,6 +115,7 @@ object ShareExportHelper {
             appendLine(if (first.saleNo > 0) "Receipt #${first.saleNo}" else "Offline Receipt")
             if (settings.showDateTime) appendLine("Date: ${first.saleDate} ${first.saleTime}".trim())
             if (settings.showSeller && first.seller.isNotBlank()) appendLine("Cashier: ${first.seller}")
+            if (first.deviceName.isNotBlank()) appendLine("Device: ${first.deviceName}")
             if (settings.showCustomer && first.customerName.isNotBlank()) appendLine("Customer: ${first.customerName}")
             appendLine("----------------------------")
             items.forEach { (name, qty, amt) ->

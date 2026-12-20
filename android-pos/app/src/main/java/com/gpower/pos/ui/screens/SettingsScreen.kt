@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Contactless
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Person
@@ -83,7 +84,10 @@ fun SettingsScreen(
     val pairedPrinters by controller.pairedPrinters.collectAsState()
     val bluetoothGranted by controller.bluetoothGranted.collectAsState()
     val updateState by controller.updateState.collectAsState()
+    val currentDeviceName by controller.currentDeviceName.collectAsState()
     val busy by controller.busy.collectAsState()
+
+    var terminalNameDraft by remember(currentDeviceName) { mutableStateOf(currentDeviceName) }
 
     // Self-service Profile & Password states (All signed-in users)
     var pFirstName by remember(session?.id) { mutableStateOf(session?.firstname ?: "") }
@@ -240,6 +244,65 @@ fun SettingsScreen(
                     Icon(Icons.Default.Save, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
                     Text(if (busy) "Saving..." else "Update My Profile")
+                }
+            }
+        }
+
+        // ---- This POS Terminal Identity ----
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Devices, contentDescription = null, tint = GpowerBlue)
+                    Spacer(Modifier.width(8.dp))
+                    Text("This Terminal / Device", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = GpowerNavy)
+                }
+                Text(
+                    text = "Every sale completed on this device is tagged with its name & ID for device-level tracking.",
+                    fontSize = 12.sp,
+                    color = Color(0xFF64748B),
+                )
+                Text(
+                    text = "Name: $currentDeviceName • Type: Android POS",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = GpowerNavy,
+                )
+                Text(
+                    text = "Device ID: ${controller.currentDeviceId}",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = Color(0xFF64748B),
+                )
+                if (session?.isSuperAdmin == true) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = terminalNameDraft,
+                            onValueChange = { terminalNameDraft = it },
+                            label = { Text("Rename This Terminal (e.g. Counter 1 Z108)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            enabled = !busy && terminalNameDraft.trim().isNotEmpty() && terminalNameDraft.trim() != currentDeviceName,
+                            onClick = {
+                                controller.renameDevice(controller.currentDeviceId, terminalNameDraft)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = GpowerBlue),
+                        ) {
+                            Text("Save")
+                        }
+                    }
                 }
             }
         }

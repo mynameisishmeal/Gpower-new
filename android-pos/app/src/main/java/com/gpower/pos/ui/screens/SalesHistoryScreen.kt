@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Print
@@ -89,6 +90,9 @@ fun SalesHistoryScreen(controller: PosController) {
     val session by controller.session.collectAsState()
     val storeSettings by controller.storeSettings.collectAsState()
     val isPrinting by controller.isPrinting.collectAsState()
+    val devices by controller.devices.collectAsState()
+    val currentDeviceName by controller.currentDeviceName.collectAsState()
+    val salesScopeLabel by controller.salesScopeLabel.collectAsState()
 
     var activeTab by remember { mutableStateOf("sales") } // sales | offline
     var datePreset by remember { mutableStateOf("today") } // today | yesterday | 7d | 30d | month | custom
@@ -98,13 +102,29 @@ fun SalesHistoryScreen(controller: PosController) {
     var paymentFilter by remember { mutableStateOf("all") }
     var saleTypeFilter by remember { mutableStateOf("all") }
     var sellerFilter by remember { mutableStateOf("all") }
+    var deviceFilter by remember { mutableStateOf("") } // "" default | "all" | "current" | <deviceId>
+    var sellerScope by remember { mutableStateOf("") } // "" all sellers | "mine"
     var showSellerPicker by remember { mutableStateOf(false) }
+    var showDevicePicker by remember { mutableStateOf(false) }
 
     var previewReceiptRows by remember { mutableStateOf<List<SaleHistoryRow>?>(null) }
     var deleteConfirmSharedId by remember { mutableStateOf<Pair<String, Int>?>(null) }
 
     val canManageReceipts = session?.hasPermission("canManageReceipts") == true
     val canReprint = session?.hasPermission("canReprint") == true
+    val canViewAllDevices = session?.canViewAllDevices == true
+    val canViewOthers = session?.canViewOthersSales != false
+
+    val activeDeviceChipLabel = when (deviceFilter) {
+        "" -> if (canViewAllDevices) "All Devices" else "This Device"
+        "all" -> if (canViewAllDevices) "All Devices" else "All Permitted"
+        "current" -> "This Device"
+        else -> devices.firstOrNull { it.deviceId == deviceFilter }?.name ?: "Selected Device"
+    }
+
+    LaunchedEffect(Unit) {
+        controller.loadDevices()
+    }
 
     fun buildDateList(): List<String> {
         val cal = Calendar.getInstance()
@@ -130,10 +150,12 @@ fun SalesHistoryScreen(controller: PosController) {
             saleTypeFilter = saleTypeFilter,
             sellerFilter = sellerFilter,
             search = search,
+            deviceFilter = deviceFilter,
+            sellerScope = sellerScope,
         )
     }
 
-    LaunchedEffect(datePreset, customStart, customEnd, paymentFilter, saleTypeFilter, sellerFilter) {
+    LaunchedEffect(datePreset, customStart, customEnd, paymentFilter, saleTypeFilter, sellerFilter, deviceFilter, sellerScope) {
         if (activeTab == "sales") reload()
     }
 
@@ -244,6 +266,29 @@ fun SalesHistoryScreen(controller: PosController) {
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    FilterChip(
+                        selected = deviceFilter.isNotEmpty(),
+                        onClick = { showDevicePicker = true },
+                        leadingIcon = { Icon(Icons.Default.Devices, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                        label = { Text(activeDeviceChipLabel, fontSize = 11.sp) },
+                    )
+                    FilterChip(
+                        selected = canViewOthers && sellerScope != "mine",
+                        enabled = canViewOthers,
+                        onClick = { sellerScope = "" },
+                        label = { Text("All Sellers", fontSize = 11.sp) },
+                    )
+                    FilterChip(
+                        selected = !canViewOthers || sellerScope == "mine",
+                        onClick = { sellerScope = "mine" },
+                        label = { Text("My Sales", fontSize = 11.sp) },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     listOf("all" to "All Pay", "cash" to "Cash", "transfer" to "Transfer", "card" to "Card", "credit" to "Credit").forEach { (k, label) ->
                         FilterChip(
                             selected = paymentFilter == k,
@@ -295,12 +340,22 @@ fun SalesHistoryScreen(controller: PosController) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = if (datePreset == "custom") "$customStart – $customEnd" else "Filter: ${datePreset.uppercase()}",
-                        fontSize = 12.sp,
-                        color = Color(0xFF64748B),
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (datePreset == "custom") "$customStart – $customEnd" else "Filter: ${datePreset.uppercase()}",
+                            fontSize = 12.sp,
+                            color = Color(0xFF64748B),
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (salesScopeLabel.isNotBlank()) {
+                            Text(
+                                text = "Showing: $salesScopeLabel",
+                                fontSize = 11.sp,
+                                color = Color(0xFF4338CA),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                     Text(
                         text = "Total: ${formatNaira(filteredTotal)}",
                         fontWeight = FontWeight.ExtraBold,
@@ -382,6 +437,9 @@ fun SalesHistoryScreen(controller: PosController) {
                                         )
                                         if (first.seller.isNotBlank()) {
                                             Text("Cashier: ${first.seller}", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                                        }
+                                        if (first.deviceName.isNotBlank()) {
+                                            Text("Device: ${first.deviceName}", fontSize = 11.sp, color = Color(0xFF6366F1))
                                         }
                                         if (first.customerName.isNotBlank()) {
                                             Text("Customer: ${first.customerName}", fontSize = 12.sp, color = GpowerBlue)
@@ -563,6 +621,113 @@ fun SalesHistoryScreen(controller: PosController) {
             },
             dismissButton = {
                 TextButton(onClick = { previewReceiptRows = null }) { Text("Close") }
+            },
+        )
+    }
+
+    // ---- Device Picker Dialog ----
+    if (showDevicePicker) {
+        AlertDialog(
+            onDismissRequest = { showDevicePicker = false },
+            title = { Text("Filter by Device", fontWeight = FontWeight.Bold) },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (canViewAllDevices) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (deviceFilter == "" || deviceFilter == "all") Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        deviceFilter = ""
+                                        showDevicePicker = false
+                                    },
+                            ) {
+                                Text("All Devices", fontWeight = FontWeight.Bold, color = GpowerBlue, modifier = Modifier.padding(10.dp))
+                            }
+                        }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (deviceFilter == "current") Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        deviceFilter = "current"
+                                        showDevicePicker = false
+                                    },
+                            ) {
+                                Text("This Device Only ($currentDeviceName)", fontSize = 13.sp, color = GpowerNavy, modifier = Modifier.padding(10.dp))
+                            }
+                        }
+                    } else {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (deviceFilter == "" || deviceFilter == "current") Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        deviceFilter = ""
+                                        showDevicePicker = false
+                                    },
+                            ) {
+                                Text("This Device ($currentDeviceName)", fontWeight = FontWeight.Bold, color = GpowerBlue, modifier = Modifier.padding(10.dp))
+                            }
+                        }
+                        if (devices.size > 1) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (deviceFilter == "all") Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            deviceFilter = "all"
+                                            showDevicePicker = false
+                                        },
+                                ) {
+                                    Text("All My Permitted Devices (${devices.size})", fontSize = 13.sp, color = GpowerNavy, modifier = Modifier.padding(10.dp))
+                                }
+                            }
+                        }
+                    }
+                    items(devices, key = { it.deviceId }) { d ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (deviceFilter == d.deviceId) Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    deviceFilter = d.deviceId
+                                    showDevicePicker = false
+                                },
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = d.name + if (d.isCurrent) " (This Device)" else "",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = GpowerNavy,
+                                )
+                                Text(
+                                    text = "${d.type.uppercase()} • ${d.lastSellerEmail.ifBlank { d.deviceId }}",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF64748B),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDevicePicker = false }) { Text("Close") }
             },
         )
     }

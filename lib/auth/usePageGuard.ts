@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
+import { bindDeviceIfNeeded } from '@/lib/deviceClient';
 
 interface PageGuardOptions {
   requiredRole?: 'sadmin' | 'admin' | 'worker';
@@ -17,6 +18,7 @@ interface GuardUser {
   firstname?: string;
   lastname?: string;
   permissions?: Record<string, boolean>;
+  device?: { deviceId?: string };
 }
 
 const ROLE_LEVEL: Record<string, number> = {
@@ -197,6 +199,9 @@ export function usePageGuard(options: PageGuardOptions = {}) {
         setCurrentUser(updated);
         setRole(updated.role || '');
         setPermissions(updated.permissions || {});
+
+        // Re-bind legacy sessions to this device so every sale is tagged by seller + device
+        void bindDeviceIfNeeded(freshUser.device?.deviceId);
 
         const freshAllowed = evaluatePermission(updated);
         setIsAuthorized(freshAllowed);

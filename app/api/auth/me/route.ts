@@ -10,9 +10,14 @@ export async function GET() {
     return auth.response!;
   }
 
-  return NextResponse.json(auth.user, {
-    headers: {
-      'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-    },
-  });
+  const userPlain = JSON.parse(JSON.stringify(auth.user)) as Record<string, unknown>;
+
+  return NextResponse.json(
+    { ...userPlain, device: auth.device },
+    {
+      headers: {
+        'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+      },
+    }
+  );
 }

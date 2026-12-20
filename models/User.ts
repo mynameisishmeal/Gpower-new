@@ -34,7 +34,11 @@ const UserSchema = new Schema<IUser>({
     canManageUsers: { type: Boolean, default: false },
     canManagePrinters: { type: Boolean, default: true },
     canViewSettings: { type: Boolean, default: true },
+    canViewAllDevices: { type: Boolean, default: false },
+    canViewOthersSales: { type: Boolean, default: true },
   },
+  // Extra devices (besides their own) whose sales this user may view — assigned by Super Admin
+  allowedDeviceIds: { type: [String], default: [] },
   city: { type: String },
   birthday: { type: Number },
   birthmonth: { type: Number },

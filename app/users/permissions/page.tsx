@@ -20,6 +20,7 @@ import {
   Lock,
   UserCheck,
   Loader2,
+  Smartphone,
 } from 'lucide-react';
 
 interface UserPermissions {
@@ -38,6 +39,8 @@ interface UserPermissions {
   canManageUsers?: boolean;
   canManagePrinters?: boolean;
   canViewSettings?: boolean;
+  canViewAllDevices?: boolean;
+  canViewOthersSales?: boolean;
 }
 
 interface ManagedUser {
@@ -47,6 +50,15 @@ interface ManagedUser {
   email?: string;
   role: string;
   permissions?: UserPermissions;
+  allowedDeviceIds?: string[];
+}
+
+interface DeviceRow {
+  deviceId: string;
+  name: string;
+  type: string;
+  lastSeenAt?: string;
+  lastSellerEmail?: string;
 }
 
 const DEFAULT_PERMISSIONS: UserPermissions = {
@@ -65,6 +77,8 @@ const DEFAULT_PERMISSIONS: UserPermissions = {
   canManageUsers: false,
   canManagePrinters: true,
   canViewSettings: true,
+  canViewAllDevices: false,
+  canViewOthersSales: true,
 };
 
 export default function PermissionsPage() {
@@ -80,9 +94,13 @@ export default function PermissionsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [devices, setDevices] = useState<DeviceRow[]>([]);
+  const [allowedDeviceIds, setAllowedDeviceIds] = useState<string[]>([]);
+  const [deviceNameDrafts, setDeviceNameDrafts] = useState<Record<string, string>>({});
 
   const handleUserSelect = useCallback((user: ManagedUser) => {
     setSelectedUser(user);
+    setAllowedDeviceIds(Array.isArray(user.allowedDeviceIds) ? user.allowedDeviceIds : []);
     setPermissions({
       ...DEFAULT_PERMISSIONS,
       ...(user.permissions || {}),
@@ -125,6 +143,58 @@ export default function PermissionsPage() {
     };
   }, [isAuthorized, handleUserSelect, showToast]);
 
+  useEffect(() => {
+    if (!isAuthorized) return;
+    let active = true;
+    const loadDevices = async () => {
+      try {
+        const res = await fetch('/api/devices/list', { cache: 'no-store' });
+        const data = await res.json().catch(() => ({}));
+        if (active && res.ok && Array.isArray(data.devices)) {
+          setDevices(data.devices as DeviceRow[]);
+        }
+      } catch {
+        // device list is optional for the rest of the permissions form
+      }
+    };
+    void loadDevices();
+    return () => {
+      active = false;
+    };
+  }, [isAuthorized]);
+
+  const toggleDeviceAccess = (deviceId: string) => {
+    setAllowedDeviceIds((prev) =>
+      prev.includes(deviceId) ? prev.filter((id) => id !== deviceId) : [...prev, deviceId]
+    );
+  };
+
+  const renameDevice = async (deviceId: string) => {
+    const name = (deviceNameDrafts[deviceId] || '').trim();
+    if (!name) return;
+    try {
+      const res = await fetch('/api/devices/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId, name }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setDevices((prev) => prev.map((d) => (d.deviceId === deviceId ? { ...d, name } : d)));
+        setDeviceNameDrafts((prev) => {
+          const next = { ...prev };
+          delete next[deviceId];
+          return next;
+        });
+        showToast('Device renamed', 'success');
+      } else {
+        showToast(data.message || 'Failed to rename device', 'error');
+      }
+    } catch {
+      showToast('Network error renaming device', 'error');
+    }
+  };
+
   const togglePermission = (key: keyof UserPermissions) => {
     setPermissions((prev) => ({
       ...prev,
@@ -155,6 +225,8 @@ export default function PermissionsPage() {
         canManageUsers: false,
         canManagePrinters: true,
         canViewSettings: true,
+        canViewAllDevices: false,
+        canViewOthersSales: true,
       });
       showToast('Applied Store Manager Preset', 'success');
     } else if (presetType === 'all') {
@@ -174,6 +246,8 @@ export default function PermissionsPage() {
         canManageUsers: true,
         canManagePrinters: true,
         canViewSettings: true,
+        canViewAllDevices: true,
+        canViewOthersSales: true,
       });
       showToast('Granted Access to All Pages', 'success');
     } else {
@@ -193,6 +267,8 @@ export default function PermissionsPage() {
         canManageUsers: false,
         canManagePrinters: false,
         canViewSettings: false,
+        canViewAllDevices: false,
+        canViewOthersSales: false,
       });
       showToast('Revoked Access to All Pages', 'warning');
     }
@@ -204,6 +280,7 @@ export default function PermissionsPage() {
     const targetId = selectedUser._id;
     const targetName = selectedUser.firstname || selectedUser.email || 'user';
     const snapshotPermissions = { ...permissions };
+    const snapshotDeviceIds = [...allowedDeviceIds];
 
     setSaving(true);
     try {
@@ -213,6 +290,7 @@ export default function PermissionsPage() {
         body: JSON.stringify({
           userId: targetId,
           permissions: snapshotPermissions,
+          allowedDeviceIds: snapshotDeviceIds,
         }),
       });
 
@@ -221,11 +299,17 @@ export default function PermissionsPage() {
       if (res.ok && data.success) {
         showToast(`Permissions updated for ${targetName}!`, 'success');
         setUsers((prev) =>
-          prev.map((u) => (u._id === targetId ? { ...u, permissions: snapshotPermissions } : u))
+          prev.map((u) =>
+            u._id === targetId
+              ? { ...u, permissions: snapshotPermissions, allowedDeviceIds: snapshotDeviceIds }
+              : u
+          )
         );
         // Only update selectedUser if the admin hasn't switched to another user mid-save
         setSelectedUser((prev) =>
-          prev && prev._id === targetId ? { ...prev, permissions: snapshotPermissions } : prev
+          prev && prev._id === targetId
+            ? { ...prev, permissions: snapshotPermissions, allowedDeviceIds: snapshotDeviceIds }
+            : prev
         );
       } else {
         showToast(data.message || data.error || 'Failed to update permissions', 'error');
@@ -542,6 +626,97 @@ export default function PermissionsPage() {
                           onChange={() => togglePermission('canViewAnalytics')}
                         />
                       </div>
+                    </div>
+
+                    <div className="rounded-xl border border-cyan-200/80 bg-cyan-50/20 p-4">
+                      <div className="flex items-center gap-2 mb-1">
+                        <Smartphone className="w-4 h-4 text-cyan-600" />
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Device &amp; Sales Visibility
+                        </h3>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mb-3">
+                        Every sale is tagged with its seller and the device it was made on. By default a
+                        user only sees sales made on their own device. Super Admins always see everything.
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                        <ToggleItem
+                          title="See sales from ALL devices"
+                          desc="Bird's-eye view across every desktop, web, and Android device"
+                          checked={!!permissions.canViewAllDevices}
+                          onChange={() => togglePermission('canViewAllDevices')}
+                        />
+                        <ToggleItem
+                          title="See other sellers' sales"
+                          desc="Off = this user only sees sales they made themselves"
+                          checked={permissions.canViewOthersSales !== false}
+                          onChange={() => togglePermission('canViewOthersSales')}
+                        />
+                      </div>
+
+                      {!permissions.canViewAllDevices && (
+                        <div>
+                          <p className="text-xs font-semibold text-slate-700 mb-2">
+                            Extra devices this user may view (besides their own)
+                          </p>
+                          {devices.length === 0 ? (
+                            <p className="text-xs text-slate-400">
+                              No devices registered yet. Devices appear here after someone signs in on them.
+                            </p>
+                          ) : (
+                            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                              {devices.map((d) => {
+                                const checked = allowedDeviceIds.includes(d.deviceId);
+                                const draft = deviceNameDrafts[d.deviceId];
+                                return (
+                                  <div
+                                    key={d.deviceId}
+                                    className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded-lg px-3 py-2"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleDeviceAccess(d.deviceId)}
+                                      className="h-4 w-4 cursor-pointer"
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-xs font-semibold text-slate-900 truncate">
+                                        {d.name}{' '}
+                                        <span className="text-[10px] font-medium text-slate-400 uppercase">
+                                          {d.type}
+                                        </span>
+                                      </p>
+                                      <p className="text-[10px] text-slate-500 truncate">
+                                        Last seller: {d.lastSellerEmail || '—'}
+                                      </p>
+                                    </div>
+                                    <input
+                                      type="text"
+                                      value={draft ?? ''}
+                                      placeholder="Rename…"
+                                      onChange={(e) =>
+                                        setDeviceNameDrafts((prev) => ({
+                                          ...prev,
+                                          [d.deviceId]: e.target.value,
+                                        }))
+                                      }
+                                      className="w-28 px-2 py-1 text-xs border border-slate-200 rounded-md"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => void renameDevice(d.deviceId)}
+                                      disabled={!draft?.trim()}
+                                      className="text-xs px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 disabled:opacity-40"
+                                    >
+                                      Save name
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className="rounded-xl border border-rose-200/80 bg-rose-50/20 p-4">

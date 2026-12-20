@@ -8,6 +8,7 @@ import Expense from '@/models/Expense';
 import User from '@/models/User';
 import Settings from '@/models/Settings';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
+import { resolveSalesScope } from '@/lib/auth/salesScope';
 import {
   enumerateDateKeysDMY,
   formatDateDMY,
@@ -166,6 +167,15 @@ export async function GET(request: Request) {
     }
 
     const { searchParams } = new URL(request.url);
+    const { scope, error: scopeError } = resolveSalesScope(auth, {
+      deviceParam: searchParams.get('deviceId'),
+      scopeParam: searchParams.get('scope'),
+    });
+    if (scopeError || !scope) {
+      return scopeError!;
+    }
+    const scopeMatch: Record<string, unknown> =
+      scope.clauses.length > 0 ? { $and: scope.clauses } : {};
     const presetParam = searchParams.get('preset');
     const startParam = searchParams.get('startDate');
     const endParam = searchParams.get('endDate');
@@ -226,8 +236,8 @@ export async function GET(request: Request) {
 
     const todayStr = formatDateDMY(new Date());
 
-    // Build shared non-date sales filter
-    const baseSalesFilter: Record<string, unknown> = {};
+    // Build shared non-date sales filter (always constrained by the viewer's device/seller scope)
+    const baseSalesFilter: Record<string, unknown> = { ...scopeMatch };
     if (seller) baseSalesFilter.seller = seller;
     if (saletype && saletype !== 'all') baseSalesFilter.saletype = saletype;
     if (paymentmethod && paymentmethod !== 'all') baseSalesFilter.paymentmethod = paymentmethod;
@@ -316,7 +326,7 @@ export async function GET(request: Request) {
           ])
         : Promise.resolve([]),
       Sales.aggregate([
-        { $match: { saledate: todayStr } },
+        { $match: { saledate: todayStr, ...scopeMatch } },
         { $group: { _id: null, todaySales: { $sum: amountExpr } } },
       ]),
       Sales.aggregate([
@@ -581,8 +591,10 @@ export async function GET(request: Request) {
     if (includeOptions) {
       const [userDocs, distinctSellers, stockDocs, productDocs, distinctProducts, customerDocs] =
         await Promise.all([
-          User.find({}).select('email').sort({ email: 1 }).lean(),
-          Sales.distinct('seller'),
+          scope.isSuperAdmin
+            ? User.find({}).select('email').sort({ email: 1 }).lean()
+            : Promise.resolve([] as Array<{ email?: string }>),
+          Sales.distinct('seller', scopeMatch),
           Stock.find({}).select('stockname').lean(),
           Product.find({}).select('productname').lean(),
           Sales.distinct('productname'),
@@ -627,6 +639,11 @@ export async function GET(request: Request) {
     return NextResponse.json({
       success: true,
       data: {
+        scope: {
+          label: scope.label,
+          canViewAllDevices: scope.canViewAllDevices,
+          canViewOthers: scope.canViewOthers,
+        },
         totalSales,
         todaySales: roundCurrency(todayAgg[0]?.todaySales || 0),
         totalDiscount,

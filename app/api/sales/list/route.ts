@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import dbConnect from '@/lib/mongodb';
 import Sales from '@/models/Sales';
 import { checkAnyServerPermission } from '@/lib/auth/serverAuth';
+import { applyScope, resolveSalesScope } from '@/lib/auth/salesScope';
 import {
   enumerateDateKeysDMY,
   escapeRegex,
@@ -34,6 +35,14 @@ export async function GET(request: Request) {
     const paymentmethod = searchParams.get('paymentmethod');
     const customerId = searchParams.get('customerId');
     const search = (searchParams.get('search') || '').trim();
+
+    const { scope, error: scopeError } = resolveSalesScope(auth, {
+      deviceParam: searchParams.get('deviceId'),
+      scopeParam: searchParams.get('scope'),
+    });
+    if (scopeError || !scope) {
+      return scopeError!;
+    }
 
     // Clamp pagination safely
     const parsedPage = parseInt(searchParams.get('page') || '1', 10);
@@ -93,10 +102,12 @@ export async function GET(request: Request) {
       }
     }
 
+    const scopedQuery = applyScope(query, scope);
+
     const [total, totalAmountResult, sales] = await Promise.all([
-      Sales.countDocuments(query),
+      Sales.countDocuments(scopedQuery),
       Sales.aggregate([
-        { $match: query },
+        { $match: scopedQuery },
         {
           $group: {
             _id: null,
@@ -108,7 +119,7 @@ export async function GET(request: Request) {
           },
         },
       ]),
-      Sales.find(query)
+      Sales.find(scopedQuery)
         .sort({ sale_no: -1, _id: -1 })
         .skip(skip)
         .limit(limit)
@@ -120,6 +131,12 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       sales,
+      scope: {
+        label: scope.label,
+        currentDeviceId: scope.currentDeviceId,
+        canViewAllDevices: scope.canViewAllDevices,
+        canViewOthers: scope.canViewOthers,
+      },
       pagination: {
         total,
         page,

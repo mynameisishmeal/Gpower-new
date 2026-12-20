@@ -7,6 +7,15 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToLong
 
+data class DeviceRecord(
+    val deviceId: String,
+    val name: String,
+    val type: String = "android", // android | desktop | web
+    val lastSellerEmail: String = "",
+    val lastSeenAt: Long = 0L,
+    val isCurrent: Boolean = false,
+)
+
 data class UserSession(
     val id: String,
     val email: String,
@@ -15,6 +24,7 @@ data class UserSession(
     val lastname: String = "",
     val token: String,
     val permissions: Map<String, Boolean> = emptyMap(),
+    val allowedDeviceIds: List<String> = emptyList(),
 ) {
     val displayName: String
         get() = listOf(firstname, lastname).filter { it.isNotBlank() }.joinToString(" ").ifBlank { email }
@@ -24,6 +34,12 @@ data class UserSession(
             val r = role.trim().lowercase(Locale.US)
             return r == "sadmin" || r == "super admin"
         }
+
+    val canViewAllDevices: Boolean
+        get() = isSuperAdmin || permissions["canViewAllDevices"] == true
+
+    val canViewOthersSales: Boolean
+        get() = isSuperAdmin || permissions["canViewOthersSales"] != false
 
     fun hasPermission(key: String): Boolean = isSuperAdmin || permissions[key] == true
 }
@@ -124,6 +140,9 @@ data class SaleHistoryRow(
     val saleTime: String,
     val customerName: String,
     val discount: Double = 0.0,
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val deviceType: String = "",
 )
 
 data class StoreSettings(
@@ -192,6 +211,7 @@ data class StaffUser(
     val phonenumber: String = "",
     val role: String = "worker",
     val permissions: Map<String, Boolean> = emptyMap(),
+    val allowedDeviceIds: List<String> = emptyList(),
 ) {
     val displayName: String
         get() = listOf(firstname, lastname).filter { it.isNotBlank() }.joinToString(" ").ifBlank { email }
@@ -229,6 +249,7 @@ data class TrendPointStat(
 )
 
 data class DashboardStats(
+    val scopeLabel: String = "",
     val todayRevenue: Double = 0.0,
     val todayReceiptCount: Int = 0,
     val todayExpenses: Double = 0.0,
@@ -241,6 +262,7 @@ data class DashboardStats(
 )
 
 data class AnalyticsSummary(
+    val scopeLabel: String = "",
     val periodLabel: String = "Today",
     val revenue: Double = 0.0,
     val expenses: Double = 0.0,
@@ -275,6 +297,8 @@ val ALL_PERMISSIONS_META: List<Pair<String, String>> = listOf(
     "canManageUsers" to "Manage Users & Permissions",
     "canManagePrinters" to "Manage Printers",
     "canViewSettings" to "View Settings",
+    "canViewAllDevices" to "See Sales From All Devices",
+    "canViewOthersSales" to "See Other Sellers' Sales",
 )
 
 val EXPENSE_CATEGORIES: List<String> = listOf(

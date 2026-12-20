@@ -5,6 +5,7 @@ import Stock from '@/models/Stock';
 import User from '@/models/User';
 import Settings from '@/models/Settings';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
+import { applyScope, resolveSalesScope } from '@/lib/auth/salesScope';
 import { formatDateDMY, roundCurrency } from '@/lib/dateUtils';
 
 export async function GET(request: Request) {
@@ -15,12 +16,20 @@ export async function GET(request: Request) {
     }
 
     await dbConnect();
+    const url = new URL(request.url);
+    const { scope, error: scopeError } = resolveSalesScope(auth, {
+      deviceParam: url.searchParams.get('deviceId'),
+      scopeParam: url.searchParams.get('scope'),
+    });
+    if (scopeError || !scope) {
+      return scopeError!;
+    }
     const todayString = formatDateDMY(new Date());
 
     const [settingsDoc, salesAgg, activeUsers] = await Promise.all([
       Settings.findOne({ singletonKey: 'global' }).select('lowStockThreshold').lean(),
       Sales.aggregate([
-        { $match: { saledate: todayString } },
+        { $match: applyScope({ saledate: todayString }, scope) },
         {
           $group: {
             _id: '$sharedid',
@@ -70,6 +79,7 @@ export async function GET(request: Request) {
     return NextResponse.json({
       success: true,
       data: {
+        scopeLabel: scope.label,
         todayRevenue: roundCurrency(aggRow?.todayRevenue || 0),
         productsSold: roundCurrency(aggRow?.productsSold || 0),
         transactionsToday: aggRow?.transactionsToday || 0,

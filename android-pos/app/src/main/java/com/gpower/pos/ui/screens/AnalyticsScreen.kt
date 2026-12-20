@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Refresh
@@ -87,6 +88,9 @@ fun AnalyticsScreen(controller: PosController) {
     val summary by controller.analyticsSummary.collectAsState()
     val catalog by controller.catalog.collectAsState()
     val customers by controller.customers.collectAsState()
+    val session by controller.session.collectAsState()
+    val devices by controller.devices.collectAsState()
+    val currentDeviceName by controller.currentDeviceName.collectAsState()
     val busy by controller.busy.collectAsState()
 
     var period by remember { mutableStateOf("today") }
@@ -97,10 +101,26 @@ fun AnalyticsScreen(controller: PosController) {
     var sellerFilter by remember { mutableStateOf("all") }
     var productFilter by remember { mutableStateOf("all") }
     var customerFilter by remember { mutableStateOf("all") }
+    var deviceFilter by remember { mutableStateOf("") } // "" default | "all" | "current" | <deviceId>
+    var sellerScope by remember { mutableStateOf("") } // "" all sellers | "mine"
     var chartMode by remember { mutableStateOf("bar") } // bar | line
 
     // Picker modal state: null | "seller" | "product" | "customer"
     var activePicker by remember { mutableStateOf<String?>(null) }
+    var showDevicePicker by remember { mutableStateOf(false) }
+
+    val canViewAllDevices = session?.canViewAllDevices == true
+    val canViewOthers = session?.canViewOthersSales != false
+    val activeDeviceChipLabel = when (deviceFilter) {
+        "" -> if (canViewAllDevices) "All Devices" else "This Device"
+        "all" -> if (canViewAllDevices) "All Devices" else "All Permitted"
+        "current" -> "This Device"
+        else -> devices.firstOrNull { it.deviceId == deviceFilter }?.name ?: "Selected Device"
+    }
+
+    LaunchedEffect(Unit) {
+        controller.loadDevices()
+    }
 
     fun reload() {
         controller.loadAnalytics(
@@ -112,10 +132,12 @@ fun AnalyticsScreen(controller: PosController) {
             customerFilter = customerFilter,
             customStartDMY = customStartDMY,
             customEndDMY = customEndDMY,
+            deviceFilter = deviceFilter,
+            sellerScope = sellerScope,
         )
     }
 
-    LaunchedEffect(period, customStartDMY, customEndDMY, paymentFilter, saleTypeFilter, sellerFilter, productFilter, customerFilter) {
+    LaunchedEffect(period, customStartDMY, customEndDMY, paymentFilter, saleTypeFilter, sellerFilter, productFilter, customerFilter, deviceFilter, sellerScope) {
         reload()
     }
 
@@ -134,7 +156,8 @@ fun AnalyticsScreen(controller: PosController) {
     }
 
     val hasExtraFilters = paymentFilter != "all" || saleTypeFilter != "all" ||
-        sellerFilter != "all" || productFilter != "all" || customerFilter != "all"
+        sellerFilter != "all" || productFilter != "all" || customerFilter != "all" ||
+        deviceFilter.isNotEmpty() || sellerScope.isNotEmpty()
 
     val revDeltaPct: Double? = remember(summary.revenue, summary.previousRevenue) {
         val prev = summary.previousRevenue
@@ -168,6 +191,8 @@ fun AnalyticsScreen(controller: PosController) {
                             sellerFilter = "all"
                             productFilter = "all"
                             customerFilter = "all"
+                            deviceFilter = ""
+                            sellerScope = ""
                         }) {
                             Icon(Icons.Default.RestartAlt, contentDescription = "Reset Filters", tint = GpowerRed)
                         }
@@ -253,6 +278,30 @@ fun AnalyticsScreen(controller: PosController) {
                 }
             }
 
+            // Device & Seller Scope Chips
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = deviceFilter.isNotEmpty(),
+                    onClick = { showDevicePicker = true },
+                    leadingIcon = { Icon(Icons.Default.Devices, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                    label = { Text(activeDeviceChipLabel, fontSize = 11.sp) },
+                )
+                FilterChip(
+                    selected = canViewOthers && sellerScope != "mine",
+                    enabled = canViewOthers,
+                    onClick = { sellerScope = "" },
+                    label = { Text("All Sellers", fontSize = 11.sp) },
+                )
+                FilterChip(
+                    selected = !canViewOthers || sellerScope == "mine",
+                    onClick = { sellerScope = "mine" },
+                    label = { Text("My Sales", fontSize = 11.sp) },
+                )
+            }
+
             // Granular Entity Filters: Seller / Product / Customer
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -304,10 +353,17 @@ fun AnalyticsScreen(controller: PosController) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Showing: ${summary.periodLabel}",
+                text = buildString {
+                    append("Showing: ")
+                    append(summary.periodLabel)
+                    if (summary.scopeLabel.isNotBlank()) {
+                        append(" • ")
+                        append(summary.scopeLabel)
+                    }
+                },
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color(0xFF64748B),
+                color = Color(0xFF4338CA),
             )
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -518,6 +574,113 @@ fun AnalyticsScreen(controller: PosController) {
 
             Spacer(Modifier.height(8.dp))
         }
+    }
+
+    // ---- Device Picker Dialog ----
+    if (showDevicePicker) {
+        AlertDialog(
+            onDismissRequest = { showDevicePicker = false },
+            title = { Text("Filter Analytics by Device", fontWeight = FontWeight.Bold) },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (canViewAllDevices) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (deviceFilter == "" || deviceFilter == "all") Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        deviceFilter = ""
+                                        showDevicePicker = false
+                                    },
+                            ) {
+                                Text("All Devices", fontWeight = FontWeight.Bold, color = GpowerBlue, modifier = Modifier.padding(10.dp))
+                            }
+                        }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (deviceFilter == "current") Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        deviceFilter = "current"
+                                        showDevicePicker = false
+                                    },
+                            ) {
+                                Text("This Device Only ($currentDeviceName)", fontSize = 13.sp, color = GpowerNavy, modifier = Modifier.padding(10.dp))
+                            }
+                        }
+                    } else {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (deviceFilter == "" || deviceFilter == "current") Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        deviceFilter = ""
+                                        showDevicePicker = false
+                                    },
+                            ) {
+                                Text("This Device ($currentDeviceName)", fontWeight = FontWeight.Bold, color = GpowerBlue, modifier = Modifier.padding(10.dp))
+                            }
+                        }
+                        if (devices.size > 1) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (deviceFilter == "all") Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            deviceFilter = "all"
+                                            showDevicePicker = false
+                                        },
+                                ) {
+                                    Text("All My Permitted Devices (${devices.size})", fontSize = 13.sp, color = GpowerNavy, modifier = Modifier.padding(10.dp))
+                                }
+                            }
+                        }
+                    }
+                    items(devices, key = { it.deviceId }) { d ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (deviceFilter == d.deviceId) Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    deviceFilter = d.deviceId
+                                    showDevicePicker = false
+                                },
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = d.name + if (d.isCurrent) " (This Device)" else "",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = GpowerNavy,
+                                )
+                                Text(
+                                    text = "${d.type.uppercase()} • ${d.lastSellerEmail.ifBlank { d.deviceId }}",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF64748B),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDevicePicker = false }) { Text("Close") }
+            },
+        )
     }
 
     // ---- Searchable Entity Filter Dialog (Seller / Product / Customer) ----

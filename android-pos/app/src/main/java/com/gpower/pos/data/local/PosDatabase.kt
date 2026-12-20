@@ -11,6 +11,7 @@ import com.gpower.pos.data.model.SaleHistoryRow
 import com.gpower.pos.data.model.ServerEndpoint
 import com.gpower.pos.data.model.UserSession
 import com.gpower.pos.data.model.roundCurrency
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.max
@@ -23,6 +24,7 @@ data class CachedUserRecord(
     val firstname: String,
     val lastname: String,
     val permissions: Map<String, Boolean>,
+    val allowedDeviceIds: List<String> = emptyList(),
 )
 
 data class PendingBarcode(
@@ -124,6 +126,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                 firstname TEXT NOT NULL DEFAULT '',
                 lastname TEXT NOT NULL DEFAULT '',
                 permissions_json TEXT NOT NULL DEFAULT '{}',
+                allowed_devices_json TEXT NOT NULL DEFAULT '[]',
                 updated_at INTEGER NOT NULL
             )
             """.trimIndent()
@@ -146,7 +149,10 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                 sale_date TEXT NOT NULL,
                 sale_time TEXT NOT NULL,
                 customer_name TEXT NOT NULL DEFAULT '',
-                discount REAL NOT NULL DEFAULT 0
+                discount REAL NOT NULL DEFAULT 0,
+                device_id TEXT NOT NULL DEFAULT '',
+                device_name TEXT NOT NULL DEFAULT '',
+                device_type TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent()
         )
@@ -169,6 +175,12 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
         if (oldVersion < 2) {
             createV2Tables(db)
         }
+        if (oldVersion < 3) {
+            runCatching { db.execSQL("ALTER TABLE cached_users ADD COLUMN allowed_devices_json TEXT NOT NULL DEFAULT '[]'") }
+            runCatching { db.execSQL("ALTER TABLE cached_sales ADD COLUMN device_id TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE cached_sales ADD COLUMN device_name TEXT NOT NULL DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE cached_sales ADD COLUMN device_type TEXT NOT NULL DEFAULT ''") }
+        }
     }
 
     // ---- Cached Users (bcrypt-only offline sign-in) ----
@@ -178,6 +190,8 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
         if (session.email.isBlank() || bcryptPasswordHash.isBlank()) return
         val permsJson = JSONObject()
         session.permissions.forEach { (k, v) -> permsJson.put(k, v) }
+        val allowedArr = JSONArray()
+        session.allowedDeviceIds.distinct().forEach { allowedArr.put(it) }
         val cv = ContentValues().apply {
             put("email", session.email.trim().lowercase(Locale.US))
             put("id", session.id)
@@ -186,6 +200,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
             put("firstname", session.firstname)
             put("lastname", session.lastname)
             put("permissions_json", permsJson.toString())
+            put("allowed_devices_json", allowedArr.toString())
             put("updated_at", System.currentTimeMillis())
         }
         writableDatabase.insertWithOnConflict("cached_users", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -196,7 +211,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
         if (clean.isBlank()) return null
         readableDatabase.rawQuery(
             """
-            SELECT id, email, password_hash, role, firstname, lastname, permissions_json
+            SELECT id, email, password_hash, role, firstname, lastname, permissions_json, allowed_devices_json
             FROM cached_users
             WHERE email = ?
             LIMIT 1
@@ -216,6 +231,17 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                         }
                     }
                 }
+                val allowedDevices = mutableListOf<String>()
+                val rawAllowed = c.getString(7)
+                if (!rawAllowed.isNullOrBlank()) {
+                    runCatching {
+                        val arr = JSONArray(rawAllowed)
+                        for (i in 0 until arr.length()) {
+                            val v = arr.optString(i, "").trim()
+                            if (v.isNotEmpty()) allowedDevices.add(v)
+                        }
+                    }
+                }
                 return CachedUserRecord(
                     id = c.getString(0),
                     email = c.getString(1),
@@ -224,6 +250,7 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                     firstname = c.getString(4) ?: "",
                     lastname = c.getString(5) ?: "",
                     permissions = perms,
+                    allowedDeviceIds = allowedDevices,
                 )
             }
         }
@@ -421,6 +448,9 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                     put("sale_time", row.saleTime)
                     put("customer_name", row.customerName)
                     put("discount", row.discount)
+                    put("device_id", row.deviceId)
+                    put("device_name", row.deviceName)
+                    put("device_type", row.deviceType)
                 }
                 db.insertWithOnConflict("cached_sales", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             }
@@ -437,7 +467,8 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
         readableDatabase.rawQuery(
             """
             SELECT id, sale_no, shared_id, product_name, product_price, product_quantity, product_total,
-                   payment_method, sale_type, seller, sale_date, sale_time, customer_name, discount
+                   payment_method, sale_type, seller, sale_date, sale_time, customer_name, discount,
+                   device_id, device_name, device_type
             FROM cached_sales
             WHERE sale_date = ?
             ORDER BY sale_no DESC, row_key DESC
@@ -460,6 +491,9 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
                     saleTime = c.getString(11) ?: "",
                     customerName = c.getString(12) ?: "",
                     discount = c.getDouble(13),
+                    deviceId = c.getString(14) ?: "",
+                    deviceName = c.getString(15) ?: "",
+                    deviceType = c.getString(16) ?: "",
                 )
                 if (q.isEmpty() ||
                     row.productName.lowercase(Locale.US).contains(q) ||
@@ -637,6 +671,6 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
 
     companion object {
         private const val DB_NAME = "gpower_pos.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }

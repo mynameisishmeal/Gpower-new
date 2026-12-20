@@ -6,6 +6,7 @@ import com.gpower.pos.data.model.CreditPaymentRecord
 import com.gpower.pos.data.model.CreditRecord
 import com.gpower.pos.data.model.CustomerStat
 import com.gpower.pos.data.model.DashboardStats
+import com.gpower.pos.data.model.DeviceRecord
 import com.gpower.pos.data.model.ExpenseRecord
 import com.gpower.pos.data.model.SaleHistoryRow
 import com.gpower.pos.data.model.SellerStat
@@ -13,6 +14,7 @@ import com.gpower.pos.data.model.StaffUser
 import com.gpower.pos.data.model.StoreSettings
 import com.gpower.pos.data.model.TopProductStat
 import com.gpower.pos.data.model.TrendPointStat
+import com.gpower.pos.data.model.UserSession
 import com.gpower.pos.data.model.dateOffsetDMY
 import com.gpower.pos.data.model.dateRangeDMYList
 import com.gpower.pos.data.model.formatDateDMY
@@ -29,6 +31,7 @@ import org.bson.BsonDateTime
 import org.bson.BsonDocument
 import org.bson.BsonDouble
 import org.bson.BsonInt32
+import org.bson.BsonNull
 import org.bson.BsonObjectId
 import org.bson.BsonRegularExpression
 import org.bson.BsonString
@@ -37,15 +40,234 @@ import java.util.Calendar
 import java.util.Locale
 import kotlin.math.max
 
+data class SalesScopeSpec(
+    val clauses: List<BsonDocument> = emptyList(),
+    val currentDeviceId: String = "",
+    val viewerEmail: String = "",
+    val canViewAllDevices: Boolean = false,
+    val canViewOthers: Boolean = true,
+    val isSuperAdmin: Boolean = false,
+    /** null means unrestricted (all devices) */
+    val allowedDeviceIds: List<String>? = null,
+    val selectedDeviceIds: List<String>? = null,
+    val restrictToSellerEmail: String? = null,
+    val label: String = "This device",
+    val forbidden: Boolean = false,
+) {
+    fun toFilterDocument(): BsonDocument? = when {
+        clauses.isEmpty() -> null
+        clauses.size == 1 -> clauses.first()
+        else -> BsonDocument("\$and", BsonArray(clauses))
+    }
+
+    /** Client-side matcher for offline SQLite cache & pending offline sales rows. */
+    fun matchesRow(row: SaleHistoryRow): Boolean {
+        if (forbidden) return false
+        val rowSeller = row.seller.trim().lowercase(Locale.US)
+        val rowDevice = row.deviceId.trim()
+        if (restrictToSellerEmail != null && rowSeller != restrictToSellerEmail) {
+            return false
+        }
+        val selDevices = selectedDeviceIds
+        if (selDevices != null) {
+            if (rowDevice.isNotEmpty()) {
+                if (rowDevice !in selDevices) return false
+            } else {
+                // Legacy untagged sale: visible only to its own seller
+                if (viewerEmail.isEmpty() || rowSeller != viewerEmail) return false
+            }
+        }
+        return true
+    }
+}
+
 /**
  * Full Gpower CRM standalone operations executed directly against the shared MongoDB Atlas
  * database (`mfvpos`), obeying every invariant in AGENTS.md (whitespace normalization,
  * sparse unique emptyToUndefined handling, atomic conditional updates, bcrypt password hashing,
- * and safe receipt reversal via `reverseAndDeleteReceipt`).
+ * device/seller sales visibility scoping, and safe receipt reversal via `reverseAndDeleteReceipt`).
  */
 class DirectMongoCrmOps(
     private val wire: DirectMongoWireClient,
 ) {
+    /**
+     * Resolves which sales the signed-in user may see — 100% parity with `lib/auth/salesScope.ts`:
+     *  - Super Admin / `canViewAllDevices`: all devices by default, can narrow to any device or own sales.
+     *  - Regular worker / admin: this device by default, plus any `allowedDeviceIds` assigned by Super Admin,
+     *    with toggle between all sellers on selected device(s) vs only their own sales (`scope = "mine"`).
+     *  - `canViewOthersSales == false`: locked to the user's own sales within permitted devices.
+     */
+    fun resolveSalesScope(
+        user: UserSession?,
+        currentDeviceId: String,
+        requestedDeviceId: String = "",
+        requestedSellerScope: String = "",
+        deviceNamesById: Map<String, String> = emptyMap(),
+    ): SalesScopeSpec {
+        if (user == null) {
+            return SalesScopeSpec(forbidden = true, label = "Unauthorized")
+        }
+        val isSuperAdmin = user.isSuperAdmin
+        val email = user.email.trim().lowercase(Locale.US)
+        val canViewAll = user.canViewAllDevices
+        val canViewOthers = user.canViewOthersSales
+        val cleanCurDevice = currentDeviceId.trim()
+
+        val allowed: List<String>? = if (canViewAll) {
+            null
+        } else {
+            (listOf(cleanCurDevice) + user.allowedDeviceIds).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        }
+
+        val req = requestedDeviceId.trim()
+        val selectedDevices: List<String>?
+        var label: String
+
+        when {
+            req == "all" || (req.isEmpty() && canViewAll) -> {
+                selectedDevices = allowed
+                label = if (canViewAll) "All devices" else "All my permitted devices"
+            }
+            req.isEmpty() || req == "current" -> {
+                selectedDevices = if (cleanCurDevice.isNotEmpty()) listOf(cleanCurDevice) else emptyList()
+                label = "This device"
+            }
+            else -> {
+                if (allowed != null && req !in allowed) {
+                    return SalesScopeSpec(
+                        currentDeviceId = cleanCurDevice,
+                        canViewAllDevices = canViewAll,
+                        canViewOthers = canViewOthers,
+                        isSuperAdmin = isSuperAdmin,
+                        allowedDeviceIds = allowed,
+                        label = "Forbidden",
+                        forbidden = true,
+                    )
+                }
+                selectedDevices = listOf(req)
+                label = deviceNamesById[req]?.ifBlank { null } ?: "Selected device"
+            }
+        }
+
+        val clauses = mutableListOf<BsonDocument>()
+        if (selectedDevices != null) {
+            val orParts = BsonArray()
+            if (selectedDevices.isNotEmpty()) {
+                orParts.add(
+                    BsonDocument(
+                        "deviceId",
+                        BsonDocument("\$in", BsonArray(selectedDevices.map { BsonString(it) }))
+                    )
+                )
+            }
+            // Legacy untagged rows: visible to their own seller
+            orParts.add(
+                BsonDocument("deviceId", BsonDocument("\$in", BsonArray(listOf(BsonNull.VALUE, BsonString("")))))
+                    .append("seller", BsonString(email))
+            )
+            clauses.add(BsonDocument("\$or", orParts))
+        }
+
+        val wantsMineOnly = requestedSellerScope.trim().lowercase(Locale.US) == "mine"
+        var restrictSeller: String? = null
+        if (!canViewOthers || wantsMineOnly) {
+            restrictSeller = email
+            clauses.add(BsonDocument("seller", BsonString(email)))
+            label += if (!canViewOthers) " (own sales only)" else " (my sales)"
+        }
+
+        return SalesScopeSpec(
+            clauses = clauses,
+            currentDeviceId = cleanCurDevice,
+            viewerEmail = email,
+            canViewAllDevices = canViewAll,
+            canViewOthers = canViewOthers,
+            isSuperAdmin = isSuperAdmin,
+            allowedDeviceIds = allowed,
+            selectedDeviceIds = selectedDevices,
+            restrictToSellerEmail = restrictSeller,
+            label = label,
+            forbidden = false,
+        )
+    }
+
+    private fun applyScope(base: BsonDocument, scope: SalesScopeSpec?): BsonDocument {
+        if (scope == null || scope.clauses.isEmpty()) return base
+        val all = BsonArray()
+        if (base.isNotEmpty()) all.add(base)
+        scope.clauses.forEach { all.add(it) }
+        return BsonDocument("\$and", all)
+    }
+
+    // ---- Device Registry (Super Admin Rename & Scoped Listing) ----
+
+    suspend fun fetchDevices(user: UserSession?, currentDeviceId: String): ApiResult<List<DeviceRecord>> =
+        withContext(Dispatchers.IO) {
+            if (user == null) return@withContext ApiResult.HttpError(401, "Sign in required")
+            try {
+                val cleanCur = currentDeviceId.trim()
+                val filter = if (user.canViewAllDevices) {
+                    BsonDocument()
+                } else {
+                    val ids = (listOf(cleanCur) + user.allowedDeviceIds)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                    if (ids.isEmpty()) return@withContext ApiResult.Success(emptyList())
+                    BsonDocument("deviceId", BsonDocument("\$in", BsonArray(ids.map { BsonString(it) })))
+                }
+                val docs = wire.findAll(
+                    collection = "devices",
+                    filter = filter,
+                    sort = BsonDocument("lastSeenAt", BsonInt32(-1)),
+                    limit = 200,
+                )
+                val list = docs.map { d ->
+                    val id = d.str("deviceId")
+                    val lastSeen = d["lastSeenAt"]?.takeIf { it.isDateTime }?.asDateTime()?.value ?: 0L
+                    DeviceRecord(
+                        deviceId = id,
+                        name = d.str("name").ifBlank { id },
+                        type = d.str("type").ifBlank { "android" },
+                        lastSellerEmail = d.str("lastSellerEmail"),
+                        lastSeenAt = lastSeen,
+                        isCurrent = id == cleanCur,
+                    )
+                }
+                ApiResult.Success(list)
+            } catch (e: Exception) {
+                ApiResult.NetworkError("Could not load devices: ${e.message ?: "offline"}")
+            }
+        }
+
+    suspend fun renameDevice(deviceId: String, newName: String): ApiResult<String> = withContext(Dispatchers.IO) {
+        val cleanId = deviceId.trim()
+        val cleanName = newName.trim().replace(Regex("\\s+"), " ").take(60)
+        if (cleanId.isBlank() || cleanName.isBlank()) {
+            return@withContext ApiResult.HttpError(400, "Valid device ID and name are required")
+        }
+        try {
+            val resp = wire.runCommand(
+                BsonDocument("update", BsonString("devices"))
+                    .append(
+                        "updates",
+                        BsonArray(
+                            listOf(
+                                BsonDocument("q", BsonDocument("deviceId", BsonString(cleanId)))
+                                    .append("u", BsonDocument("\$set", BsonDocument("name", BsonString(cleanName))))
+                            )
+                        )
+                    )
+            )
+            if (resp.getNumber("n", BsonInt32(0)).intValue() <= 0) {
+                return@withContext ApiResult.HttpError(404, "Device not found")
+            }
+            ApiResult.Success(cleanName)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not rename device: ${e.message ?: "offline"}")
+        }
+    }
+
     // ---- Stock (Cartons) CRUD ----
 
     suspend fun createStock(
@@ -378,8 +600,13 @@ class DirectMongoCrmOps(
         }
     }
 
-    suspend fun fetchCustomerSales(customerId: String, customerName: String): ApiResult<List<SaleHistoryRow>> =
+    suspend fun fetchCustomerSales(
+        customerId: String,
+        customerName: String,
+        scope: SalesScopeSpec? = null,
+    ): ApiResult<List<SaleHistoryRow>> =
         withContext(Dispatchers.IO) {
+            if (scope?.forbidden == true) return@withContext ApiResult.HttpError(403, "Forbidden device access")
             try {
                 val orFilters = BsonArray()
                 if (customerId.isNotBlank()) orFilters.add(BsonDocument("customerId", BsonString(customerId)))
@@ -395,7 +622,7 @@ class DirectMongoCrmOps(
 
                 val docs = wire.findAll(
                     collection = "sales",
-                    filter = BsonDocument("\$or", orFilters),
+                    filter = applyScope(BsonDocument("\$or", orFilters), scope),
                     sort = BsonDocument("sale_no", BsonInt32(-1)).append("_id", BsonInt32(-1)),
                     limit = 200,
                 )
@@ -407,13 +634,19 @@ class DirectMongoCrmOps(
 
     // ---- Safe Receipt Deletion & Reversal (100% Parity With lib/salesReversal.ts) ----
 
-    suspend fun reverseAndDeleteReceipt(sharedId: String): ApiResult<Int> = withContext(Dispatchers.IO) {
+    suspend fun reverseAndDeleteReceipt(
+        sharedId: String,
+        scope: SalesScopeSpec? = null,
+    ): ApiResult<Int> = withContext(Dispatchers.IO) {
+        if (scope?.forbidden == true) {
+            return@withContext ApiResult.HttpError(403, "You are not allowed to manage sales for that device.")
+        }
         val sid = sharedId.trim()
         if (sid.isBlank()) return@withContext ApiResult.HttpError(400, "Invalid receipt ID")
         try {
-            val candidates = wire.findAll("sales", BsonDocument("sharedid", BsonString(sid)))
+            val candidates = wire.findAll("sales", applyScope(BsonDocument("sharedid", BsonString(sid)), scope))
             if (candidates.isEmpty()) {
-                return@withContext ApiResult.HttpError(404, "Receipt not found")
+                return@withContext ApiResult.HttpError(404, "Receipt not found or outside your permitted devices")
             }
 
             // Block deletion if linked Credit already has recorded payments (AGENTS.md §3)
@@ -729,7 +962,11 @@ class DirectMongoCrmOps(
         sellerFilter: String = "all",
         search: String = "",
         limit: Int = 800,
+        scope: SalesScopeSpec? = null,
     ): ApiResult<List<SaleHistoryRow>> = withContext(Dispatchers.IO) {
+        if (scope?.forbidden == true) {
+            return@withContext ApiResult.HttpError(403, "Forbidden: You are not allowed to view that device.")
+        }
         try {
             val filter = BsonDocument()
             if (!dateList.isNullOrEmpty()) {
@@ -774,7 +1011,7 @@ class DirectMongoCrmOps(
 
             val docs = wire.findAll(
                 collection = "sales",
-                filter = filter,
+                filter = applyScope(filter, scope),
                 sort = BsonDocument("sale_no", BsonInt32(-1)).append("_id", BsonInt32(-1)),
                 limit = limit,
             )
@@ -1005,13 +1242,19 @@ class DirectMongoCrmOps(
         }
     }
 
-    suspend fun fetchDashboardStats(lowStockThreshold: Int = 10): ApiResult<DashboardStats> =
+    suspend fun fetchDashboardStats(
+        lowStockThreshold: Int = 10,
+        scope: SalesScopeSpec? = null,
+    ): ApiResult<DashboardStats> =
         withContext(Dispatchers.IO) {
+            if (scope?.forbidden == true) {
+                return@withContext ApiResult.HttpError(403, "Forbidden: You are not allowed to view that device.")
+            }
             try {
                 val today = todayDMY()
                 val todaySales = wire.findAll(
                     collection = "sales",
-                    filter = BsonDocument("saledate", BsonString(today)),
+                    filter = applyScope(BsonDocument("saledate", BsonString(today)), scope),
                     projection = BsonDocument("producttotal", BsonInt32(1))
                         .append("sharedid", BsonInt32(1))
                         .append("paymentmethod", BsonInt32(1)),
@@ -1091,6 +1334,7 @@ class DirectMongoCrmOps(
 
                 ApiResult.Success(
                     DashboardStats(
+                        scopeLabel = scope?.label ?: "",
                         todayRevenue = roundCurrency(todayRev),
                         todayReceiptCount = sharedIds.size,
                         todayExpenses = todayExpTotal,
@@ -1116,7 +1360,11 @@ class DirectMongoCrmOps(
         customerFilter: String = "all",
         customStartDMY: String = "",
         customEndDMY: String = "",
+        scope: SalesScopeSpec? = null,
     ): ApiResult<AnalyticsSummary> = withContext(Dispatchers.IO) {
+        if (scope?.forbidden == true) {
+            return@withContext ApiResult.HttpError(403, "Forbidden: You are not allowed to view that device.")
+        }
         try {
             val today = todayDMY()
             val yesterday = dateOffsetDMY(1)
@@ -1146,7 +1394,7 @@ class DirectMongoCrmOps(
                 if (customerFilter != "all" && customerFilter.isNotBlank()) {
                     m.append("customerName", BsonRegularExpression("^\\s*${DirectMongoRepository.escapeRegex(customerFilter.trim())}\\s*$", "i"))
                 }
-                return m
+                return applyScope(m, scope)
             }
 
             val salesMatch = buildSalesMatch(dateList)
@@ -1305,14 +1553,18 @@ class DirectMongoCrmOps(
                 prevReceipts = prevAgg?.intOr("receiptCount", 0) ?: 0
             }
 
-            // Distinct sellers list from users collection so filter always lists staff
-            val staffEmails = runCatching {
-                wire.findAll(
-                    collection = "users",
-                    projection = BsonDocument("email", BsonInt32(1)),
-                    limit = 100,
-                ).mapNotNull { it.str("email").takeIf { e -> e.isNotBlank() } }
-            }.getOrDefault(emptyList())
+            // Distinct sellers list from users collection (Super Admin only; others see sellers present in scoped sales)
+            val staffEmails = if (scope == null || scope.isSuperAdmin) {
+                runCatching {
+                    wire.findAll(
+                        collection = "users",
+                        projection = BsonDocument("email", BsonInt32(1)),
+                        limit = 100,
+                    ).mapNotNull { it.str("email").takeIf { e -> e.isNotBlank() } }
+                }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
 
             val expPipeline = mutableListOf<BsonDocument>()
             if (dateList != null) {
@@ -1459,6 +1711,7 @@ class DirectMongoCrmOps(
 
             ApiResult.Success(
                 AnalyticsSummary(
+                    scopeLabel = scope?.label ?: "",
                     periodLabel = periodLabel,
                     revenue = cleanRev,
                     expenses = cleanExp,
@@ -1507,6 +1760,7 @@ class DirectMongoCrmOps(
                     phonenumber = d.str("phonenumber"),
                     role = d.str("role").ifBlank { "worker" },
                     permissions = perms,
+                    allowedDeviceIds = d.strList("allowedDeviceIds"),
                 )
             }
             ApiResult.Success(list)
@@ -1605,12 +1859,21 @@ class DirectMongoCrmOps(
         }
     }
 
-    suspend fun updateUserPermissions(id: String, permissions: Map<String, Boolean>): ApiResult<Boolean> =
+    suspend fun updateUserPermissions(
+        id: String,
+        permissions: Map<String, Boolean>,
+        allowedDeviceIds: List<String>? = null,
+    ): ApiResult<Boolean> =
         withContext(Dispatchers.IO) {
             if (!ObjectId.isValid(id)) return@withContext ApiResult.HttpError(400, "Invalid user ID")
             try {
                 val permsDoc = BsonDocument()
                 permissions.forEach { (k, v) -> permsDoc.append(k, BsonBoolean(v)) }
+                val setDoc = BsonDocument("permissions", permsDoc)
+                if (allowedDeviceIds != null) {
+                    val cleanIds = allowedDeviceIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                    setDoc.append("allowedDeviceIds", BsonArray(cleanIds.map { BsonString(it) }))
+                }
                 wire.runCommand(
                     BsonDocument("update", BsonString("users"))
                         .append(
@@ -1618,7 +1881,7 @@ class DirectMongoCrmOps(
                             BsonArray(
                                 listOf(
                                     BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(id))))
-                                        .append("u", BsonDocument("\$set", BsonDocument("permissions", permsDoc)))
+                                        .append("u", BsonDocument("\$set", setDoc))
                                 )
                             )
                         )
@@ -1780,7 +2043,22 @@ class DirectMongoCrmOps(
         saleTime = str("saletime"),
         customerName = str("customerName"),
         discount = doubleOr("discount", 0.0),
+        deviceId = str("deviceId"),
+        deviceName = str("deviceName"),
+        deviceType = str("deviceType"),
     )
+
+    private fun BsonDocument.strList(key: String): List<String> {
+        val arr = this[key]?.takeIf { it.isArray }?.asArray() ?: return emptyList()
+        val out = mutableListOf<String>()
+        for (v in arr) {
+            if (v.isString) {
+                val s = v.asString().value.trim()
+                if (s.isNotEmpty()) out.add(s)
+            }
+        }
+        return out.distinct()
+    }
 
     private fun BsonDocument.str(key: String): String {
         val v = this[key] ?: return ""

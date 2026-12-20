@@ -9,6 +9,8 @@ export interface AuthResult {
   authorized: boolean;
   response?: NextResponse;
   user?: IUser & { _id: mongoose.Types.ObjectId | string };
+  /** Device bound to the signed session (empty deviceId = legacy session not yet bound) */
+  device?: { deviceId: string; deviceName: string; deviceType: string };
 }
 
 function normalizeRole(role?: string): string {
@@ -60,7 +62,15 @@ export async function requireAuth(): Promise<AuthResult> {
       };
     }
 
-    return { authorized: true, user: user as AuthResult['user'] };
+    return {
+      authorized: true,
+      user: user as AuthResult['user'],
+      device: {
+        deviceId: session.deviceId || '',
+        deviceName: session.deviceName || '',
+        deviceType: session.deviceType || '',
+      },
+    };
   } catch {
     return {
       authorized: false,

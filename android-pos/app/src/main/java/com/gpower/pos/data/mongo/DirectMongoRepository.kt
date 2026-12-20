@@ -20,6 +20,7 @@ import org.bson.BsonDateTime
 import org.bson.BsonDocument
 import org.bson.BsonDouble
 import org.bson.BsonInt32
+import org.bson.BsonNull
 import org.bson.BsonObjectId
 import org.bson.BsonRegularExpression
 import org.bson.BsonString
@@ -134,6 +135,7 @@ class DirectMongoRepository(
 
             val rawRole = userDoc.str("role").trim().lowercase(Locale.US)
             val normalizedRole = if (rawRole == "super admin") "sadmin" else rawRole.ifBlank { "worker" }
+            val allowedDevices = userDoc.strList("allowedDeviceIds")
 
             val session = UserSession(
                 id = userDoc.objectIdHex("_id"),
@@ -143,6 +145,7 @@ class DirectMongoRepository(
                 lastname = userDoc.str("lastname"),
                 token = DIRECT_SESSION_TOKEN,
                 permissions = perms,
+                allowedDeviceIds = allowedDevices,
             )
             ApiResult.Success(DirectLoginOutcome(session = session, passwordHash = effectiveHash))
         } catch (e: IOException) {
@@ -150,6 +153,89 @@ class DirectMongoRepository(
         } catch (e: Exception) {
             ApiResult.NetworkError("Direct DB login error: ${e.message ?: "unknown"}")
         }
+    }
+
+    /** Refreshes the signed-in user's latest role, permissions, and allowedDeviceIds from MongoDB. */
+    suspend fun refreshUserSession(userId: String, currentToken: String): ApiResult<UserSession> =
+        withContext(Dispatchers.IO) {
+            if (!wire.isConfigured()) {
+                return@withContext ApiResult.NetworkError("Direct MongoDB is not configured")
+            }
+            if (!ObjectId.isValid(userId)) {
+                return@withContext ApiResult.HttpError(400, "Invalid user ID")
+            }
+            try {
+                val doc = wire.findOne(
+                    collection = "users",
+                    filter = BsonDocument("_id", BsonObjectId(ObjectId(userId))),
+                    projection = BsonDocument("password", BsonInt32(0)),
+                ) ?: return@withContext ApiResult.HttpError(401, "Account not found")
+
+                val perms = mutableMapOf<String, Boolean>()
+                val permsDoc = doc["permissions"]?.takeIf { it.isDocument }?.asDocument()
+                if (permsDoc != null) {
+                    for ((k, v) in permsDoc) {
+                        if (v.isBoolean) perms[k] = v.asBoolean().value
+                    }
+                }
+                val rawRole = doc.str("role").trim().lowercase(Locale.US)
+                val normalizedRole = if (rawRole == "super admin") "sadmin" else rawRole.ifBlank { "worker" }
+                ApiResult.Success(
+                    UserSession(
+                        id = doc.objectIdHex("_id"),
+                        email = doc.str("email").trim().lowercase(Locale.US),
+                        role = normalizedRole,
+                        firstname = doc.str("firstname"),
+                        lastname = doc.str("lastname"),
+                        token = currentToken,
+                        permissions = perms,
+                        allowedDeviceIds = doc.strList("allowedDeviceIds"),
+                    )
+                )
+            } catch (e: Exception) {
+                ApiResult.NetworkError("Could not refresh user session: ${e.message ?: "offline"}")
+            }
+        }
+
+    /**
+     * Registers or touches this Android terminal in the shared `devices` collection.
+     * Uses `$setOnInsert` for `name` so any Super Admin rename is preserved and returned.
+     */
+    suspend fun registerAndResolveDevice(
+        deviceId: String,
+        fallbackName: String,
+        sellerEmail: String = "",
+    ): String = withContext(Dispatchers.IO) {
+        val cleanId = deviceId.trim()
+        val cleanFallback = fallbackName.trim().replace(Regex("\\s+"), " ").take(60).ifBlank { "Android POS" }
+        if (!wire.isConfigured() || cleanId.isBlank()) return@withContext cleanFallback
+        runCatching {
+            val nowMs = System.currentTimeMillis()
+            val setDoc = BsonDocument("type", BsonString("android"))
+                .append("lastSeenAt", BsonDateTime(nowMs))
+            val cleanSeller = sellerEmail.trim().lowercase(Locale.US)
+            if (cleanSeller.isNotEmpty()) {
+                setDoc.append("lastSellerEmail", BsonString(cleanSeller))
+            }
+            val resp = wire.runCommand(
+                BsonDocument("findAndModify", BsonString("devices"))
+                    .append("query", BsonDocument("deviceId", BsonString(cleanId)))
+                    .append(
+                        "update",
+                        BsonDocument("\$set", setDoc)
+                            .append(
+                                "\$setOnInsert",
+                                BsonDocument("deviceId", BsonString(cleanId))
+                                    .append("name", BsonString(cleanFallback))
+                                    .append("firstSeenAt", BsonDateTime(nowMs))
+                            )
+                    )
+                    .append("upsert", BsonBoolean.TRUE)
+                    .append("new", BsonBoolean.TRUE)
+            )
+            val doc = resp["value"]?.takeIf { it.isDocument }?.asDocument()
+            doc?.str("name")?.trim()?.ifBlank { cleanFallback } ?: cleanFallback
+        }.getOrDefault(cleanFallback)
     }
 
     /**
@@ -515,6 +601,9 @@ class DirectMongoRepository(
         payloadJson: String,
         clientRequestId: String,
         sellerEmail: String,
+        deviceId: String = "",
+        deviceName: String = "",
+        deviceType: String = "android",
     ): ApiResult<SaleCreateResponse> = withContext(Dispatchers.IO) {
         if (!wire.isConfigured()) {
             return@withContext ApiResult.NetworkError("Direct MongoDB is not configured")
@@ -839,7 +928,21 @@ class DirectMongoRepository(
                 }
             }
 
-            // 8. Build Sales documents with exact kobo largest-remainder proportional split
+            // 8. Resolve authoritative device tag & build Sales documents with exact kobo split
+            val cleanDeviceId = deviceId.trim()
+            val cleanDeviceType = deviceType.trim().ifBlank { "android" }
+            val resolvedDeviceName = if (cleanDeviceId.isNotEmpty()) {
+                val fallback = deviceName.trim().ifBlank { "Android POS" }
+                runCatching {
+                    val devDoc = wire.findOne(
+                        collection = "devices",
+                        filter = BsonDocument("deviceId", BsonString(cleanDeviceId)),
+                        projection = BsonDocument("name", BsonInt32(1)),
+                    )
+                    devDoc?.str("name")?.trim()?.ifBlank { fallback } ?: fallback
+                }.getOrDefault(fallback)
+            } else ""
+
             val itemTotals = normalizedItems.map { it.total }
             val salesDocs = BsonArray()
 
@@ -852,7 +955,7 @@ class DirectMongoRepository(
                         .append("productquantity", BsonDouble(item.quantity))
                         .append("producttotal", BsonDouble(shares[iIdx]))
                         .append("paymentmethod", BsonString(payment.method))
-                        .append("seller", BsonString(sellerEmail.ifBlank { "cashier" }))
+                        .append("seller", BsonString(sellerEmail.trim().lowercase(Locale.US).ifBlank { "cashier" }))
                         .append("sharedid", BsonString(sharedId))
                         .append("saledate", BsonString(saledate))
                         .append("saletime", BsonString(saletime))
@@ -863,6 +966,11 @@ class DirectMongoRepository(
                         .append("discount", BsonDouble(if (pIdx == 0 && iIdx == 0) discountAmount else 0.0))
                         .append("subtotal", BsonDouble(if (pIdx == 0 && iIdx == 0) subtotal else item.total))
                         .append("weightDeducted", BsonBoolean.FALSE)
+                    if (cleanDeviceId.isNotEmpty()) {
+                        doc.append("deviceId", BsonString(cleanDeviceId))
+                        doc.append("deviceName", BsonString(resolvedDeviceName))
+                        doc.append("deviceType", BsonString(cleanDeviceType))
+                    }
                     if (trimmedCustomer.isNotBlank()) {
                         doc.append("customerName", BsonString(trimmedCustomer))
                     }
@@ -1032,13 +1140,22 @@ class DirectMongoRepository(
 
     // ---- Sales History ----
 
-    suspend fun fetchSales(dateDMY: String, search: String = ""): ApiResult<Pair<List<SaleHistoryRow>, Double>> =
+    suspend fun fetchSales(
+        dateDMY: String,
+        search: String = "",
+        scopeFilter: BsonDocument? = null,
+    ): ApiResult<Pair<List<SaleHistoryRow>, Double>> =
         withContext(Dispatchers.IO) {
             if (!wire.isConfigured()) {
                 return@withContext ApiResult.NetworkError("Direct MongoDB is not configured")
             }
             try {
-                val filter = BsonDocument("saledate", BsonString(dateDMY.trim()))
+                val base = BsonDocument("saledate", BsonString(dateDMY.trim()))
+                val filter = if (scopeFilter != null && scopeFilter.isNotEmpty()) {
+                    BsonDocument("\$and", BsonArray(listOf(base, scopeFilter)))
+                } else {
+                    base
+                }
                 val docs = wire.findAll(
                     collection = "sales",
                     filter = filter,
@@ -1063,6 +1180,9 @@ class DirectMongoRepository(
                         saleTime = d.str("saletime"),
                         customerName = d.str("customerName"),
                         discount = d.doubleOr("discount", 0.0),
+                        deviceId = d.str("deviceId"),
+                        deviceName = d.str("deviceName"),
+                        deviceType = d.str("deviceType"),
                     )
                     if (q.isEmpty() ||
                         row.productName.lowercase(Locale.US).contains(q) ||
@@ -1211,6 +1331,18 @@ class DirectMongoRepository(
         private fun BsonDocument.boolOr(key: String, default: Boolean): Boolean {
             val v = this[key] ?: return default
             return if (v.isBoolean) v.asBoolean().value else default
+        }
+
+        private fun BsonDocument.strList(key: String): List<String> {
+            val arr = this[key]?.takeIf { it.isArray }?.asArray() ?: return emptyList()
+            val out = mutableListOf<String>()
+            for (v in arr) {
+                if (v.isString) {
+                    val s = v.asString().value.trim()
+                    if (s.isNotEmpty()) out.add(s)
+                }
+            }
+            return out.distinct()
         }
     }
 }

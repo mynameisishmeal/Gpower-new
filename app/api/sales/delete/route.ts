@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import mongoose from 'mongoose';
 import dbConnect from '@/lib/mongodb';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
+import { applyScope, resolveSalesScope } from '@/lib/auth/salesScope';
 import { normalizeDateToDMY } from '@/lib/dateUtils';
 import { reverseAndDeleteSales } from '@/lib/salesReversal';
 
@@ -13,6 +14,14 @@ export async function DELETE(request: Request) {
     }
 
     const { searchParams } = new URL(request.url);
+    const { scope, error: scopeError } = resolveSalesScope(auth, {
+      deviceParam: searchParams.get('deviceId'),
+      scopeParam: searchParams.get('scope'),
+    });
+    if (scopeError || !scope) {
+      return scopeError!;
+    }
+
     const id = searchParams.get('id');
     const sharedid = searchParams.get('sharedid');
     const saledate = searchParams.get('saledate');
@@ -40,7 +49,7 @@ export async function DELETE(request: Request) {
     }
 
     await dbConnect();
-    const result = await reverseAndDeleteSales(query);
+    const result = await reverseAndDeleteSales(applyScope(query, scope));
 
     if (result.blockedByPaidCredit || result.blockedBySplitReceipt) {
       return NextResponse.json({ success: false, error: result.error }, { status: 409 });

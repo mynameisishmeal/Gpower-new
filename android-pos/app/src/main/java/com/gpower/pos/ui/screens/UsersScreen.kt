@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LockPerson
 import androidx.compose.material.icons.filled.Refresh
@@ -29,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,17 +80,18 @@ private fun defaultPermissionsForRole(role: String): Map<String, Boolean> {
     }
     if (norm == "admin") {
         return ALL_PERMISSIONS_META.associate { (k, _) ->
-            k to (k != "canManageUsers" && k != "canViewSettings" && k != "canReprint")
+            k to (k != "canManageUsers" && k != "canViewSettings" && k != "canReprint" && k != "canViewAllDevices")
         }
     }
     return ALL_PERMISSIONS_META.associate { (k, _) ->
-        k to (k == "canSell" || k == "canViewSales" || k == "canViewInventory")
+        k to (k == "canSell" || k == "canViewSales" || k == "canViewInventory" || k == "canViewOthersSales")
     }
 }
 
 @Composable
 fun UsersScreen(controller: PosController) {
     val users by controller.staffUsers.collectAsState()
+    val devices by controller.devices.collectAsState()
     val session by controller.session.collectAsState()
     val busy by controller.busy.collectAsState()
 
@@ -107,11 +110,16 @@ fun UsersScreen(controller: PosController) {
 
     var permTarget by remember { mutableStateOf<StaffUser?>(null) }
     var permDraft by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var allowedDevicesDraft by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    var showDevicesDialog by remember { mutableStateOf(false) }
+    var renameDrafts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     var deleteCandidate by remember { mutableStateOf<StaffUser?>(null) }
 
     LaunchedEffect(Unit) {
         controller.loadUsers()
+        controller.loadDevices()
     }
 
     fun canModifyTarget(target: StaffUser): Boolean {
@@ -133,7 +141,19 @@ fun UsersScreen(controller: PosController) {
                 Text("${users.size} account(s) in database", fontSize = 12.sp, color = Color(0xFF64748B))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { controller.loadUsers() }) {
+                if (actorIsSuperAdmin) {
+                    IconButton(onClick = {
+                        controller.loadDevices()
+                        renameDrafts = devices.associate { it.deviceId to it.name }
+                        showDevicesDialog = true
+                    }) {
+                        Icon(Icons.Default.Devices, contentDescription = "Manage Devices", tint = GpowerBlue)
+                    }
+                }
+                IconButton(onClick = {
+                    controller.loadUsers()
+                    controller.loadDevices()
+                }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Refresh")
                 }
                 Button(
@@ -254,8 +274,13 @@ fun UsersScreen(controller: PosController) {
                                             onClick = {
                                                 permTarget = user
                                                 permDraft = ALL_PERMISSIONS_META.associate { (k, _) ->
-                                                    k to (user.permissions[k] == true)
+                                                    if (k == "canViewOthersSales") {
+                                                        k to (user.permissions[k] != false)
+                                                    } else {
+                                                        k to (user.permissions[k] == true)
+                                                    }
                                                 }
+                                                allowedDevicesDraft = user.allowedDeviceIds.toSet()
                                             },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                         ) {
@@ -445,7 +470,7 @@ fun UsersScreen(controller: PosController) {
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     ALL_PERMISSIONS_META.forEach { (key, label) ->
-                        val isSuperAdminOnlyFlag = key == "canReprint"
+                        val isSuperAdminOnlyFlag = key == "canReprint" || key == "canViewAllDevices" || key == "canViewOthersSales"
                         if (isSuperAdminOnlyFlag && !actorIsSuperAdmin) return@forEach
                         val checked = permDraft[key] == true
                         Row(
@@ -461,7 +486,11 @@ fun UsersScreen(controller: PosController) {
                                 )
                                 if (isSuperAdminOnlyFlag) {
                                     Text(
-                                        text = "Hidden by default • Super Admin controlled",
+                                        text = when (key) {
+                                            "canReprint" -> "Hidden by default • Super Admin controlled"
+                                            "canViewAllDevices" -> "Bird's-eye view across all POS, desktop & web terminals"
+                                            else -> "Turn OFF to lock user to their own sales only"
+                                        },
                                         fontSize = 10.sp,
                                         color = Color(0xFF64748B),
                                     )
@@ -476,6 +505,53 @@ fun UsersScreen(controller: PosController) {
                         }
                         HorizontalDivider(color = Color(0xFFF1F5F9))
                     }
+
+                    // Super Admin: Assign specific extra devices when user doesn't have All Devices access
+                    if (actorIsSuperAdmin && permDraft["canViewAllDevices"] != true && devices.isNotEmpty()) {
+                        Text(
+                            text = "Extra Devices This User May View",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = GpowerBlue,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                        Text(
+                            text = "Users always see the device they sign in on. Check any extra devices below:",
+                            fontSize = 11.sp,
+                            color = Color(0xFF64748B),
+                        )
+                        devices.forEach { dev ->
+                            val isAssigned = dev.deviceId in allowedDevicesDraft
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = isAssigned,
+                                    onCheckedChange = { checked ->
+                                        allowedDevicesDraft = if (checked) {
+                                            allowedDevicesDraft + dev.deviceId
+                                        } else {
+                                            allowedDevicesDraft - dev.deviceId
+                                        }
+                                    },
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = dev.name + if (dev.isCurrent) " (This Device)" else "",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = GpowerNavy,
+                                    )
+                                    Text(
+                                        text = "${dev.type.uppercase()} • ${dev.lastSellerEmail.ifBlank { dev.deviceId }}",
+                                        fontSize = 10.sp,
+                                        color = Color(0xFF64748B),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -483,7 +559,11 @@ fun UsersScreen(controller: PosController) {
                     enabled = !busy,
                     colors = ButtonDefaults.buttonColors(containerColor = GpowerEmerald),
                     onClick = {
-                        controller.saveStaffPermissions(target.id, permDraft) { ok ->
+                        controller.saveStaffPermissions(
+                            userId = target.id,
+                            permissions = permDraft,
+                            allowedDeviceIds = if (actorIsSuperAdmin) allowedDevicesDraft.toList() else null,
+                        ) { ok ->
                             if (ok) permTarget = null
                         }
                     },
@@ -493,6 +573,64 @@ fun UsersScreen(controller: PosController) {
             },
             dismissButton = {
                 TextButton(enabled = !busy, onClick = { permTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    // ---- Registered Devices Rename Dialog (Super Admin) ----
+    if (showDevicesDialog && actorIsSuperAdmin) {
+        AlertDialog(
+            onDismissRequest = { if (!busy) showDevicesDialog = false },
+            title = { Text("Registered Devices (${devices.size})", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (devices.isEmpty()) {
+                        Text("No devices registered yet.", fontSize = 12.sp, color = Color(0xFF64748B))
+                    } else {
+                        devices.forEach { dev ->
+                            val draftName = renameDrafts[dev.deviceId] ?: dev.name
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "${dev.type.uppercase()}${if (dev.isCurrent) " • THIS DEVICE" else ""} • ${dev.lastSellerEmail.ifBlank { dev.deviceId }}",
+                                    fontSize = 10.sp,
+                                    color = Color(0xFF64748B),
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    OutlinedTextField(
+                                        value = draftName,
+                                        onValueChange = { next ->
+                                            renameDrafts = renameDrafts.toMutableMap().apply { put(dev.deviceId, next) }
+                                        },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Button(
+                                        enabled = !busy && draftName.trim().isNotEmpty() && draftName.trim() != dev.name,
+                                        onClick = {
+                                            controller.renameDevice(dev.deviceId, draftName)
+                                        },
+                                    ) {
+                                        Text("Save", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                            HorizontalDivider(color = Color(0xFFF1F5F9))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = { showDevicesDialog = false }) { Text("Close") }
             },
         )
     }

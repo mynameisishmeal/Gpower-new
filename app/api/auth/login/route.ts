@@ -5,6 +5,7 @@ import { ApiResponse } from '@/types';
 import { createSession, getSessionCookieOptions } from '@/lib/auth/session';
 import { hashPassword, verifyPassword } from '@/lib/auth/password';
 import { escapeRegex } from '@/lib/dateUtils';
+import { registerDevice, sanitizeDeviceInput } from '@/lib/device';
 
 export async function POST(request: NextRequest) {
   try {
@@ -58,6 +59,12 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Bind this login to a registered device so every sale is tagged by seller + device
+    const deviceInput = sanitizeDeviceInput(body?.device);
+    const boundDevice = deviceInput
+      ? await registerDevice(deviceInput, user.email).catch(() => null)
+      : null;
+
     const token = await createSession({
       userId: user._id.toString(),
       email: user.email,
@@ -65,6 +72,7 @@ export async function POST(request: NextRequest) {
       firstname: user.firstname,
       lastname: user.lastname,
       permissions: user.permissions as Record<string, boolean> | undefined,
+      ...(boundDevice ? boundDevice : {}),
     });
 
     const includeToken = body?.includeToken === true;
@@ -80,6 +88,8 @@ export async function POST(request: NextRequest) {
         firstname: user.firstname,
         lastname: user.lastname,
         permissions: user.permissions,
+        allowedDeviceIds: user.allowedDeviceIds || [],
+        device: boundDevice,
         ...(includeToken ? { token } : {}),
       },
     });

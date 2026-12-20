@@ -416,6 +416,49 @@ class FailoverApiClient(
 
     // ---- Auth (Direct MongoDB -> HTTP Backup -> Offline bcrypt Cache) ----
 
+    private fun buildDevicePayloadJson(): JSONObject = JSONObject().apply {
+        put("deviceId", sessionStore.getOrCreateDeviceId())
+        put("deviceName", sessionStore.deviceName)
+        put("deviceType", sessionStore.deviceType)
+    }
+
+    suspend fun registerCurrentDevice(sellerEmail: String = ""): String {
+        val deviceId = sessionStore.getOrCreateDeviceId()
+        val fallback = sessionStore.deviceName
+        if (directRepo.isConfigured()) {
+            val resolved = directRepo.registerAndResolveDevice(deviceId, fallback, sellerEmail)
+            if (resolved.isNotBlank()) {
+                sessionStore.deviceName = resolved
+                return resolved
+            }
+        }
+        val body = buildDevicePayloadJson().apply { put("includeToken", true) }
+        val httpRes = executeWithFailover("/api/auth/device", "POST", body.toString())
+        if (httpRes is ApiResult.Success) {
+            val devObj = httpRes.data.optJSONObject("device")
+            val serverName = devObj?.optString("deviceName", "")?.trim().orEmpty()
+            if (serverName.isNotEmpty()) sessionStore.deviceName = serverName
+            val newToken = httpRes.data.optString("token", "").trim()
+            val cur = sessionStore.getSession()
+            if (newToken.isNotEmpty() && cur != null) {
+                sessionStore.saveSession(cur.copy(token = newToken))
+            }
+        }
+        return sessionStore.deviceName
+    }
+
+    suspend fun refreshCurrentSession(): UserSession? {
+        val current = sessionStore.getSession() ?: return null
+        if (!directRepo.isConfigured() || current.id.isBlank()) return current
+        return when (val res = directRepo.refreshUserSession(current.id, current.token)) {
+            is ApiResult.Success -> {
+                sessionStore.saveSession(res.data)
+                res.data
+            }
+            else -> current
+        }
+    }
+
     suspend fun login(email: String, password: String): ApiResult<UserSession> {
         // 1. Primary Standalone: Direct MongoDB Atlas
         if (directRepo.isConfigured()) {
@@ -426,6 +469,12 @@ class FailoverApiClient(
                     markDirectDbActive(latency)
                     sessionStore.saveSession(res.data.session)
                     db.upsertCachedUser(res.data.session, res.data.passwordHash)
+                    val resolvedName = directRepo.registerAndResolveDevice(
+                        sessionStore.getOrCreateDeviceId(),
+                        sessionStore.deviceName,
+                        res.data.session.email,
+                    )
+                    sessionStore.deviceName = resolvedName
                     return ApiResult.Success(res.data.session, directDbEndpoint(true, latency))
                 }
                 is ApiResult.HttpError -> return res // authoritative wrong password / missing user
@@ -440,6 +489,7 @@ class FailoverApiClient(
             put("email", email.trim())
             put("password", password)
             put("includeToken", true)
+            put("device", buildDevicePayloadJson())
         }
         when (val res = executeWithFailover("/api/auth/login", "POST", payload.toString(), requireAuth = false)) {
             is ApiResult.Success -> {
@@ -461,6 +511,19 @@ class FailoverApiClient(
                         perms[k] = permsObj.optBoolean(k, false)
                     }
                 }
+                val allowedDevices = mutableListOf<String>()
+                val allowedArr = data.optJSONArray("allowedDeviceIds")
+                if (allowedArr != null) {
+                    for (i in 0 until allowedArr.length()) {
+                        val v = allowedArr.optString(i, "").trim()
+                        if (v.isNotEmpty()) allowedDevices.add(v)
+                    }
+                }
+                val devObj = data.optJSONObject("device")
+                val resolvedDevName = devObj?.optString("deviceName", "")?.trim().orEmpty()
+                if (resolvedDevName.isNotEmpty()) {
+                    sessionStore.deviceName = resolvedDevName
+                }
                 val session = UserSession(
                     id = data.optString("id", data.optString("_id", "")),
                     email = data.optString("email", email.trim().lowercase()),
@@ -469,6 +532,7 @@ class FailoverApiClient(
                     lastname = data.optString("lastname", ""),
                     token = token,
                     permissions = perms,
+                    allowedDeviceIds = allowedDevices,
                 )
                 sessionStore.saveSession(session)
                 // Store local bcrypt hash (never plaintext) so offline login works later
@@ -497,6 +561,7 @@ class FailoverApiClient(
                         lastname = cached.lastname,
                         token = DirectMongoRepository.DIRECT_SESSION_TOKEN,
                         permissions = cached.permissions,
+                        allowedDeviceIds = cached.allowedDeviceIds,
                     )
                     sessionStore.saveSession(offlineSession)
                     _activeServer.value = _activeServer.value.copy(isOnline = false, lastCheckedAt = System.currentTimeMillis())
@@ -864,6 +929,7 @@ class FailoverApiClient(
         discount: Double,
         customerName: String,
         clientRequestId: String,
+        offlineSeller: String = "",
     ): String {
         val itemsArr = JSONArray()
         for (ci in items) {
@@ -897,6 +963,9 @@ class FailoverApiClient(
                 put("customerName", customerName.trim())
             }
             put("clientRequestId", clientRequestId)
+            if (offlineSeller.isNotBlank()) {
+                put("offlineSeller", offlineSeller.trim().lowercase())
+            }
         }.toString()
     }
 
@@ -904,12 +973,27 @@ class FailoverApiClient(
         payloadJson: String,
         clientRequestId: String,
     ): ApiResult<SaleCreateResponse> {
-        val sellerEmail = sessionStore.getSession()?.email ?: "cashier"
+        val queuedSeller = runCatching {
+            JSONObject(payloadJson).optString("offlineSeller", "").trim().lowercase()
+        }.getOrDefault("")
+        val sellerEmail = queuedSeller.ifBlank { sessionStore.getSession()?.email ?: "cashier" }
+        val deviceId = sessionStore.getOrCreateDeviceId()
+        val deviceName = sessionStore.deviceName
+        val deviceType = sessionStore.deviceType
 
         // 1. Primary Standalone: Direct MongoDB Atlas (zero servers needed!)
         if (directRepo.isConfigured()) {
             val started = System.currentTimeMillis()
-            when (val res = directRepo.createSale(payloadJson, clientRequestId, sellerEmail)) {
+            when (
+                val res = directRepo.createSale(
+                    payloadJson = payloadJson,
+                    clientRequestId = clientRequestId,
+                    sellerEmail = sellerEmail,
+                    deviceId = deviceId,
+                    deviceName = deviceName,
+                    deviceType = deviceType,
+                )
+            ) {
                 is ApiResult.Success -> {
                     val latency = System.currentTimeMillis() - started
                     markDirectDbActive(latency)
@@ -948,14 +1032,30 @@ class FailoverApiClient(
 
     // ---- Sales History (Direct DB -> HTTP Backup -> Local SQLite Cache) ----
 
-    suspend fun fetchSales(dateDMY: String, search: String = ""): ApiResult<Pair<List<SaleHistoryRow>, Double>> {
+    suspend fun fetchSales(
+        dateDMY: String,
+        search: String = "",
+        deviceFilter: String = "",
+        sellerScope: String = "",
+    ): ApiResult<Pair<List<SaleHistoryRow>, Double>> {
+        val scope = crmOps.resolveSalesScope(
+            user = sessionStore.getSession(),
+            currentDeviceId = sessionStore.getOrCreateDeviceId(),
+            requestedDeviceId = deviceFilter,
+            requestedSellerScope = sellerScope,
+        )
+        if (scope.forbidden) {
+            return ApiResult.HttpError(403, "Forbidden: You are not allowed to view that device.")
+        }
+        val isUnfilteredDefault = search.isBlank() && deviceFilter.isBlank() && sellerScope.isBlank()
+
         if (directRepo.isConfigured()) {
             val started = System.currentTimeMillis()
-            when (val res = directRepo.fetchSales(dateDMY, search)) {
+            when (val res = directRepo.fetchSales(dateDMY, search, scope.toFilterDocument())) {
                 is ApiResult.Success -> {
                     val latency = System.currentTimeMillis() - started
                     markDirectDbActive(latency)
-                    if (search.isBlank()) {
+                    if (isUnfilteredDefault) {
                         db.replaceCachedSalesForDate(dateDMY, res.data.first)
                     }
                     return ApiResult.Success(res.data, directDbEndpoint(true, latency))
@@ -969,6 +1069,12 @@ class FailoverApiClient(
             append("&limit=200")
             if (search.isNotBlank()) {
                 append("&search=").append(URLEncoder.encode(search.trim(), "UTF-8"))
+            }
+            if (deviceFilter.isNotBlank()) {
+                append("&deviceId=").append(URLEncoder.encode(deviceFilter.trim(), "UTF-8"))
+            }
+            if (sellerScope == "mine") {
+                append("&scope=mine")
             }
         }
         return when (val res = executeWithFailover("/api/sales/list$params")) {
@@ -998,17 +1104,20 @@ class FailoverApiClient(
                             saleTime = o.optString("saletime", ""),
                             customerName = o.optString("customerName", ""),
                             discount = o.optDouble("discount", 0.0),
+                            deviceId = o.optString("deviceId", ""),
+                            deviceName = o.optString("deviceName", ""),
+                            deviceType = o.optString("deviceType", ""),
                         )
                     )
                 }
-                if (search.isBlank()) {
+                if (isUnfilteredDefault) {
                     db.replaceCachedSalesForDate(dateDMY, list)
                 }
                 ApiResult.Success(list to totalAmount, res.servedBy)
             }
             is ApiResult.HttpError -> res
             is ApiResult.NetworkError -> {
-                val cached = db.getCachedSalesForDate(dateDMY, search)
+                val cached = db.getCachedSalesForDate(dateDMY, search).filter { scope.matchesRow(it) }
                 val total = roundCurrency(cached.sumOf { it.productTotal })
                 ApiResult.Success(
                     cached to total,

@@ -9,6 +9,9 @@ export interface SessionData {
   firstname?: string;
   lastname?: string;
   permissions?: Record<string, boolean>;
+  deviceId?: string;
+  deviceName?: string;
+  deviceType?: string;
 }
 
 const SESSION_COOKIE_NAME = 'session';
@@ -85,6 +88,9 @@ export async function createSession(data: SessionData): Promise<string> {
     role: data.role,
     firstname: data.firstname,
     lastname: data.lastname,
+    ...(data.deviceId
+      ? { deviceId: data.deviceId, deviceName: data.deviceName, deviceType: data.deviceType }
+      : {}),
   })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuedAt()
@@ -118,6 +124,9 @@ export async function verifySession(token: string): Promise<SessionData | null> 
       role: payload.role,
       firstname: typeof payload.firstname === 'string' ? payload.firstname : undefined,
       lastname: typeof payload.lastname === 'string' ? payload.lastname : undefined,
+      deviceId: typeof payload.deviceId === 'string' ? payload.deviceId : undefined,
+      deviceName: typeof payload.deviceName === 'string' ? payload.deviceName : undefined,
+      deviceType: typeof payload.deviceType === 'string' ? payload.deviceType : undefined,
     };
   } catch {
     return null;

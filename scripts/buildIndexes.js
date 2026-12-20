@@ -50,7 +50,11 @@ async function buildIndexes() {
 
     // Customer indexes (avoid conflicting non-unique name_1 vs collated unique name index)
     console.log('Building Customer indexes...');
-    await db.collection('customers').createIndex({ email: 1 }, { sparse: true });
+    try {
+      await db.collection('customers').createIndex({ email: 1 }, { sparse: true });
+    } catch (e) {
+      console.log(`⚠️  Customer email index skipped: ${e.message}`);
+    }
     try {
       await db.collection('customers').createIndex({ phone: 1 }, { unique: true, sparse: true });
     } catch (e) {
@@ -102,6 +106,10 @@ async function buildIndexes() {
     await db.collection('sales').createIndex({ seller: 1, saledate: -1 });
     await db.collection('sales').createIndex({ sharedid: 1, saledate: -1 });
     await db.collection('sales').createIndex({ clientRequestId: 1 }, { sparse: true });
+    await db.collection('sales').createIndex({ deviceId: 1 });
+    await db.collection('sales').createIndex({ deviceId: 1, saledate: -1 });
+    await db.collection('sales').createIndex({ deviceId: 1, seller: 1, saledate: -1 });
+    await db.collection('devices').createIndex({ deviceId: 1 }, { unique: true });
     console.log('✅ Sales indexes created');
 
     // Credit indexes
@@ -135,7 +143,11 @@ async function buildIndexes() {
 
     // IdempotencyKey indexes (used by offline POS sync / Android client)
     console.log('Building IdempotencyKey indexes...');
-    await db.collection('idempotencykeys').createIndex({ key: 1 }, { unique: true });
+    try {
+      await db.collection('idempotencykeys').createIndex({ key: 1 }, { unique: true, sparse: true });
+    } catch (e) {
+      console.log(`⚠️  IdempotencyKey key index skipped: ${e.message}`);
+    }
     await db.collection('idempotencykeys').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
     console.log('✅ IdempotencyKey indexes created');
 

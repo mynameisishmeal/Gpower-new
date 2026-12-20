@@ -24,9 +24,16 @@ const SalesSchema = new Schema<ISale>({
   customerId: { type: String, index: true },
   weightDeducted: { type: Boolean, default: false },
   clientRequestId: { type: String, index: true, sparse: true },
+
+  // Device & seller attribution (stamped server-side from the signed session)
+  deviceId: { type: String, index: true },
+  deviceName: { type: String },
+  deviceType: { type: String },
 });
 
 // Compound indexes for common queries
+SalesSchema.index({ deviceId: 1, saledate: -1 });
+SalesSchema.index({ deviceId: 1, seller: 1, saledate: -1 });
 SalesSchema.index({ saledate: -1, seller: 1 });
 SalesSchema.index({ seller: 1, saledate: -1 });
 SalesSchema.index({ sharedid: 1, saledate: -1 });

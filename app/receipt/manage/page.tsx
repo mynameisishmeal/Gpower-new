@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import Navigation from '@/components/Navigation';
 import { Trash2 } from 'lucide-react';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
@@ -18,6 +18,7 @@ interface ReceiptRow {
   saletype: string;
   paymentmethod: string;
   seller: string;
+  deviceName?: string;
   datentime: string;
 }
 
@@ -32,12 +33,51 @@ export default function ReceiptManagePage() {
   const [receipts, setReceipts] = useState<ReceiptRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [deviceOptions, setDeviceOptions] = useState<
+    Array<{ deviceId: string; name: string; isCurrent: boolean }>
+  >([]);
+  const [deviceAccess, setDeviceAccess] = useState({
+    canViewAllDevices: false,
+    canViewOthers: true,
+  });
   const [filters, setFilters] = useState({
     date: '',
     seller: '',
     saletype: '',
     paymentmethod: '',
+    deviceId: '',
+    sellerScope: '',
   });
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    let active = true;
+    const loadDevices = async () => {
+      try {
+        const res = await fetch('/api/devices/list', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        if (!active || !Array.isArray(data.devices)) return;
+        setDeviceOptions(
+          data.devices.map((d: { deviceId: string; name: string; isCurrent?: boolean }) => ({
+            deviceId: d.deviceId,
+            name: d.name,
+            isCurrent: Boolean(d.isCurrent),
+          }))
+        );
+        setDeviceAccess({
+          canViewAllDevices: Boolean(data.canViewAllDevices),
+          canViewOthers: data.canViewOthers !== false,
+        });
+      } catch {
+        // optional dropdown
+      }
+    };
+    void loadDevices();
+    return () => {
+      active = false;
+    };
+  }, [isAuthorized]);
 
   const fetchReceipts = useCallback(async () => {
     setLoading(true);
@@ -47,6 +87,8 @@ export default function ReceiptManagePage() {
       if (filters.seller.trim()) params.append('seller', filters.seller.trim());
       if (filters.saletype) params.append('saletype', filters.saletype);
       if (filters.paymentmethod) params.append('paymentmethod', filters.paymentmethod);
+      if (filters.deviceId) params.append('deviceId', filters.deviceId);
+      if (filters.sellerScope === 'mine') params.append('scope', 'mine');
 
       const res = await fetch(`/api/receipt/filter?${params.toString()}`);
       const data = await res.json().catch(() => ({}));
@@ -70,10 +112,10 @@ export default function ReceiptManagePage() {
       async () => {
         setDeleting(true);
         try {
-          const res = await fetch(
-            `/api/receipt/filter?sharedid=${encodeURIComponent(sharedid)}`,
-            { method: 'DELETE' }
-          );
+          const params = new URLSearchParams({ sharedid });
+          if (filters.deviceId) params.set('deviceId', filters.deviceId);
+          if (filters.sellerScope === 'mine') params.set('scope', 'mine');
+          const res = await fetch(`/api/receipt/filter?${params.toString()}`, { method: 'DELETE' });
           const data = await res.json().catch(() => ({}));
           if (res.ok && data.success) {
             showToast(data.message || 'Receipt deleted', 'success');
@@ -103,10 +145,10 @@ export default function ReceiptManagePage() {
       async () => {
         setDeleting(true);
         try {
-          const res = await fetch(
-            `/api/receipt/filter?date=${encodeURIComponent(filters.date)}`,
-            { method: 'DELETE' }
-          );
+          const params = new URLSearchParams({ date: filters.date });
+          if (filters.deviceId) params.set('deviceId', filters.deviceId);
+          if (filters.sellerScope === 'mine') params.set('scope', 'mine');
+          const res = await fetch(`/api/receipt/filter?${params.toString()}`, { method: 'DELETE' });
           const data = await res.json().catch(() => ({}));
           if (res.ok && data.success) {
             showToast(data.message || 'Receipts deleted', 'success');
@@ -152,6 +194,38 @@ export default function ReceiptManagePage() {
 
           <div className="bg-white rounded-2xl shadow-lg p-6 mb-6">
             <h2 className="text-xl font-semibold text-gray-800 mb-4">Filters</h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+              <select
+                value={filters.deviceId}
+                onChange={(e) => setFilters({ ...filters, deviceId: e.target.value })}
+                className="px-4 py-3 border border-gray-300 rounded-lg bg-white"
+              >
+                <option value="">
+                  {deviceAccess.canViewAllDevices ? 'All devices' : 'This device'}
+                </option>
+                {!deviceAccess.canViewAllDevices && deviceOptions.length > 1 && (
+                  <option value="all">All my permitted devices</option>
+                )}
+                {deviceAccess.canViewAllDevices && (
+                  <option value="current">This device only</option>
+                )}
+                {deviceOptions.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>
+                    {d.name}
+                    {d.isCurrent ? ' (this device)' : ''}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={deviceAccess.canViewOthers ? filters.sellerScope : 'mine'}
+                disabled={!deviceAccess.canViewOthers}
+                onChange={(e) => setFilters({ ...filters, sellerScope: e.target.value })}
+                className="px-4 py-3 border border-gray-300 rounded-lg bg-white"
+              >
+                <option value="">All sellers on selected device(s)</option>
+                <option value="mine">Only my sales</option>
+              </select>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
               <input
                 type="date"
@@ -229,6 +303,7 @@ export default function ReceiptManagePage() {
                     <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Type</th>
                     <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Payment</th>
                     <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Seller</th>
+                    <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Device</th>
                     <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Date</th>
                     <th className="px-4 py-3 text-left text-sm font-semibold text-gray-700">Action</th>
                   </tr>
@@ -236,7 +311,7 @@ export default function ReceiptManagePage() {
                 <tbody>
                   {receipts.length === 0 ? (
                     <tr>
-                      <td colSpan={11} className="px-4 py-8 text-center text-gray-500">
+                      <td colSpan={12} className="px-4 py-8 text-center text-gray-500">
                         {loading ? 'Loading receipts...' : 'No receipts found. Click Search to load records.'}
                       </td>
                     </tr>
@@ -256,6 +331,7 @@ export default function ReceiptManagePage() {
                         <td className="px-4 py-3">{r.saletype}</td>
                         <td className="px-4 py-3 capitalize">{r.paymentmethod}</td>
                         <td className="px-4 py-3">{r.seller}</td>
+                        <td className="px-4 py-3 text-xs text-gray-600">{r.deviceName || '—'}</td>
                         <td className="px-4 py-3">{r.datentime}</td>
                         <td className="px-4 py-3">
                           <button

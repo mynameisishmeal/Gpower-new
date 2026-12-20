@@ -31,6 +31,7 @@ interface SaleRecord {
   paymentmethod?: string;
   saletype?: string;
   seller?: string;
+  deviceName?: string;
   saledate?: string;
   regtime?: string;
 }
@@ -42,6 +43,10 @@ interface FilterState {
   saletype: string;
   paymentmethod: string;
   search: string;
+  /** '' = default for the user, 'all' = every permitted device, otherwise a specific deviceId */
+  deviceId: string;
+  /** '' = every seller on the chosen device(s), 'mine' = only my own sales */
+  sellerScope: string;
 }
 
 type QuickPreset = 'today' | 'yesterday' | '7d' | '30d' | 'this_month';
@@ -55,6 +60,8 @@ function getTodayFilters(): FilterState {
     saletype: 'all',
     paymentmethod: '',
     search: '',
+    deviceId: '',
+    sellerScope: '',
   };
 }
 
@@ -119,6 +126,15 @@ export default function SalesHistoryPage() {
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [sellers, setSellers] = useState<string[]>([]);
+  const [deviceOptions, setDeviceOptions] = useState<
+    Array<{ deviceId: string; name: string; isCurrent: boolean }>
+  >([]);
+  const [deviceAccess, setDeviceAccess] = useState({
+    canViewAllDevices: false,
+    canViewOthers: true,
+    isSuperAdmin: false,
+  });
+  const [scopeLabel, setScopeLabel] = useState('');
   const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' }>({
     key: 'sale_no',
     direction: 'desc',
@@ -154,6 +170,30 @@ export default function SalesHistoryPage() {
     };
 
     void fetchSellers();
+
+    const fetchDevices = async () => {
+      try {
+        const res = await fetch('/api/devices/list', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!active || !Array.isArray(data.devices)) return;
+        setDeviceOptions(
+          data.devices.map((d: { deviceId: string; name: string; isCurrent?: boolean }) => ({
+            deviceId: d.deviceId,
+            name: d.name,
+            isCurrent: Boolean(d.isCurrent),
+          }))
+        );
+        setDeviceAccess({
+          canViewAllDevices: Boolean(data.canViewAllDevices),
+          canViewOthers: data.canViewOthers !== false,
+          isSuperAdmin: Boolean(data.isSuperAdmin),
+        });
+      } catch {
+        // device filter is optional; sales still load for the default scope
+      }
+    };
+    void fetchDevices();
     return () => {
       active = false;
     };
@@ -188,6 +228,8 @@ export default function SalesHistoryPage() {
         if (appliedFilters.search.trim()) {
           params.append('search', appliedFilters.search.trim());
         }
+        if (appliedFilters.deviceId) params.append('deviceId', appliedFilters.deviceId);
+        if (appliedFilters.sellerScope === 'mine') params.append('scope', 'mine');
         params.append('page', currentPage.toString());
         params.append('limit', itemsPerPage.toString());
 
@@ -203,6 +245,7 @@ export default function SalesHistoryPage() {
         }
 
         setSales(Array.isArray(data.sales) ? data.sales : []);
+        setScopeLabel(typeof data.scope?.label === 'string' ? data.scope.label : '');
         setTotalSales(Number(data.pagination?.total) || 0);
         setTotalPages(Math.max(1, Number(data.pagination?.totalPages) || 1));
         setTotalAmount(Number(data.pagination?.totalAmount) || 0);
@@ -331,6 +374,14 @@ export default function SalesHistoryPage() {
     setPageInput('1');
   };
 
+  const handleScopeChange = (key: 'deviceId' | 'sellerScope', value: string) => {
+    const next: FilterState = { ...draftFilters, [key]: value };
+    setDraftFilters(next);
+    setAppliedFilters(next);
+    setCurrentPage(1);
+    setPageInput('1');
+  };
+
   const applyQuickPreset = (preset: QuickPreset) => {
     const { startDate, endDate } = getPresetDates(preset);
     const next: FilterState = {
@@ -367,6 +418,7 @@ export default function SalesHistoryPage() {
       'Payment',
       'Type',
       'Seller',
+      'Device',
       'Date',
     ];
     const rows = sortedSales.map((s) =>
@@ -379,6 +431,7 @@ export default function SalesHistoryPage() {
         s.paymentmethod ?? '',
         s.saletype ?? '',
         s.seller ?? '',
+        s.deviceName ?? '',
         s.saledate ?? '',
       ]
         .map(csvCell)
@@ -406,7 +459,9 @@ export default function SalesHistoryPage() {
     !appliedFilters.seller &&
     appliedFilters.saletype === 'all' &&
     !appliedFilters.paymentmethod &&
-    !appliedFilters.search.trim();
+    !appliedFilters.search.trim() &&
+    !appliedFilters.deviceId &&
+    !appliedFilters.sellerScope;
 
   const hasCustomFilters =
     !isViewingTodayOnly ||
@@ -416,7 +471,9 @@ export default function SalesHistoryPage() {
       draftFilters.seller ||
         draftFilters.saletype !== 'all' ||
         draftFilters.paymentmethod ||
-        draftFilters.search.trim()
+        draftFilters.search.trim() ||
+        draftFilters.deviceId ||
+        draftFilters.sellerScope
     );
 
   const activeRangeLabel =
@@ -495,6 +552,54 @@ export default function SalesHistoryPage() {
                   </button>
                 );
               })}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">Device</label>
+                <select
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg text-sm bg-white"
+                  value={draftFilters.deviceId}
+                  onChange={(e) => handleScopeChange('deviceId', e.target.value)}
+                >
+                  <option value="">
+                    {deviceAccess.canViewAllDevices ? 'All devices' : 'This device'}
+                  </option>
+                  {!deviceAccess.canViewAllDevices && deviceOptions.length > 1 && (
+                    <option value="all">All my permitted devices</option>
+                  )}
+                  {deviceAccess.canViewAllDevices && (
+                    <option value="current">This device only</option>
+                  )}
+                  {deviceOptions.map((d) => (
+                    <option key={d.deviceId} value={d.deviceId}>
+                      {d.name}
+                      {d.isCurrent ? ' (this device)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  Whose sales
+                </label>
+                <select
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg text-sm bg-white"
+                  value={deviceAccess.canViewOthers ? draftFilters.sellerScope : 'mine'}
+                  disabled={!deviceAccess.canViewOthers}
+                  onChange={(e) => handleScopeChange('sellerScope', e.target.value)}
+                >
+                  <option value="">All sellers on the selected device(s)</option>
+                  <option value="mine">Only my sales</option>
+                </select>
+              </div>
+              <div className="flex items-end">
+                {scopeLabel && (
+                  <span className="inline-flex items-center rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-1.5 text-xs font-semibold">
+                    Showing: {scopeLabel}
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4 mb-4">
@@ -697,6 +802,7 @@ export default function SalesHistoryPage() {
                           <div className="mt-2 pt-2 border-t flex items-center justify-between text-xs text-gray-500">
                             <div>
                               <div>Seller: {sale.seller}</div>
+                              {sale.deviceName && <div>Device: {sale.deviceName}</div>}
                               <div>Date: {sale.saledate}</div>
                             </div>
                             {sale.sharedid && (
@@ -782,7 +888,12 @@ export default function SalesHistoryPage() {
                                 {sale.saletype}
                               </span>
                             </td>
-                            <td className="px-4 py-3 text-sm">{sale.seller}</td>
+                            <td className="px-4 py-3 text-sm">
+                              {sale.seller}
+                              {sale.deviceName && (
+                                <div className="text-[11px] text-slate-500">{sale.deviceName}</div>
+                              )}
+                            </td>
                             <td className="px-4 py-3 text-sm">{sale.saledate}</td>
                             <td className="px-4 py-3 text-sm">
                               {sale.sharedid ? (

@@ -11,6 +11,7 @@ import IdempotencyKey from '@/models/IdempotencyKey';
 import { getNextSaleNo } from '@/models/Counter';
 import { ApiResponse, IPaymentMethod } from '@/types';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
+import { resolveDeviceTag } from '@/lib/device';
 import {
   escapeRegex,
   formatDateDMY,
@@ -150,6 +151,8 @@ export async function POST(request: NextRequest) {
     }
 
     const seller = auth.user.email;
+    // Device attribution comes from the signed session (never from the request body)
+    const deviceTag = await resolveDeviceTag(auth.device?.deviceId);
     const trimmedCustomerName =
       typeof customerName === 'string' ? customerName.trim() : '';
 
@@ -501,6 +504,13 @@ export async function POST(request: NextRequest) {
           customerName: trimmedCustomerName || undefined,
           customerId,
           weightDeducted: false,
+          ...(deviceTag
+            ? {
+                deviceId: deviceTag.deviceId,
+                deviceName: deviceTag.deviceName,
+                deviceType: deviceTag.deviceType,
+              }
+            : {}),
           ...(safeClientRequestId ? { clientRequestId: safeClientRequestId } : {}),
         });
       }

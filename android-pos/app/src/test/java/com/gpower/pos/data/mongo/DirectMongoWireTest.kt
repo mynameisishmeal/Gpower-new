@@ -1,5 +1,7 @@
 package com.gpower.pos.data.mongo
 
+import com.gpower.pos.data.model.SaleHistoryRow
+import com.gpower.pos.data.model.UserSession
 import com.gpower.pos.data.network.ApiResult
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -69,6 +71,93 @@ class DirectMongoWireTest {
         }
         val escaped = DirectMongoRepository.escapeRegex("a.b+c(d)[e]")
         assertEquals("a\\.b\\+c\\(d\\)\\[e\\]", escaped)
+    }
+
+    @Test
+    fun salesDeviceAndSellerScopeRulesMatchServerContract() {
+        val crmOps = DirectMongoCrmOps(DirectMongoWireClient(uriProvider = { "" }))
+        val devA = "and_device_aaaaaaaa"
+        val devB = "and_device_bbbbbbbb"
+        val devC = "desk_device_cccccccc"
+
+        val sadmin = UserSession(id = "1", email = "boss@gpower.test", role = "sadmin", token = "t")
+        val worker = UserSession(
+            id = "2",
+            email = "worker1@gpower.test",
+            role = "worker",
+            token = "t",
+            permissions = mapOf("canViewAllDevices" to false, "canViewOthersSales" to true),
+        )
+        val lockedWorker = worker.copy(
+            permissions = mapOf("canViewAllDevices" to false, "canViewOthersSales" to false)
+        )
+        val assignedAdmin = UserSession(
+            id = "3",
+            email = "manager@gpower.test",
+            role = "admin",
+            token = "t",
+            permissions = mapOf("canViewAllDevices" to false, "canViewOthersSales" to true),
+            allowedDeviceIds = listOf(devB),
+        )
+
+        fun row(seller: String, deviceId: String) = SaleHistoryRow(
+            id = "r",
+            saleNo = 1,
+            sharedId = "s1",
+            productName = "Turkey",
+            productPrice = 1000.0,
+            productQuantity = 1.0,
+            productTotal = 1000.0,
+            paymentMethod = "cash",
+            saleType = "Cartons",
+            seller = seller,
+            saleDate = "1-1-2026",
+            saleTime = "12:00 PM",
+            customerName = "",
+            deviceId = deviceId,
+        )
+
+        // 1. Super Admin gets bird's-eye view across all devices and sellers by default
+        val sadminDefault = crmOps.resolveSalesScope(sadmin, devA)
+        assertFalse(sadminDefault.forbidden)
+        assertTrue(sadminDefault.canViewAllDevices)
+        assertTrue(sadminDefault.clauses.isEmpty())
+        assertTrue(sadminDefault.matchesRow(row("worker1@gpower.test", devB)))
+        assertTrue(sadminDefault.matchesRow(row("worker2@gpower.test", "")))
+
+        // 2. Worker defaults to THIS device, seeing all sellers on this device, NOT other devices
+        val workerDefault = crmOps.resolveSalesScope(worker, devA)
+        assertFalse(workerDefault.forbidden)
+        assertEquals(listOf(devA), workerDefault.selectedDeviceIds)
+        assertTrue(workerDefault.matchesRow(row("worker1@gpower.test", devA)))
+        assertTrue(workerDefault.matchesRow(row("worker2@gpower.test", devA)))
+        assertFalse(workerDefault.matchesRow(row("worker1@gpower.test", devB)))
+        // Legacy untagged rows visible only to their own seller
+        assertTrue(workerDefault.matchesRow(row("worker1@gpower.test", "")))
+        assertFalse(workerDefault.matchesRow(row("worker2@gpower.test", "")))
+
+        // 3. Worker toggles "My Sales" on this device
+        val workerMine = crmOps.resolveSalesScope(worker, devA, "", "mine")
+        assertTrue(workerMine.matchesRow(row("worker1@gpower.test", devA)))
+        assertFalse(workerMine.matchesRow(row("worker2@gpower.test", devA)))
+
+        // 4. Worker cannot peek at an unauthorized device
+        val workerSneak = crmOps.resolveSalesScope(worker, devA, devB)
+        assertTrue(workerSneak.forbidden)
+
+        // 5. Locked worker (canViewOthersSales = false) cannot see co-workers even on same device
+        val lockedScope = crmOps.resolveSalesScope(lockedWorker, devA, "", "")
+        assertFalse(lockedScope.canViewOthers)
+        assertTrue(lockedScope.matchesRow(row("worker1@gpower.test", devA)))
+        assertFalse(lockedScope.matchesRow(row("worker2@gpower.test", devA)))
+
+        // 6. Regular Admin assigned extra device B can view A and B, but NOT C
+        val adminPermittedAll = crmOps.resolveSalesScope(assignedAdmin, devA, "all")
+        assertFalse(adminPermittedAll.forbidden)
+        assertTrue(adminPermittedAll.matchesRow(row("worker1@gpower.test", devA)))
+        assertTrue(adminPermittedAll.matchesRow(row("worker2@gpower.test", devB)))
+        assertFalse(adminPermittedAll.matchesRow(row("worker2@gpower.test", devC)))
+        assertTrue(crmOps.resolveSalesScope(assignedAdmin, devA, devC).forbidden)
     }
 
     @Test

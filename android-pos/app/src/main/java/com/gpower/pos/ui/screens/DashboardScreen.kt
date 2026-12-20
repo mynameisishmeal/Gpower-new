@@ -3,6 +3,7 @@ package com.gpower.pos.ui.screens
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,9 +12,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -21,23 +25,30 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RequestQuote
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -69,9 +80,25 @@ fun DashboardScreen(
     val session by controller.session.collectAsState()
     val settings by controller.storeSettings.collectAsState()
     val syncStatus by controller.syncStatus.collectAsState()
+    val devices by controller.devices.collectAsState()
+    val currentDeviceName by controller.currentDeviceName.collectAsState()
+    val selectedDeviceFilter by controller.dashboardDeviceFilter.collectAsState()
+    val selectedSellerScope by controller.dashboardSellerScope.collectAsState()
+
+    var showDevicePicker by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        controller.loadDevices()
         controller.loadDashboardStats()
+    }
+
+    val canViewAllDevices = session?.canViewAllDevices == true
+    val canViewOthers = session?.canViewOthersSales != false
+    val activeDeviceChipLabel = when (selectedDeviceFilter) {
+        "" -> if (canViewAllDevices) "All Devices" else "This Device"
+        "all" -> if (canViewAllDevices) "All Devices" else "All Permitted"
+        "current" -> "This Device"
+        else -> devices.firstOrNull { it.deviceId == selectedDeviceFilter }?.name ?: "Selected Device"
     }
 
     val netToday = roundCurrency(stats.todayRevenue - stats.todayExpenses)
@@ -130,11 +157,72 @@ fun DashboardScreen(
                                 color = Color(0xFFCBD5E1),
                                 fontSize = 12.sp,
                             )
+                            Text(
+                                text = "Terminal: $currentDeviceName",
+                                color = Color(0xFF93C5FD),
+                                fontSize = 11.sp,
+                            )
                         }
                     }
                     IconButton(onClick = { controller.refreshAllData() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White)
                     }
+                }
+            }
+        }
+
+        // Device & Seller Scope Filter Bar
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = Color.White),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Sales Scope", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = GpowerNavy)
+                    if (stats.scopeLabel.isNotBlank()) {
+                        Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFFEEF2FF)) {
+                            Text(
+                                text = stats.scopeLabel,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF4338CA),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FilterChip(
+                        selected = selectedDeviceFilter.isNotEmpty(),
+                        onClick = { showDevicePicker = true },
+                        leadingIcon = {
+                            Icon(Icons.Default.Devices, contentDescription = null, modifier = Modifier.size(14.dp))
+                        },
+                        label = { Text(activeDeviceChipLabel, fontSize = 11.sp) },
+                    )
+                    FilterChip(
+                        selected = canViewOthers && selectedSellerScope != "mine",
+                        enabled = canViewOthers,
+                        onClick = { controller.setDashboardScope(selectedDeviceFilter, "") },
+                        label = { Text("All Sellers", fontSize = 11.sp) },
+                    )
+                    FilterChip(
+                        selected = !canViewOthers || selectedSellerScope == "mine",
+                        onClick = { controller.setDashboardScope(selectedDeviceFilter, "mine") },
+                        label = { Text("My Sales", fontSize = 11.sp) },
+                    )
                 }
             }
         }
@@ -289,6 +377,113 @@ fun DashboardScreen(
         }
 
         Spacer(Modifier.height(8.dp))
+    }
+
+    if (showDevicePicker) {
+        AlertDialog(
+            onDismissRequest = { showDevicePicker = false },
+            title = { Text("Select Device Scope", fontWeight = FontWeight.Bold) },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (canViewAllDevices) {
+                        item {
+                            DevicePickerOption(
+                                title = "All Devices (Bird's-Eye View)",
+                                subtitle = "Combine sales from every desktop, web & POS terminal",
+                                selected = selectedDeviceFilter == "" || selectedDeviceFilter == "all",
+                                onClick = {
+                                    controller.setDashboardScope("", selectedSellerScope)
+                                    showDevicePicker = false
+                                },
+                            )
+                        }
+                        item {
+                            DevicePickerOption(
+                                title = "This Device Only",
+                                subtitle = currentDeviceName,
+                                selected = selectedDeviceFilter == "current",
+                                onClick = {
+                                    controller.setDashboardScope("current", selectedSellerScope)
+                                    showDevicePicker = false
+                                },
+                            )
+                        }
+                    } else {
+                        item {
+                            DevicePickerOption(
+                                title = "This Device",
+                                subtitle = currentDeviceName,
+                                selected = selectedDeviceFilter == "" || selectedDeviceFilter == "current",
+                                onClick = {
+                                    controller.setDashboardScope("", selectedSellerScope)
+                                    showDevicePicker = false
+                                },
+                            )
+                        }
+                        if (devices.size > 1) {
+                            item {
+                                DevicePickerOption(
+                                    title = "All My Permitted Devices",
+                                    subtitle = "${devices.size} devices assigned by Super Admin",
+                                    selected = selectedDeviceFilter == "all",
+                                    onClick = {
+                                        controller.setDashboardScope("all", selectedSellerScope)
+                                        showDevicePicker = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    items(devices, key = { it.deviceId }) { dev ->
+                        DevicePickerOption(
+                            title = dev.name + if (dev.isCurrent) " (This Device)" else "",
+                            subtitle = "${dev.type.uppercase()} • ${dev.lastSellerEmail.ifBlank { dev.deviceId }}",
+                            selected = selectedDeviceFilter == dev.deviceId,
+                            onClick = {
+                                controller.setDashboardScope(dev.deviceId, selectedSellerScope)
+                                showDevicePicker = false
+                            },
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDevicePicker = false }) { Text("Close") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DevicePickerOption(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) Color(0xFFDBEAFE) else Color(0xFFF8FAFC),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                color = if (selected) GpowerBlue else GpowerNavy,
+            )
+            if (subtitle.isNotBlank()) {
+                Text(text = subtitle, fontSize = 11.sp, color = Color(0xFF64748B))
+            }
+        }
     }
 }
 

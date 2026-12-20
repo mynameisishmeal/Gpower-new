@@ -24,7 +24,10 @@ export interface IUser {
     canManageUsers?: boolean;
     canManagePrinters?: boolean;
     canViewSettings?: boolean;
+    canViewAllDevices?: boolean;
+    canViewOthersSales?: boolean;
   };
+  allowedDeviceIds?: string[];
   city?: string;
   birthday?: number;
   birthmonth?: number;
@@ -115,6 +118,9 @@ export interface ISale {
   customerId?: string;
   weightDeducted?: boolean;
   clientRequestId?: string;
+  deviceId?: string;
+  deviceName?: string;
+  deviceType?: string;
 }
 
 // Customer Types

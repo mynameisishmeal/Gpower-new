@@ -11,6 +11,7 @@ interface SaleRow {
   productname: string;
   productquantity: string | number;
   producttotal: string | number;
+  deviceName?: string;
   saledate: string;
 }
 
@@ -24,21 +25,55 @@ function SoldByContent() {
   const [sales, setSales] = useState<SaleRow[]>([]);
   const [totalAmount, setTotalAmount] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
-  // Key pagination by seller so changing ?seller= automatically resets to page 1 without setState-in-effect
-  const [pageState, setPageState] = useState<{ seller: string; page: number }>({
-    seller: sellerParam,
+  const [scopeLabel, setScopeLabel] = useState('');
+  const [deviceOptions, setDeviceOptions] = useState<
+    Array<{ deviceId: string; name: string; isCurrent: boolean }>
+  >([]);
+  const [canViewAllDevices, setCanViewAllDevices] = useState(false);
+  const [selectedDeviceId, setSelectedDeviceId] = useState('');
+  // Key pagination by seller+device so changing filters automatically resets to page 1 without setState-in-effect
+  const scopeKey = `${sellerParam}|${selectedDeviceId}`;
+  const [pageState, setPageState] = useState<{ key: string; page: number }>({
+    key: scopeKey,
     page: 1,
   });
-  const page = pageState.seller === sellerParam ? pageState.page : 1;
+  const page = pageState.key === scopeKey ? pageState.page : 1;
   const setPage = (updater: (prev: number) => number) => {
     setPageState((prev) => {
-      const base = prev.seller === sellerParam ? prev.page : 1;
-      return { seller: sellerParam, page: updater(base) };
+      const base = prev.key === scopeKey ? prev.page : 1;
+      return { key: scopeKey, page: updater(base) };
     });
   };
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    let active = true;
+    const loadDevices = async () => {
+      try {
+        const res = await fetch('/api/devices/list', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        if (!active || !Array.isArray(data.devices)) return;
+        setDeviceOptions(
+          data.devices.map((d: { deviceId: string; name: string; isCurrent?: boolean }) => ({
+            deviceId: d.deviceId,
+            name: d.name,
+            isCurrent: Boolean(d.isCurrent),
+          }))
+        );
+        setCanViewAllDevices(Boolean(data.canViewAllDevices));
+      } catch {
+        // optional device picker
+      }
+    };
+    void loadDevices();
+    return () => {
+      active = false;
+    };
+  }, [isAuthorized]);
 
   useEffect(() => {
     if (!isAuthorized) return;
@@ -59,10 +94,15 @@ function SoldByContent() {
 
       setLoading(true);
       try {
-        const res = await fetch(
-          `/api/sales/list?seller=${encodeURIComponent(sellerParam)}&page=${page}&limit=100`,
-          { signal: controller.signal }
-        );
+        const params = new URLSearchParams({
+          seller: sellerParam,
+          page: String(page),
+          limit: '100',
+        });
+        if (selectedDeviceId) params.set('deviceId', selectedDeviceId);
+        const res = await fetch(`/api/sales/list?${params.toString()}`, {
+          signal: controller.signal,
+        });
         const data = await res.json().catch(() => ({}));
         if (!active) return;
 
@@ -72,6 +112,7 @@ function SoldByContent() {
         }
 
         setSales(Array.isArray(data.sales) ? data.sales : []);
+        setScopeLabel(typeof data.scope?.label === 'string' ? data.scope.label : '');
         setTotalAmount(Number(data.pagination?.totalAmount) || 0);
         setTotalCount(Number(data.pagination?.total) || 0);
         setTotalPages(Number(data.pagination?.totalPages) || 1);
@@ -89,7 +130,7 @@ function SoldByContent() {
       active = false;
       controller.abort();
     };
-  }, [sellerParam, page, isAuthorized]);
+  }, [sellerParam, selectedDeviceId, page, isAuthorized]);
 
   if (authLoading || !isAuthorized) {
     return (
@@ -103,12 +144,35 @@ function SoldByContent() {
     <div className="min-h-screen bg-slate-50">
       <Navigation />
       <div className="max-w-6xl mx-auto p-6">
-        <h1 className="text-2xl font-bold mb-2">
-          {sellerParam ? `Sales by ${sellerParam}` : 'Seller Sales Report'}
-        </h1>
-        <p className="text-sm text-gray-600 mb-4">
-          {totalCount.toLocaleString()} total record(s)
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h1 className="text-2xl font-bold mb-1">
+              {sellerParam ? `Sales by ${sellerParam}` : 'Seller Sales Report'}
+            </h1>
+            <p className="text-sm text-gray-600">
+              {totalCount.toLocaleString()} total record(s)
+              {scopeLabel ? ` · ${scopeLabel}` : ''}
+            </p>
+          </div>
+          <select
+            value={selectedDeviceId}
+            onChange={(e) => setSelectedDeviceId(e.target.value)}
+            aria-label="Filter seller sales by device"
+            className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+          >
+            <option value="">{canViewAllDevices ? 'All devices' : 'This device'}</option>
+            {!canViewAllDevices && deviceOptions.length > 1 && (
+              <option value="all">All my permitted devices</option>
+            )}
+            {canViewAllDevices && <option value="current">This device only</option>}
+            {deviceOptions.map((d) => (
+              <option key={d.deviceId} value={d.deviceId}>
+                {d.name}
+                {d.isCurrent ? ' (this device)' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
 
         {error && (
           <div className="mb-4 rounded-lg bg-red-50 border border-red-200 text-red-700 px-4 py-3 text-sm">
@@ -132,13 +196,14 @@ function SoldByContent() {
                     <th className="p-3">Product</th>
                     <th className="p-3">Quantity</th>
                     <th className="p-3">Total</th>
+                    <th className="p-3">Device</th>
                     <th className="p-3">Date</th>
                   </tr>
                 </thead>
                 <tbody>
                   {sales.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="p-6 text-center text-gray-500">
+                      <td colSpan={6} className="p-6 text-center text-gray-500">
                         No sales recorded for {sellerParam}.
                       </td>
                     </tr>
@@ -151,6 +216,7 @@ function SoldByContent() {
                         <td className="p-3">
                           ₦{(parseFloat(String(sale.producttotal)) || 0).toFixed(2)}
                         </td>
+                        <td className="p-3 text-xs text-gray-600">{sale.deviceName || '—'}</td>
                         <td className="p-3">{sale.saledate}</td>
                       </tr>
                     ))

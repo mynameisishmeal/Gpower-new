@@ -8,12 +8,19 @@ import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 import { ShoppingCart, Package, TrendingUp, Users, AlertTriangle, Plus, LogOut } from 'lucide-react';
 
 interface DashboardStats {
+  scopeLabel?: string;
   todayRevenue: number;
   productsSold: number;
   transactionsToday?: number;
   activeUsers: number;
   lowStock: number;
   lowStockThreshold?: number;
+}
+
+interface DeviceOption {
+  deviceId: string;
+  name: string;
+  isCurrent: boolean;
 }
 
 export default function DashboardPage() {
@@ -28,7 +35,15 @@ export default function DashboardPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [deviceOptions, setDeviceOptions] = useState<DeviceOption[]>([]);
+  const [deviceAccess, setDeviceAccess] = useState({
+    canViewAllDevices: false,
+    canViewOthers: true,
+  });
+  const [selectedDeviceId, setSelectedDeviceId] = useState('');
+  const [sellerScope, setSellerScope] = useState<'' | 'mine'>('');
   const [stats, setStats] = useState<DashboardStats>({
+    scopeLabel: '',
     todayRevenue: 0,
     productsSold: 0,
     transactionsToday: 0,
@@ -41,11 +56,50 @@ export default function DashboardPage() {
     if (!isAuthorized) return;
     let active = true;
 
+    const fetchDevices = async () => {
+      try {
+        const res = await fetch('/api/devices/list', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        if (!active || !Array.isArray(data.devices)) return;
+        setDeviceOptions(
+          data.devices.map((d: { deviceId: string; name: string; isCurrent?: boolean }) => ({
+            deviceId: d.deviceId,
+            name: d.name,
+            isCurrent: Boolean(d.isCurrent),
+          }))
+        );
+        setDeviceAccess({
+          canViewAllDevices: Boolean(data.canViewAllDevices),
+          canViewOthers: data.canViewOthers !== false,
+        });
+      } catch {
+        // optional dropdown; stats still load for the default scope
+      }
+    };
+
+    void fetchDevices();
+    return () => {
+      active = false;
+    };
+  }, [isAuthorized]);
+
+  useEffect(() => {
+    if (!isAuthorized) return;
+    let active = true;
+    const controller = new AbortController();
+
     const fetchStats = async () => {
       setLoading(true);
       setError(null);
       try {
-        const res = await fetch('/api/dashboard/stats');
+        const params = new URLSearchParams();
+        if (selectedDeviceId) params.set('deviceId', selectedDeviceId);
+        if (sellerScope === 'mine') params.set('scope', 'mine');
+        const qs = params.toString();
+        const res = await fetch(`/api/dashboard/stats${qs ? `?${qs}` : ''}`, {
+          signal: controller.signal,
+        });
         const data = await res.json().catch(() => ({}));
         if (!active) return;
 
@@ -54,8 +108,9 @@ export default function DashboardPage() {
           return;
         }
         setStats(data.data);
-      } catch {
-        if (active) setError('Unable to reach server to load dashboard metrics.');
+      } catch (err) {
+        if (!active || (err instanceof DOMException && err.name === 'AbortError')) return;
+        setError('Unable to reach server to load dashboard metrics.');
       } finally {
         if (active) setLoading(false);
       }
@@ -65,8 +120,9 @@ export default function DashboardPage() {
 
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [isAuthorized]);
+  }, [isAuthorized, selectedDeviceId, sellerScope]);
 
   const handleLogout = async () => {
     try {
@@ -138,6 +194,68 @@ export default function DashboardPage() {
         </div>
 
         <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <div className="bg-white rounded-xl p-4 shadow-sm border border-slate-200/80 mb-6 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+                Sales Scope
+              </label>
+              <select
+                value={selectedDeviceId}
+                onChange={(e) => setSelectedDeviceId(e.target.value)}
+                aria-label="Filter dashboard by device"
+                className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white font-medium text-gray-800"
+              >
+                <option value="">
+                  {deviceAccess.canViewAllDevices ? 'All devices' : 'This device'}
+                </option>
+                {!deviceAccess.canViewAllDevices && deviceOptions.length > 1 && (
+                  <option value="all">All my permitted devices</option>
+                )}
+                {deviceAccess.canViewAllDevices && (
+                  <option value="current">This device only</option>
+                )}
+                {deviceOptions.map((d) => (
+                  <option key={d.deviceId} value={d.deviceId}>
+                    {d.name}
+                    {d.isCurrent ? ' (this device)' : ''}
+                  </option>
+                ))}
+              </select>
+
+              <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden text-xs font-semibold">
+                <button
+                  type="button"
+                  disabled={!deviceAccess.canViewOthers}
+                  onClick={() => setSellerScope('')}
+                  className={`px-3 py-2 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                    deviceAccess.canViewOthers && sellerScope === ''
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-white text-gray-700 hover:bg-gray-50'
+                  }`}
+                >
+                  All sellers
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSellerScope('mine')}
+                  className={`px-3 py-2 transition cursor-pointer border-l border-gray-300 ${
+                    !deviceAccess.canViewOthers || sellerScope === 'mine'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-white text-gray-700 hover:bg-gray-50'
+                  }`}
+                >
+                  Only my sales
+                </button>
+              </div>
+            </div>
+
+            {stats.scopeLabel && (
+              <span className="inline-flex items-center self-start md:self-auto rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-1 text-xs font-semibold">
+                Showing: {stats.scopeLabel}
+              </span>
+            )}
+          </div>
+
           {error && (
             <div className="mb-6 rounded-xl bg-red-50 border border-red-200 text-red-700 px-4 py-3 text-sm font-medium">
               {error}

@@ -15,6 +15,7 @@ interface SaleRow {
   saletype?: string;
   saledate?: string;
   seller?: string;
+  deviceName?: string;
   sale_no?: number;
   discount?: number;
   customerName?: string;
@@ -33,6 +34,7 @@ interface ReceiptMeta {
   sharedid: string;
   saledate: string;
   seller: string;
+  deviceName?: string;
   sale_no: number | string;
   customerName?: string;
   discount: number;
@@ -113,6 +115,7 @@ function ReceiptContent() {
           sharedid,
           saledate: first.saledate || '',
           seller: first.seller || '',
+          deviceName: first.deviceName || '',
           sale_no: first.sale_no ?? '',
           customerName: first.customerName,
           discount: maxDiscount,
@@ -218,6 +221,11 @@ function ReceiptContent() {
           <p>
             <strong>Seller:</strong> {receipt.seller}
           </p>
+          {receipt.deviceName && (
+            <p>
+              <strong>Device:</strong> {receipt.deviceName}
+            </p>
+          )}
           {receipt.customerName && (
             <p>
               <strong>Customer:</strong> {receipt.customerName}

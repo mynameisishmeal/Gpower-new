@@ -11,6 +11,7 @@ import com.gpower.pos.data.model.CatalogItem
 import com.gpower.pos.data.model.CreditRecord
 import com.gpower.pos.data.model.Customer
 import com.gpower.pos.data.model.DashboardStats
+import com.gpower.pos.data.model.DeviceRecord
 import com.gpower.pos.data.model.ExpenseRecord
 import com.gpower.pos.data.model.PaymentEntry
 import com.gpower.pos.data.model.PendingSale
@@ -139,6 +140,24 @@ class PosController(
 
     private val _pendingOfflineApproval = MutableStateFlow<PendingOfflineApprovalRequest?>(null)
     val pendingOfflineApproval: StateFlow<PendingOfflineApprovalRequest?> = _pendingOfflineApproval.asStateFlow()
+
+    // ---- Device Identity & Sales Scoping ----
+    val currentDeviceId: String = sessionStore.getOrCreateDeviceId()
+
+    private val _currentDeviceName = MutableStateFlow(sessionStore.deviceName)
+    val currentDeviceName: StateFlow<String> = _currentDeviceName.asStateFlow()
+
+    private val _devices = MutableStateFlow<List<DeviceRecord>>(emptyList())
+    val devices: StateFlow<List<DeviceRecord>> = _devices.asStateFlow()
+
+    private val _salesScopeLabel = MutableStateFlow("")
+    val salesScopeLabel: StateFlow<String> = _salesScopeLabel.asStateFlow()
+
+    private val _dashboardDeviceFilter = MutableStateFlow("")
+    val dashboardDeviceFilter: StateFlow<String> = _dashboardDeviceFilter.asStateFlow()
+
+    private val _dashboardSellerScope = MutableStateFlow("")
+    val dashboardSellerScope: StateFlow<String> = _dashboardSellerScope.asStateFlow()
 
     // ---- Full CRM Feature State Flows ----
     private val _dashboardStats = MutableStateFlow(DashboardStats())
@@ -411,6 +430,10 @@ class PosController(
     fun logout() {
         sessionStore.clearSession()
         _session.value = null
+        _devices.value = emptyList()
+        _salesScopeLabel.value = ""
+        _dashboardDeviceFilter.value = ""
+        _dashboardSellerScope.value = ""
         _offlineApproval.value = OfflineApprovalState()
         _pendingOfflineApproval.value = null
         clearCart()
@@ -553,6 +576,13 @@ class PosController(
                     is ApiResult.Success -> _customers.value = custRes.data
                     else -> _customers.value = db.getCustomers()
                 }
+                // Refresh latest permissions & allowedDeviceIds from MongoDB + sync device name
+                api.refreshCurrentSession()?.let { refreshedSession ->
+                    _session.value = refreshedSession
+                }
+                val resolvedDevName = api.registerCurrentDevice(_session.value?.email ?: "")
+                _currentDeviceName.value = resolvedDevName
+                loadDevices()
                 // Pre-cache Super Admin bcrypt hashes so any Super Admin can approve offline sales during an outage
                 api.syncSuperAdminsForOfflineApproval()
                 if (activeServer.value.isOnline && _offlineApproval.value.approved) {
@@ -731,7 +761,7 @@ class PosController(
         }
 
         val clientRequestId = "z108-${UUID.randomUUID()}"
-        val payloadJson = api.buildSalePayloadJson(items, payments, disc, customer, clientRequestId)
+        val payloadJson = api.buildSalePayloadJson(items, payments, disc, customer, clientRequestId, offlineSeller = seller)
 
         scope.launch {
             _busy.value = true
@@ -805,7 +835,7 @@ class PosController(
         val customer = _selectedCustomer.value.trim()
         val seller = _session.value?.email ?: "cashier"
         val clientRequestId = "z108-${UUID.randomUUID()}"
-        val payloadJson = api.buildSalePayloadJson(items, payments, disc, customer, clientRequestId)
+        val payloadJson = api.buildSalePayloadJson(items, payments, disc, customer, clientRequestId, offlineSeller = seller)
 
         val receipt = ReceiptData(
             saleNo = null,
@@ -927,17 +957,98 @@ class PosController(
         showToast("Sent test screen to Z108 secondary display")
     }
 
+    // ---- Device Registry & Scope Helpers ----
+
+    private fun resolveScope(deviceFilter: String = "", sellerScope: String = "") =
+        api.crmOps.resolveSalesScope(
+            user = _session.value,
+            currentDeviceId = currentDeviceId,
+            requestedDeviceId = deviceFilter,
+            requestedSellerScope = sellerScope,
+            deviceNamesById = _devices.value.associate { it.deviceId to it.name },
+        )
+
+    fun loadDevices() {
+        val current = _session.value ?: return
+        scope.launch {
+            when (val res = api.crmOps.fetchDevices(current, currentDeviceId)) {
+                is ApiResult.Success -> {
+                    _devices.value = res.data
+                    res.data.firstOrNull { it.isCurrent }?.let { mine ->
+                        sessionStore.deviceName = mine.name
+                        _currentDeviceName.value = mine.name
+                    }
+                }
+                else -> {}
+            }
+        }
+    }
+
+    fun renameDevice(deviceId: String, newName: String, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        if (_session.value?.isSuperAdmin != true) {
+            showToast("Only Super Admins can rename devices")
+            onDone(false, "Super Admin access required")
+            return
+        }
+        val clean = newName.trim().replace(Regex("\\s+"), " ").take(60)
+        if (clean.isEmpty()) {
+            onDone(false, "Enter a device name")
+            return
+        }
+        scope.launch {
+            _busy.value = true
+            try {
+                when (val res = api.crmOps.renameDevice(deviceId, clean)) {
+                    is ApiResult.Success -> {
+                        if (deviceId == currentDeviceId) {
+                            sessionStore.deviceName = res.data
+                            _currentDeviceName.value = res.data
+                        }
+                        loadDevices()
+                        showToast("Device renamed to \"${res.data}\"")
+                        onDone(true, "")
+                    }
+                    is ApiResult.HttpError -> {
+                        showToast(res.message)
+                        onDone(false, res.message)
+                    }
+                    is ApiResult.NetworkError -> {
+                        showToast("Offline — renaming devices requires database connection")
+                        onDone(false, res.message)
+                    }
+                }
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun setDashboardScope(deviceFilter: String, sellerScope: String) {
+        _dashboardDeviceFilter.value = deviceFilter
+        _dashboardSellerScope.value = sellerScope
+        loadDashboardStats(deviceFilter, sellerScope)
+    }
+
     // ---- Sales History ----
 
-    fun loadSalesHistory(dateDMY: String = _salesDateDMY.value, search: String = "") {
+    fun loadSalesHistory(
+        dateDMY: String = _salesDateDMY.value,
+        search: String = "",
+        deviceFilter: String = "",
+        sellerScope: String = "",
+    ) {
         _salesDateDMY.value = dateDMY
+        val salesScope = resolveScope(deviceFilter, sellerScope)
+        _salesScopeLabel.value = salesScope.label
         scope.launch {
-            val remoteOrCached: List<SaleHistoryRow> = when (val res = api.fetchSales(dateDMY, search)) {
+            val remoteOrCached: List<SaleHistoryRow> = when (
+                val res = api.fetchSales(dateDMY, search, deviceFilter, sellerScope)
+            ) {
                 is ApiResult.Success -> res.data.first
-                else -> db.getCachedSalesForDate(dateDMY, search)
+                else -> db.getCachedSalesForDate(dateDMY, search).filter { salesScope.matchesRow(it) }
             }
             val offlineRows = if (dateDMY == todayDMY()) {
-                buildTodayPendingSaleRows(search)
+                buildTodayPendingSaleRows(search).filter { salesScope.matchesRow(it) }
             } else {
                 emptyList()
             }
@@ -953,10 +1064,14 @@ class PosController(
         saleTypeFilter: String = "all",
         sellerFilter: String = "all",
         search: String = "",
+        deviceFilter: String = "",
+        sellerScope: String = "",
     ) {
         if (!dateList.isNullOrEmpty()) {
             _salesDateDMY.value = dateList.first()
         }
+        val salesScope = resolveScope(deviceFilter, sellerScope)
+        _salesScopeLabel.value = salesScope.label
         scope.launch {
             _busy.value = true
             try {
@@ -967,18 +1082,24 @@ class PosController(
                         saleTypeFilter = saleTypeFilter,
                         sellerFilter = sellerFilter,
                         search = search,
+                        scope = salesScope,
                     )
                 ) {
                     is ApiResult.Success -> res.data
-                    else -> {
+                    is ApiResult.HttpError -> {
+                        showToast(res.message)
+                        emptyList()
+                    }
+                    is ApiResult.NetworkError -> {
                         val fallbackDate = dateList?.firstOrNull() ?: todayDMY()
-                        db.getCachedSalesForDate(fallbackDate, search)
+                        db.getCachedSalesForDate(fallbackDate, search).filter { salesScope.matchesRow(it) }
                     }
                 }
                 val includesToday = dateList == null || dateList.contains(todayDMY())
                 val offlineRows = if (includesToday) {
                     buildTodayPendingSaleRows(search).filter { row ->
-                        (paymentFilter == "all" || row.paymentMethod.equals(paymentFilter, ignoreCase = true)) &&
+                        salesScope.matchesRow(row) &&
+                            (paymentFilter == "all" || row.paymentMethod.equals(paymentFilter, ignoreCase = true)) &&
                             (saleTypeFilter == "all" || row.saleType.equals(saleTypeFilter, ignoreCase = true)) &&
                             (sellerFilter == "all" || row.seller.equals(sellerFilter, ignoreCase = true))
                     }
@@ -1029,6 +1150,7 @@ class PosController(
                 } else {
                     roundCurrency(ps.totalAmount * rawLineTotals[i] / rawSum)
                 }
+                val queuedSeller = payload.optString("offlineSeller", "").trim().lowercase(Locale.US).ifBlank { seller }
                 val row = SaleHistoryRow(
                     id = "offline-${ps.clientRequestId}-$i",
                     saleNo = 0,
@@ -1039,11 +1161,14 @@ class PosController(
                     productTotal = scaledTotal,
                     paymentMethod = primaryMethod,
                     saleType = obj.optString("saletype", "Cartons"),
-                    seller = seller,
+                    seller = queuedSeller,
                     saleDate = today,
                     saleTime = "$saleTime (Pending Sync)",
                     customerName = customer,
                     discount = if (i == 0) discountVal else 0.0,
+                    deviceId = currentDeviceId,
+                    deviceName = _currentDeviceName.value,
+                    deviceType = "android",
                 )
                 if (q.isEmpty() ||
                     row.productName.lowercase(Locale.US).contains(q) ||
@@ -1094,21 +1219,28 @@ class PosController(
 
     // ---- Full CRM Modules (Direct Standalone MongoDB Atlas) ----
 
-    fun loadDashboardStats() {
+    fun loadDashboardStats(
+        deviceFilter: String = _dashboardDeviceFilter.value,
+        sellerScope: String = _dashboardSellerScope.value,
+    ) {
         scope.launch {
             val threshold = _storeSettings.value.lowStockThreshold.coerceAtLeast(1)
-            when (val res = api.crmOps.fetchDashboardStats(threshold)) {
+            val salesScope = resolveScope(deviceFilter, sellerScope)
+            when (val res = api.crmOps.fetchDashboardStats(threshold, salesScope)) {
                 is ApiResult.Success -> _dashboardStats.value = res.data
-                else -> {
+                is ApiResult.HttpError -> showToast(res.message)
+                is ApiResult.NetworkError -> {
                     // Build lightweight local dashboard fallback from SQLite cache when offline
                     val localCat = db.getCatalog()
-                    val todayRows = _salesHistory.value
+                    val todayRows = (buildTodayPendingSaleRows("") + db.getCachedSalesForDate(todayDMY()))
+                        .filter { salesScope.matchesRow(it) }
                     val payMap = mutableMapOf<String, Double>()
                     todayRows.forEach { r ->
                         val pm = r.paymentMethod.lowercase(Locale.US)
                         payMap[pm] = roundCurrency((payMap[pm] ?: 0.0) + r.productTotal)
                     }
                     _dashboardStats.value = DashboardStats(
+                        scopeLabel = salesScope.label,
                         todayRevenue = roundCurrency(todayRows.sumOf { it.productTotal }),
                         todayReceiptCount = todayRows.map { it.sharedId }.distinct().size,
                         todayExpenses = 0.0,
@@ -1131,7 +1263,10 @@ class PosController(
         customerFilter: String = "all",
         customStartDMY: String = "",
         customEndDMY: String = "",
+        deviceFilter: String = "",
+        sellerScope: String = "",
     ) {
+        val salesScope = resolveScope(deviceFilter, sellerScope)
         scope.launch {
             _busy.value = true
             try {
@@ -1145,6 +1280,7 @@ class PosController(
                         customerFilter = customerFilter,
                         customStartDMY = customStartDMY,
                         customEndDMY = customEndDMY,
+                        scope = salesScope,
                     )
                 ) {
                     is ApiResult.Success -> _analyticsSummary.value = res.data
@@ -1162,10 +1298,11 @@ class PosController(
             showToast("You do not have permission to delete receipts")
             return
         }
+        val deleteScope = resolveScope(deviceFilter = "all", sellerScope = "")
         scope.launch {
             _busy.value = true
             try {
-                when (val res = api.crmOps.reverseAndDeleteReceipt(sharedId)) {
+                when (val res = api.crmOps.reverseAndDeleteReceipt(sharedId, deleteScope)) {
                     is ApiResult.Success -> {
                         showToast("Receipt deleted & stock/customer balances safely reversed")
                         api.syncCatalog().let { if (it is ApiResult.Success) _catalog.value = it.data }
@@ -1326,8 +1463,9 @@ class PosController(
 
     fun loadCustomerSales(customerId: String, customerName: String) {
         _customerSales.value = emptyList()
+        val viewScope = resolveScope(deviceFilter = "all", sellerScope = "")
         scope.launch {
-            when (val res = api.crmOps.fetchCustomerSales(customerId, customerName)) {
+            when (val res = api.crmOps.fetchCustomerSales(customerId, customerName, viewScope)) {
                 is ApiResult.Success -> _customerSales.value = res.data
                 is ApiResult.HttpError -> showToast(res.message)
                 is ApiResult.NetworkError -> showToast(res.message)
@@ -1523,7 +1661,15 @@ class PosController(
             onDone(false, "Only a Super Admin can create Super Admin accounts")
             return
         }
-        val safePerms = if (actor.isSuperAdmin) permissions else permissions.toMutableMap().apply { put("canReprint", false) }
+        val safePerms = if (actor.isSuperAdmin) {
+            permissions
+        } else {
+            permissions.toMutableMap().apply {
+                put("canReprint", false)
+                put("canViewAllDevices", false)
+                put("canViewOthersSales", true)
+            }
+        }
         scope.launch {
             _busy.value = true
             try {
@@ -1581,26 +1727,36 @@ class PosController(
         }
     }
 
-    fun saveStaffPermissions(userId: String, permissions: Map<String, Boolean>, onDone: (Boolean) -> Unit) {
+    fun saveStaffPermissions(
+        userId: String,
+        permissions: Map<String, Boolean>,
+        allowedDeviceIds: List<String>? = null,
+        onDone: (Boolean) -> Unit,
+    ) {
         val actor = _session.value
         if (actor?.hasPermission("canManageUsers") != true) {
             showToast("Permission required to update permissions")
             onDone(false)
             return
         }
+        val existingUser = _staffUsers.value.firstOrNull { it.id == userId }
         val safePerms = if (actor.isSuperAdmin) {
             permissions
         } else {
-            // Only Super Admins can grant or modify Reprint Receipts permission
-            val existingReprint = _staffUsers.value.firstOrNull { it.id == userId }?.permissions?.get("canReprint") == true
-            permissions.toMutableMap().apply { put("canReprint", existingReprint) }
+            // Only Super Admins can modify Reprint or cross-device visibility permissions
+            permissions.toMutableMap().apply {
+                put("canReprint", existingUser?.permissions?.get("canReprint") == true)
+                put("canViewAllDevices", existingUser?.permissions?.get("canViewAllDevices") == true)
+                put("canViewOthersSales", existingUser?.permissions?.get("canViewOthersSales") != false)
+            }
         }
+        val safeDevices = if (actor.isSuperAdmin) allowedDeviceIds else null
         scope.launch {
             _busy.value = true
             try {
-                when (val res = api.crmOps.updateUserPermissions(userId, safePerms)) {
+                when (val res = api.crmOps.updateUserPermissions(userId, safePerms, safeDevices)) {
                     is ApiResult.Success -> {
-                        showToast("Permissions saved")
+                        showToast("Permissions & device access saved")
                         loadUsers()
                         onDone(true)
                     }
