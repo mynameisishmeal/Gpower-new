@@ -70,6 +70,7 @@ import com.gpower.pos.data.model.TrendPointStat
 import com.gpower.pos.data.model.dateOffsetDMY
 import com.gpower.pos.data.model.formatNaira
 import com.gpower.pos.data.model.formatQty
+import com.gpower.pos.data.model.getActiveStoreTimeZone
 import com.gpower.pos.data.model.parseDateDMYToMillis
 import com.gpower.pos.data.model.todayDMY
 import com.gpower.pos.ui.PosController
@@ -158,7 +159,7 @@ fun AnalyticsScreen(controller: PosController) {
     }
 
     fun pickDate(currentDMY: String, onPicked: (String) -> Unit) {
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance(getActiveStoreTimeZone())
         parseDateDMYToMillis(currentDMY)?.let { cal.timeInMillis = it }
         DatePickerDialog(
             context,

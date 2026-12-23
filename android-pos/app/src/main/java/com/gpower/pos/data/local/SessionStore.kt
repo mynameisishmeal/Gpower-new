@@ -5,8 +5,10 @@ import android.content.SharedPreferences
 import android.os.Build
 import com.gpower.pos.BuildConfig
 import com.gpower.pos.data.model.CatalogRestrictions
+import com.gpower.pos.data.model.DEFAULT_STORE_TIMEZONE
 import com.gpower.pos.data.model.StoreSettings
 import com.gpower.pos.data.model.UserSession
+import com.gpower.pos.data.model.setActiveStoreTimeZone
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Base64
@@ -186,8 +188,11 @@ class SessionStore(context: Context) {
         set(value) = prefs.edit().putInt(KEY_PAPER_WIDTH, if (value == 80) 80 else 58).apply()
 
     fun saveStoreSettings(settings: StoreSettings) {
+        val cleanTz = settings.timezone.trim().ifBlank { DEFAULT_STORE_TIMEZONE }
+        setActiveStoreTimeZone(cleanTz)
         prefs.edit()
             .putString(KEY_STORE_NAME, settings.storeName)
+            .putString(KEY_TIMEZONE, cleanTz)
             .putString(KEY_STORE_ADDRESS, settings.storeAddress)
             .putString(KEY_RECEIPT_FOOTER, settings.receiptFooter)
             .putString(KEY_RECEIPT_DISCLAIMER, settings.receiptDisclaimer)
@@ -214,8 +219,14 @@ class SessionStore(context: Context) {
     }
 
     fun getStoreSettings(): StoreSettings {
+        val tz = prefs.getString(KEY_TIMEZONE, DEFAULT_STORE_TIMEZONE)
+            ?.trim()
+            ?.ifBlank { DEFAULT_STORE_TIMEZONE }
+            ?: DEFAULT_STORE_TIMEZONE
+        setActiveStoreTimeZone(tz)
         return StoreSettings(
             storeName = prefs.getString(KEY_STORE_NAME, "GPOWER CRM") ?: "GPOWER CRM",
+            timezone = tz,
             storeAddress = prefs.getString(KEY_STORE_ADDRESS, "") ?: "",
             receiptFooter = prefs.getString(KEY_RECEIPT_FOOTER, "Thank you for your patronage!")
                 ?: "Thank you for your patronage!",
@@ -271,6 +282,7 @@ class SessionStore(context: Context) {
         private const val KEY_AUTO_PRINT = "auto_print_receipts"
         private const val KEY_PAPER_WIDTH = "paper_width_mm"
         private const val KEY_STORE_NAME = "store_name"
+        private const val KEY_TIMEZONE = "store_timezone"
         private const val KEY_STORE_ADDRESS = "store_address"
         private const val KEY_RECEIPT_FOOTER = "receipt_footer"
         private const val KEY_RECEIPT_DISCLAIMER = "receipt_disclaimer"

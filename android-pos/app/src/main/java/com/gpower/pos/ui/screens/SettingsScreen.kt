@@ -63,8 +63,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.BuildConfig
+import com.gpower.pos.data.model.DEFAULT_STORE_TIMEZONE
+import com.gpower.pos.data.model.STORE_TIMEZONE_PRESETS
 import com.gpower.pos.data.model.ServerEndpoint
 import com.gpower.pos.data.model.StoreSettings
+import com.gpower.pos.data.model.currentDateTimeDisplay
 import com.gpower.pos.data.network.FailoverApiClient
 import com.gpower.pos.ui.PosController
 import com.gpower.pos.ui.components.CatalogVisibilityPickerDialog
@@ -117,6 +120,7 @@ fun SettingsScreen(
 
     // Store, Receipt & Alert editor states (Super Admin)
     var sStoreName by remember { mutableStateOf(storeSettings.storeName) }
+    var sTimezone by remember { mutableStateOf(storeSettings.timezone.ifBlank { DEFAULT_STORE_TIMEZONE }) }
     var sStoreAddress by remember { mutableStateOf(storeSettings.storeAddress) }
     var sReceiptFooter by remember { mutableStateOf(storeSettings.receiptFooter) }
     var sReceiptDisclaimer by remember { mutableStateOf(storeSettings.receiptDisclaimer) }
@@ -137,6 +141,7 @@ fun SettingsScreen(
 
     LaunchedEffect(storeSettings) {
         sStoreName = storeSettings.storeName
+        sTimezone = storeSettings.timezone.ifBlank { DEFAULT_STORE_TIMEZONE }
         sStoreAddress = storeSettings.storeAddress
         sReceiptFooter = storeSettings.receiptFooter
         sReceiptDisclaimer = storeSettings.receiptDisclaimer
@@ -171,6 +176,7 @@ fun SettingsScreen(
         val threshold = sLowStockThreshold.trim().toIntOrNull()?.coerceAtLeast(1) ?: 10
         return storeSettings.copy(
             storeName = sStoreName.trim().ifBlank { "GPOWER CRM" },
+            timezone = sTimezone.trim().ifBlank { DEFAULT_STORE_TIMEZONE },
             storeAddress = sStoreAddress.trim(),
             receiptFooter = sReceiptFooter.trim(),
             receiptDisclaimer = sReceiptDisclaimer.trim(),
@@ -486,9 +492,31 @@ fun SettingsScreen(
                         Text("Alert Settings", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = GpowerNavy)
                     }
                     Text(
-                        text = "Low Stock Threshold controls Dashboard & Inventory alerts right away. Alert Email and Telegram contacts are stored in your shared database settings.",
+                        text = "Store Timezone & Low Stock Threshold apply across Web, Desktop, and Z108 handhelds right away.",
                         fontSize = 11.sp,
                         color = Color(0xFF64748B),
+                    )
+
+                    Text("Store Timezone", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = GpowerNavy)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        STORE_TIMEZONE_PRESETS.forEach { (tzId, label) ->
+                            FilterChip(
+                                selected = sTimezone == tzId,
+                                onClick = { sTimezone = tzId },
+                                label = { Text(label, fontSize = 11.sp) },
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Store clock preview: ${currentDateTimeDisplay(sTimezone)} ($sTimezone)",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = GpowerBlue,
                     )
 
                     OutlinedTextField(

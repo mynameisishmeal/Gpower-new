@@ -6,6 +6,7 @@ import com.gpower.pos.data.model.CatalogRestrictions
 import com.gpower.pos.data.model.CreditPaymentRecord
 import com.gpower.pos.data.model.CreditRecord
 import com.gpower.pos.data.model.CustomerStat
+import com.gpower.pos.data.model.DEFAULT_STORE_TIMEZONE
 import com.gpower.pos.data.model.DashboardStats
 import com.gpower.pos.data.model.DeviceRecord
 import com.gpower.pos.data.model.ExpenseRecord
@@ -19,6 +20,7 @@ import com.gpower.pos.data.model.UserSession
 import com.gpower.pos.data.model.dateOffsetDMY
 import com.gpower.pos.data.model.dateRangeDMYList
 import com.gpower.pos.data.model.formatDateDMY
+import com.gpower.pos.data.model.getActiveStoreTimeZone
 import com.gpower.pos.data.model.normalizeDateToDMY
 import com.gpower.pos.data.model.normalizeName
 import com.gpower.pos.data.model.parseDateDMYToMillis
@@ -1571,7 +1573,7 @@ class DirectMongoCrmOps(
         customStartDMY: String = "",
         customEndDMY: String = "",
     ): Pair<List<String>?, List<String>?> {
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance(getActiveStoreTimeZone())
         return when (period) {
             "today" -> listOf(todayDMY()) to listOf(dateOffsetDMY(1))
             "yesterday" -> listOf(dateOffsetDMY(1)) to listOf(dateOffsetDMY(2))
@@ -1583,7 +1585,7 @@ class DirectMongoCrmOps(
                 val year = cal.get(Calendar.YEAR)
                 val todayDay = cal.get(Calendar.DAY_OF_MONTH)
                 val curr = (1..todayDay).map { day -> "$day-$month-$year" }
-                val prevCal = Calendar.getInstance().apply { add(Calendar.MONTH, -1) }
+                val prevCal = Calendar.getInstance(getActiveStoreTimeZone()).apply { add(Calendar.MONTH, -1) }
                 val pMonth = prevCal.get(Calendar.MONTH) + 1
                 val pYear = prevCal.get(Calendar.YEAR)
                 val maxDay = minOf(todayDay, prevCal.getActualMaximum(Calendar.DAY_OF_MONTH))
@@ -1591,18 +1593,18 @@ class DirectMongoCrmOps(
                 curr to prev
             }
             "last_month" -> {
-                val lm = Calendar.getInstance().apply { add(Calendar.MONTH, -1) }
+                val lm = Calendar.getInstance(getActiveStoreTimeZone()).apply { add(Calendar.MONTH, -1) }
                 val m = lm.get(Calendar.MONTH) + 1
                 val y = lm.get(Calendar.YEAR)
                 val curr = (1..lm.getActualMaximum(Calendar.DAY_OF_MONTH)).map { d -> "$d-$m-$y" }
-                val lm2 = Calendar.getInstance().apply { add(Calendar.MONTH, -2) }
+                val lm2 = Calendar.getInstance(getActiveStoreTimeZone()).apply { add(Calendar.MONTH, -2) }
                 val m2 = lm2.get(Calendar.MONTH) + 1
                 val y2 = lm2.get(Calendar.YEAR)
                 val prev = (1..lm2.getActualMaximum(Calendar.DAY_OF_MONTH)).map { d -> "$d-$m2-$y2" }
                 curr to prev
             }
             "year" -> {
-                val startOfYear = Calendar.getInstance().apply {
+                val startOfYear = Calendar.getInstance(getActiveStoreTimeZone()).apply {
                     set(Calendar.MONTH, Calendar.JANUARY)
                     set(Calendar.DAY_OF_MONTH, 1)
                 }
@@ -1613,11 +1615,11 @@ class DirectMongoCrmOps(
                 val curr = dateRangeDMYList(customStartDMY.ifBlank { todayDMY() }, customEndDMY.ifBlank { todayDMY() })
                 val startMs = parseDateDMYToMillis(curr.first()) ?: System.currentTimeMillis()
                 val days = curr.size.coerceAtLeast(1)
-                val prevEnd = Calendar.getInstance().apply {
+                val prevEnd = Calendar.getInstance(getActiveStoreTimeZone()).apply {
                     timeInMillis = startMs
                     add(Calendar.DAY_OF_MONTH, -1)
                 }
-                val prevStart = Calendar.getInstance().apply {
+                val prevStart = Calendar.getInstance(getActiveStoreTimeZone()).apply {
                     timeInMillis = prevEnd.timeInMillis
                     add(Calendar.DAY_OF_MONTH, -(days - 1))
                 }
@@ -2532,6 +2534,7 @@ class DirectMongoCrmOps(
 
             val setDoc = BsonDocument("singletonKey", BsonString("global"))
                 .append("storeName", BsonString(settings.storeName.trim().ifBlank { "GPOWER CRM" }))
+                .append("timezone", BsonString(settings.timezone.trim().ifBlank { DEFAULT_STORE_TIMEZONE }))
                 .append("storeAddress", BsonString(settings.storeAddress.trim()))
                 .append("receiptFooter", BsonString(settings.receiptFooter.trim()))
                 .append("receiptDisclaimer", BsonString(settings.receiptDisclaimer.trim()))

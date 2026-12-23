@@ -4,7 +4,8 @@ import connectDB from '@/lib/mongodb';
 import Credit from '@/models/Credit';
 import Customer from '@/models/Customer';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
-import { formatDateDMY, normalizeDateToDMY, parseFiniteNumber, roundCurrency } from '@/lib/dateUtils';
+import { formatDateDMYInTimeZone, normalizeDateToDMY, parseFiniteNumber, roundCurrency } from '@/lib/dateUtils';
+import { getStoreTimezone } from '@/lib/storeTime';
 
 export async function POST(req: NextRequest) {
   try {
@@ -34,7 +35,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let saleDate = formatDateDMY(new Date());
+    const storeTz = await getStoreTimezone();
+    let saleDate = formatDateDMYInTimeZone(new Date(), storeTz);
     if (typeof body?.saleDate === 'string' && body.saleDate.trim()) {
       const normalized = normalizeDateToDMY(body.saleDate);
       if (!normalized) {

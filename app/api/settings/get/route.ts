@@ -26,6 +26,7 @@ export async function GET() {
             $setOnInsert: {
               singletonKey: 'global',
               storeName: 'GPOWER CRM',
+              timezone: 'Africa/Lagos',
               receiptFooter: 'Thank you!',
               lowStockThreshold: 10,
               inventoryAlertsEnabled: false,
@@ -35,6 +36,10 @@ export async function GET() {
           { upsert: true, new: true }
         ).lean();
       }
+    }
+
+    if (settings && !settings.timezone) {
+      settings = { ...settings, timezone: 'Africa/Lagos' };
     }
 
     // Strip admin-only alert targets and tunnel diagnostics for non-Super-Admin callers

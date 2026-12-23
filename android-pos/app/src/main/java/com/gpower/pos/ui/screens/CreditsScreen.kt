@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpower.pos.data.model.CreditRecord
 import com.gpower.pos.data.model.formatNaira
+import com.gpower.pos.data.model.getActiveStoreTimeZone
 import com.gpower.pos.data.model.isDateBeforeToday
 import com.gpower.pos.data.model.parseDateDMYToMillis
 import com.gpower.pos.data.model.roundCurrency
@@ -91,7 +92,7 @@ fun CreditsScreen(controller: PosController) {
     }
 
     fun pickDueDate(credit: CreditRecord) {
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance(getActiveStoreTimeZone())
         parseDateDMYToMillis(credit.dueDate)?.let { cal.timeInMillis = it }
         DatePickerDialog(
             context,

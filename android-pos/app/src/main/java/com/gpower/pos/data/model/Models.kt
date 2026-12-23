@@ -7,7 +7,37 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.roundToLong
+
+const val DEFAULT_STORE_TIMEZONE = "Africa/Lagos"
+
+val STORE_TIMEZONE_PRESETS: List<Pair<String, String>> = listOf(
+    "Africa/Lagos" to "Nigeria — WAT (Africa/Lagos, UTC+1)",
+    "Africa/Accra" to "Ghana — GMT (Africa/Accra, UTC+0)",
+    "Africa/Johannesburg" to "South Africa — SAST (UTC+2)",
+    "Africa/Nairobi" to "Kenya — EAT (UTC+3)",
+    "Europe/London" to "UK — London (Europe/London)",
+    "America/New_York" to "US Eastern (America/New_York)",
+    "America/Chicago" to "US Central (America/Chicago)",
+    "America/Los_Angeles" to "US Pacific (America/Los_Angeles)",
+    "Asia/Dubai" to "UAE — Dubai (UTC+4)",
+    "UTC" to "UTC (UTC+0)",
+)
+
+@Volatile
+private var activeStoreTimezoneId: String = DEFAULT_STORE_TIMEZONE
+
+fun setActiveStoreTimeZone(tzId: String?) {
+    val clean = tzId?.trim().orEmpty()
+    if (clean.isNotEmpty() && TimeZone.getAvailableIDs().contains(clean)) {
+        activeStoreTimezoneId = clean
+    } else if (clean.isEmpty()) {
+        activeStoreTimezoneId = DEFAULT_STORE_TIMEZONE
+    }
+}
+
+fun getActiveStoreTimeZone(): TimeZone = TimeZone.getTimeZone(activeStoreTimezoneId)
 
 data class CatalogRestrictions(
     val hiddenSaleTypes: List<String> = emptyList(), // "Cartons" | "Kilos"
@@ -251,6 +281,7 @@ data class SaleHistoryRow(
 
 data class StoreSettings(
     val storeName: String = "GPOWER CRM",
+    val timezone: String = DEFAULT_STORE_TIMEZONE,
     val storeAddress: String = "",
     val receiptFooter: String = "Thank you for your patronage!",
     val receiptDisclaimer: String = "",
@@ -424,7 +455,7 @@ fun formatDateDMY(cal: Calendar): String {
 }
 
 fun dateOffsetDMY(daysAgo: Int): String {
-    val cal = Calendar.getInstance()
+    val cal = Calendar.getInstance(getActiveStoreTimeZone())
     cal.add(Calendar.DAY_OF_MONTH, -daysAgo)
     return formatDateDMY(cal)
 }
@@ -437,7 +468,7 @@ fun parseDateDMYToMillis(dmy: String): Long? {
     val y = parts[2].toIntOrNull() ?: return null
     if (y !in 1970..2100 || m !in 1..12 || d !in 1..31) return null
     return runCatching {
-        val cal = Calendar.getInstance().apply {
+        val cal = Calendar.getInstance(getActiveStoreTimeZone()).apply {
             isLenient = false
             set(Calendar.YEAR, y)
             set(Calendar.MONTH, m - 1)
@@ -469,7 +500,7 @@ fun normalizeDateToDMY(raw: String): String? {
 }
 
 fun millisToDMY(millis: Long): String {
-    val cal = Calendar.getInstance().apply { timeInMillis = millis }
+    val cal = Calendar.getInstance(getActiveStoreTimeZone()).apply { timeInMillis = millis }
     return formatDateDMY(cal)
 }
 
@@ -480,7 +511,7 @@ fun dateRangeDMYList(startDMY: String, endDMY: String): List<String> {
     val from = minOf(startMs, endMs)
     val to = maxOf(startMs, endMs)
     val out = mutableListOf<String>()
-    val cal = Calendar.getInstance().apply { timeInMillis = from }
+    val cal = Calendar.getInstance(getActiveStoreTimeZone()).apply { timeInMillis = from }
     var guard = 0
     while (cal.timeInMillis <= to && guard < 400) {
         out.add(formatDateDMY(cal))
@@ -535,12 +566,15 @@ fun formatQty(qty: Double): String {
     }
 }
 
-/** Matches backend D-M-YYYY format (no leading zeros). */
+/** Matches backend D-M-YYYY format (no leading zeros) in the configured store timezone. */
 fun todayDMY(): String {
-    val cal = Calendar.getInstance()
+    val cal = Calendar.getInstance(getActiveStoreTimeZone())
     return "${cal.get(Calendar.DAY_OF_MONTH)}-${cal.get(Calendar.MONTH) + 1}-${cal.get(Calendar.YEAR)}"
 }
 
-fun currentDateTimeDisplay(): String {
-    return SimpleDateFormat("EEE, MMM d, yyyy h:mm a", Locale.US).format(Date())
+fun currentDateTimeDisplay(timeZoneId: String? = null): String {
+    val tz = if (!timeZoneId.isNullOrBlank()) TimeZone.getTimeZone(timeZoneId.trim()) else getActiveStoreTimeZone()
+    return SimpleDateFormat("EEE, MMM d, yyyy h:mm a", Locale.US).apply {
+        timeZone = tz
+    }.format(Date())
 }

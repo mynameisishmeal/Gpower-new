@@ -18,12 +18,13 @@ import {
 } from '@/lib/catalogVisibility';
 import {
   escapeRegex,
-  formatDateDMY,
+  formatDateDMYInTimeZone,
   formatTime12h,
   normalizeName,
   parseFiniteNumber,
   roundCurrency,
 } from '@/lib/dateUtils';
+import { getStoreTimezone } from '@/lib/storeTime';
 
 interface RawSaleItem {
   itemId?: unknown; // Optional MongoDB Stock/Product _id (prevents whitespace & duplicate-name collisions)
@@ -635,10 +636,12 @@ export async function POST(request: NextRequest) {
     const sharedId = generateSharedId();
     createdSharedId = sharedId;
     const nextSaleNo = await getNextSaleNo();
+    const storeTz = await getStoreTimezone();
     const now = new Date();
-    const saledate = formatDateDMY(now);
-    const saletime = formatTime12h(now);
+    const saledate = formatDateDMYInTimeZone(now, storeTz);
+    const saletime = formatTime12h(now, storeTz);
     const datentime = now.toLocaleString('en-US', {
+      timeZone: storeTz,
       weekday: 'long',
       year: 'numeric',
       month: 'long',
@@ -751,6 +754,8 @@ export async function POST(request: NextRequest) {
       payments,
       customerName: trimmedCustomerName || undefined,
       deviceName: deviceTag?.deviceName || '',
+      saledate,
+      saletime,
       datentime,
     };
 

@@ -7,6 +7,7 @@ import com.gpower.pos.data.model.CartItem
 import com.gpower.pos.data.model.CatalogItem
 import com.gpower.pos.data.model.CatalogRestrictions
 import com.gpower.pos.data.model.Customer
+import com.gpower.pos.data.model.DEFAULT_STORE_TIMEZONE
 import com.gpower.pos.data.model.PaymentEntry
 import com.gpower.pos.data.model.SaleHistoryRow
 import com.gpower.pos.data.model.ServerEndpoint
@@ -725,6 +726,7 @@ class FailoverApiClient(
                 }
                 val settings = StoreSettings(
                     storeName = s.optString("storeName", "GPOWER CRM"),
+                    timezone = s.optString("timezone", DEFAULT_STORE_TIMEZONE).trim().ifBlank { DEFAULT_STORE_TIMEZONE },
                     storeAddress = s.optString("storeAddress", ""),
                     receiptFooter = s.optString("receiptFooter", "Thank you for your patronage!"),
                     receiptDisclaimer = s.optString("receiptDisclaimer", ""),

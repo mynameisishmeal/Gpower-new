@@ -2,8 +2,73 @@
  * Shared date, currency, regex, and input sanitization utilities.
  */
 
+export const DEFAULT_STORE_TIMEZONE = 'Africa/Lagos';
+
+export const STORE_TIMEZONE_PRESETS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: 'Africa/Lagos', label: 'Nigeria — West Africa Time (Africa/Lagos, UTC+1)' },
+  { id: 'Africa/Accra', label: 'Ghana — GMT (Africa/Accra, UTC+0)' },
+  { id: 'Africa/Johannesburg', label: 'South Africa — SAST (Africa/Johannesburg, UTC+2)' },
+  { id: 'Africa/Nairobi', label: 'Kenya — EAT (Africa/Nairobi, UTC+3)' },
+  { id: 'Europe/London', label: 'UK — London (Europe/London)' },
+  { id: 'America/New_York', label: 'US Eastern (America/New_York)' },
+  { id: 'America/Chicago', label: 'US Central (America/Chicago)' },
+  { id: 'America/Los_Angeles', label: 'US Pacific (America/Los_Angeles)' },
+  { id: 'Asia/Dubai', label: 'UAE — Dubai (Asia/Dubai, UTC+4)' },
+  { id: 'UTC', label: 'UTC (UTC+0)' },
+];
+
+export function isValidTimeZone(timeZone: string): boolean {
+  const tz = typeof timeZone === 'string' ? timeZone.trim() : '';
+  if (!tz || tz.length > 64) return false;
+  try {
+    Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveTimeZone(timeZone?: string): string {
+  if (timeZone && isValidTimeZone(timeZone)) return timeZone.trim();
+  return DEFAULT_STORE_TIMEZONE;
+}
+
+function getDatePartsInTimeZone(date: Date, timeZone: string) {
+  const safeTz = resolveTimeZone(timeZone);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: safeTz,
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).formatToParts(date);
+
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  return {
+    year: parseInt(map.year || String(date.getFullYear()), 10),
+    month: parseInt(map.month || String(date.getMonth() + 1), 10),
+    day: parseInt(map.day || String(date.getDate()), 10),
+    hour: parseInt(map.hour || '12', 10),
+    minute: (map.minute || '00').padStart(2, '0'),
+    dayPeriod: (map.dayPeriod || 'AM').toUpperCase(),
+  };
+}
+
 export function formatDateDMY(date: Date = new Date()): string {
   return `${date.getDate()}-${date.getMonth() + 1}-${date.getFullYear()}`;
+}
+
+export function formatDateDMYInTimeZone(
+  date: Date = new Date(),
+  timeZone: string = DEFAULT_STORE_TIMEZONE
+): string {
+  const p = getDatePartsInTimeZone(date, timeZone);
+  return `${p.day}-${p.month}-${p.year}`;
 }
 
 export function formatDateISO(date: Date = new Date()): string {
@@ -13,12 +78,29 @@ export function formatDateISO(date: Date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
-export function formatTime12h(date: Date = new Date()): string {
-  const hours = date.getHours();
-  const minutes = date.getMinutes().toString().padStart(2, '0');
-  const ampm = hours >= 12 ? 'PM' : 'AM';
-  const displayHours = hours % 12 || 12;
-  return `${displayHours}:${minutes} ${ampm}`;
+export function formatDateISOInTimeZone(
+  date: Date = new Date(),
+  timeZone: string = DEFAULT_STORE_TIMEZONE
+): string {
+  const p = getDatePartsInTimeZone(date, timeZone);
+  return `${p.year}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+}
+
+export function formatTime12h(
+  date: Date = new Date(),
+  timeZone: string = DEFAULT_STORE_TIMEZONE
+): string {
+  const p = getDatePartsInTimeZone(date, timeZone);
+  return `${p.hour}:${p.minute} ${p.dayPeriod}`;
+}
+
+/**
+ * Returns a local calendar-midnight Date corresponding to "today" in the given store timezone.
+ * Safe to pass into local calendar math (`enumerateDateKeysDMY`, `formatDateDMY`, etc.).
+ */
+export function getTodayLocalInTimeZone(timeZone: string = DEFAULT_STORE_TIMEZONE): Date {
+  const p = getDatePartsInTimeZone(new Date(), timeZone);
+  return new Date(p.year, p.month - 1, p.day);
 }
 
 /**

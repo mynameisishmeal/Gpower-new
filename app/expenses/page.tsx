@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
 import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
+import { DEFAULT_STORE_TIMEZONE, formatDateISOInTimeZone } from '@/lib/dateUtils';
 import { Plus, Trash2, TrendingDown, Loader2 } from 'lucide-react';
 import { useConfirmModal } from '@/components/ConfirmModal';
 
@@ -17,11 +18,8 @@ interface ExpenseRecord {
   addedBy: string;
 }
 
-function getTodayIsoDate(): string {
-  const today = new Date();
-  return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(
-    today.getDate()
-  ).padStart(2, '0')}`;
+function getTodayIsoDate(timeZone: string = DEFAULT_STORE_TIMEZONE): string {
+  return formatDateISOInTimeZone(new Date(), timeZone);
 }
 
 export default function ExpensesPage() {
@@ -75,6 +73,29 @@ export default function ExpensesPage() {
   useEffect(() => {
     if (!isAuthorized) return;
     void fetchExpenses();
+
+    let active = true;
+    const defaultToday = getTodayIsoDate(DEFAULT_STORE_TIMEZONE);
+    fetch('/api/settings/get', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json().catch(() => ({})) : null))
+      .then((data) => {
+        if (!active) return;
+        const tz =
+          typeof data?.settings?.timezone === 'string' && data.settings.timezone.trim()
+            ? data.settings.timezone.trim()
+            : DEFAULT_STORE_TIMEZONE;
+        const tzToday = getTodayIsoDate(tz);
+        if (tzToday !== defaultToday) {
+          setFormData((prev) =>
+            prev.expenseDate === defaultToday ? { ...prev, expenseDate: tzToday } : prev
+          );
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
   }, [isAuthorized, fetchExpenses]);
 
   const handleSubmit = async () => {

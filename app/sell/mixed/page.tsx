@@ -5,6 +5,11 @@ import Navigation from '@/components/Navigation';
 import { Trash2, Bluetooth, Printer, TestTube2 } from 'lucide-react';
 import { BluetoothPrinter } from '@/lib/bluetooth';
 import { formatReceiptWithSettings } from '@/lib/receiptFormatter';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  formatDateDMYInTimeZone,
+  formatTime12h,
+} from '@/lib/dateUtils';
 import { useToast } from '@/components/Toast';
 import { SearchableSelect } from '@/components/SearchableSelect';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
@@ -98,6 +103,7 @@ export default function SellMixedPage() {
     footerSize: 0,
     autoCut: true,
     paperWidth: 58 as 58 | 80,
+    timezone: DEFAULT_STORE_TIMEZONE,
   });
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethodsState>(EMPTY_PAYMENTS);
 
@@ -234,6 +240,10 @@ export default function SellMixedPage() {
           footerSize: data.settings.footerSize ?? 0,
           autoCut: data.settings.autoCut ?? true,
           paperWidth: data.settings.paperWidth === 80 ? 80 : 58,
+          timezone:
+            typeof data.settings.timezone === 'string' && data.settings.timezone.trim()
+              ? data.settings.timezone.trim()
+              : DEFAULT_STORE_TIMEZONE,
         });
       }
     } catch {
@@ -539,6 +549,8 @@ export default function SellMixedPage() {
     seller: string;
     deviceName?: string;
     saleNo?: number;
+    saledate?: string;
+    saletime?: string;
     customer: string;
     items: Array<{ name: string; price: number; quantity: number; total: number; saletype: string }>;
     subtotalVal: number;
@@ -547,12 +559,9 @@ export default function SellMixedPage() {
     paymentsList: Array<{ method: string; amount: number }>;
   }) => {
     const now = new Date();
-    const hours = now.getHours();
-    const minutes = now.getMinutes().toString().padStart(2, '0');
-    const ampm = hours >= 12 ? 'PM' : 'AM';
-    const displayHours = hours % 12 || 12;
-    const currentTime = `${displayHours}:${minutes} ${ampm}`;
-    const currentDate = `${now.getDate()}-${now.getMonth() + 1}-${now.getFullYear()}`;
+    const tz = receiptSettings.timezone || DEFAULT_STORE_TIMEZONE;
+    const currentDate = payload.saledate || formatDateDMYInTimeZone(now, tz);
+    const currentTime = payload.saletime || formatTime12h(now, tz);
     const cols = receiptSettings.paperWidth === 80 ? 48 : 32;
     const eq = '='.repeat(cols);
     const dash = '-'.repeat(cols);
@@ -723,6 +732,8 @@ export default function SellMixedPage() {
         seller,
         deviceName: saveResult.data?.deviceName || currentUser?.device?.deviceName || '',
         saleNo: saveResult.data?.saleNo,
+        saledate: saveResult.data?.saledate,
+        saletime: saveResult.data?.saletime,
         customer: saveResult.data?.customerName || trimmedCustomer,
         items: serverItems,
         subtotalVal: Number(saveResult.data?.subtotal ?? subtotal),

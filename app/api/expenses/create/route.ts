@@ -3,11 +3,12 @@ import connectDB from '@/lib/mongodb';
 import Expense from '@/models/Expense';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
 import {
-  formatDateDMY,
+  formatDateDMYInTimeZone,
   normalizeDateToDMY,
   parseFiniteNumber,
   roundCurrency,
 } from '@/lib/dateUtils';
+import { getStoreTimezone } from '@/lib/storeTime';
 
 const VALID_PAYMENT_METHODS = new Set(['cash', 'transfer', 'card']);
 
@@ -66,7 +67,8 @@ export async function POST(req: NextRequest) {
       }
       expenseDate = normalized;
     } else {
-      expenseDate = formatDateDMY(new Date());
+      const storeTz = await getStoreTimezone();
+      expenseDate = formatDateDMYInTimeZone(new Date(), storeTz);
     }
 
     await connectDB();

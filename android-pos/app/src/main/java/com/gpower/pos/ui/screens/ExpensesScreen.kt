@@ -58,6 +58,7 @@ import com.gpower.pos.data.model.ExpenseRecord
 import com.gpower.pos.data.model.dateOffsetDMY
 import com.gpower.pos.data.model.dateRangeDMYList
 import com.gpower.pos.data.model.formatNaira
+import com.gpower.pos.data.model.getActiveStoreTimeZone
 import com.gpower.pos.data.model.normalizeDateToDMY
 import com.gpower.pos.data.model.parseDateDMYToMillis
 import com.gpower.pos.data.model.roundCurrency
@@ -113,7 +114,7 @@ fun ExpensesScreen(controller: PosController) {
     }
 
     fun pickDate(currentDMY: String, onPicked: (String) -> Unit) {
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance(getActiveStoreTimeZone())
         parseDateDMYToMillis(currentDMY)?.let { cal.timeInMillis = it }
         DatePickerDialog(
             context,

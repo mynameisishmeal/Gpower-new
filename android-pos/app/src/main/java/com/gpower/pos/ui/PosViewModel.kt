@@ -26,6 +26,7 @@ import com.gpower.pos.data.model.SyncStatus
 import com.gpower.pos.data.model.UserSession
 import com.gpower.pos.data.model.currentDateTimeDisplay
 import com.gpower.pos.data.model.formatNaira
+import com.gpower.pos.data.model.getActiveStoreTimeZone
 import com.gpower.pos.data.model.millisToDMY
 import com.gpower.pos.data.model.normalizeName
 import com.gpower.pos.data.model.roundCurrency
@@ -1383,7 +1384,9 @@ class PosController(
     private fun buildPendingSaleRows(targetDates: Set<String>?, search: String): List<SaleHistoryRow> {
         val q = search.trim().lowercase(Locale.US)
         val rows = mutableListOf<SaleHistoryRow>()
-        val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
+        val timeFmt = SimpleDateFormat("h:mm a", Locale.US).apply {
+            timeZone = getActiveStoreTimeZone()
+        }
         val seller = _session.value?.email ?: "cashier"
 
         for (ps in db.getAllPendingSales().sortedByDescending { it.createdAt }) {
@@ -2287,7 +2290,9 @@ class PosController(
                     is ApiResult.Success -> {
                         sessionStore.saveStoreSettings(updated)
                         _storeSettings.value = updated
+                        _salesDateDMY.value = todayDMY()
                         syncCustomerDisplayFromCart()
+                        loadDashboardStats()
                         showToast("Store & receipt settings saved to database!")
                     }
                     is ApiResult.HttpError -> showToast(res.message)

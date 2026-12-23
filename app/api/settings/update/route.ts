@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import connectDB from '@/lib/mongodb';
 import Settings from '@/models/Settings';
 import { requireSuperAdmin } from '@/lib/auth/serverAuth';
-import { parseFiniteNumber } from '@/lib/dateUtils';
+import { isValidTimeZone, parseFiniteNumber } from '@/lib/dateUtils';
+import { invalidateStoreTimezoneCache } from '@/lib/storeTime';
 
 const STRING_FIELDS = [
   'storeName',
@@ -89,6 +90,16 @@ export async function POST(req: NextRequest) {
         }
         updates[field] = num;
       }
+    }
+
+    if (body.timezone !== undefined) {
+      if (typeof body.timezone !== 'string' || !isValidTimeZone(body.timezone)) {
+        return NextResponse.json(
+          { success: false, message: 'Invalid timezone (expected an IANA timezone like Africa/Lagos)' },
+          { status: 400 }
+        );
+      }
+      updates.timezone = body.timezone.trim();
     }
 
     if (body.lowStockThreshold !== undefined) {
@@ -231,6 +242,10 @@ export async function POST(req: NextRequest) {
       { $set: updates, $setOnInsert: { singletonKey: 'global' } },
       { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
     ).lean();
+
+    if (updates.timezone) {
+      invalidateStoreTimezoneCache();
+    }
 
     return NextResponse.json({ success: true, settings });
   } catch {

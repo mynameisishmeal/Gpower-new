@@ -69,6 +69,7 @@ import com.gpower.pos.data.model.dateOffsetDMY
 import com.gpower.pos.data.model.dateRangeDMYList
 import com.gpower.pos.data.model.formatNaira
 import com.gpower.pos.data.model.formatQty
+import com.gpower.pos.data.model.getActiveStoreTimeZone
 import com.gpower.pos.data.model.parseDateDMYToMillis
 import com.gpower.pos.data.model.roundCurrency
 import com.gpower.pos.data.model.todayDMY
@@ -135,7 +136,7 @@ fun SalesHistoryScreen(controller: PosController) {
     }
 
     fun buildDateList(): List<String> {
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance(getActiveStoreTimeZone())
         return when (datePreset) {
             "today" -> listOf(todayDMY())
             "yesterday" -> listOf(dateOffsetDMY(1))
@@ -184,7 +185,7 @@ fun SalesHistoryScreen(controller: PosController) {
     }
 
     fun pickDate(currentDMY: String, onPicked: (String) -> Unit) {
-        val cal = Calendar.getInstance()
+        val cal = Calendar.getInstance(getActiveStoreTimeZone())
         parseDateDMYToMillis(currentDMY)?.let { cal.timeInMillis = it }
         DatePickerDialog(
             context,
@@ -558,7 +559,10 @@ fun SalesHistoryScreen(controller: PosController) {
                 }
             }
         } else {
-            val fmt = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
+            val activeTz = getActiveStoreTimeZone()
+            val fmt = remember(activeTz.id) {
+                SimpleDateFormat("MMM d, h:mm a", Locale.US).apply { timeZone = activeTz }
+            }
             if (pendingSales.isEmpty()) {
                 Column(
                     modifier = Modifier

@@ -112,16 +112,12 @@ export default function CreditsPage() {
 
     setSubmitting(true);
     try {
-      const now = new Date();
-      const paymentDate = `${now.getDate()}-${now.getMonth() + 1}-${now.getFullYear()}`;
-
       const res = await fetch('/api/credits/payment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           creditId: selectedCredit._id,
           amount: Math.round((amount + Number.EPSILON) * 100) / 100,
-          paymentDate,
           paymentMethod,
         }),
       });

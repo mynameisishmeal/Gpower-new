@@ -7,7 +7,11 @@ import { useToast } from '@/components/Toast';
 import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 import { BluetoothPrinter } from '@/lib/bluetooth';
 import { formatReceiptWithSettings, ReceiptSettings } from '@/lib/receiptFormatter';
-import { formatDateDMY, formatTime12h } from '@/lib/dateUtils';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  formatDateDMYInTimeZone,
+  formatTime12h,
+} from '@/lib/dateUtils';
 import { Printer, Loader2, Save, Laptop, LogOut } from 'lucide-react';
 
 interface UserProfile {
@@ -202,6 +206,7 @@ export default function SettingsProfilePage() {
     let storeName = 'GPOWER FROZEN FOODS';
     let storeAddress = '';
     let paperWidth = 58;
+    let storeTimezone = DEFAULT_STORE_TIMEZONE;
     let receiptSettings: ReceiptSettings = {};
 
     try {
@@ -211,6 +216,9 @@ export default function SettingsProfilePage() {
         storeName = data.settings.storeName || storeName;
         storeAddress = data.settings.storeAddress || '';
         paperWidth = data.settings.paperWidth === 80 ? 80 : 58;
+        if (typeof data.settings.timezone === 'string' && data.settings.timezone.trim()) {
+          storeTimezone = data.settings.timezone.trim();
+        }
         receiptSettings = {
           storeNameSize: data.settings.storeNameSize,
           addressSize: data.settings.addressSize,
@@ -233,8 +241,8 @@ export default function SettingsProfilePage() {
       storeName,
       ...(storeAddress ? storeAddress.split(/\r?\n/) : []),
       eq,
-      `Date: ${formatDateDMY(now)}`,
-      `Time: ${formatTime12h(now)}`,
+      `Date: ${formatDateDMYInTimeZone(now, storeTimezone)}`,
+      `Time: ${formatTime12h(now, storeTimezone)}`,
       `Seller: ${user?.email || 'Staff'}`,
       `Customer: Printer Test`,
       eq,

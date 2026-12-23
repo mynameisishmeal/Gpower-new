@@ -10,7 +10,8 @@ import {
   buildCatalogVisibilityFilter,
   resolveEffectiveCatalogRestrictions,
 } from '@/lib/catalogVisibility';
-import { formatDateDMY, roundCurrency } from '@/lib/dateUtils';
+import { formatDateDMYInTimeZone, roundCurrency } from '@/lib/dateUtils';
+import { getStoreTimezone } from '@/lib/storeTime';
 
 export async function GET(request: Request) {
   try {
@@ -28,7 +29,8 @@ export async function GET(request: Request) {
     if (scopeError || !scope) {
       return scopeError!;
     }
-    const todayString = formatDateDMY(new Date());
+    const storeTz = await getStoreTimezone();
+    const todayString = formatDateDMYInTimeZone(new Date(), storeTz);
 
     const [settingsDoc, salesAgg, activeUsers] = await Promise.all([
       Settings.findOne({ singletonKey: 'global' }).select('lowStockThreshold').lean(),

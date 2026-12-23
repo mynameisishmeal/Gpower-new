@@ -5,7 +5,12 @@ import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import { SearchableSelect } from '@/components/SearchableSelect';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
-import { formatDateISO } from '@/lib/dateUtils';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  formatDateISO,
+  formatDateISOInTimeZone,
+  getTodayLocalInTimeZone,
+} from '@/lib/dateUtils';
 import {
   Search,
   Loader2,
@@ -51,8 +56,8 @@ interface FilterState {
 
 type QuickPreset = 'today' | 'yesterday' | '7d' | '30d' | 'this_month';
 
-function getTodayFilters(): FilterState {
-  const today = formatDateISO(new Date());
+function getTodayFilters(timeZone: string = DEFAULT_STORE_TIMEZONE): FilterState {
+  const today = formatDateISOInTimeZone(new Date(), timeZone);
   return {
     startDate: today,
     endDate: today,
@@ -65,9 +70,11 @@ function getTodayFilters(): FilterState {
   };
 }
 
-function getPresetDates(preset: QuickPreset): { startDate: string; endDate: string } {
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+function getPresetDates(
+  preset: QuickPreset,
+  timeZone: string = DEFAULT_STORE_TIMEZONE
+): { startDate: string; endDate: string } {
+  const today = getTodayLocalInTimeZone(timeZone);
 
   switch (preset) {
     case 'today': {
@@ -122,7 +129,10 @@ export default function SalesHistoryPage() {
   });
   const { showToast, ToastContainer } = useToast();
 
-  const [todayIso] = useState<string>(() => formatDateISO(new Date()));
+  const [storeTimezone, setStoreTimezone] = useState<string>(DEFAULT_STORE_TIMEZONE);
+  const [todayIso, setTodayIso] = useState<string>(() =>
+    formatDateISOInTimeZone(new Date(), DEFAULT_STORE_TIMEZONE)
+  );
   const [sales, setSales] = useState<SaleRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [sellers, setSellers] = useState<string[]>([]);
@@ -194,6 +204,39 @@ export default function SalesHistoryPage() {
       }
     };
     void fetchDevices();
+
+    const fetchStoreTimezone = async () => {
+      const initialToday = formatDateISOInTimeZone(new Date(), DEFAULT_STORE_TIMEZONE);
+      try {
+        const res = await fetch('/api/settings/get', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => ({}));
+        const tz =
+          typeof data?.settings?.timezone === 'string' && data.settings.timezone.trim()
+            ? data.settings.timezone.trim()
+            : DEFAULT_STORE_TIMEZONE;
+        if (!active) return;
+        setStoreTimezone(tz);
+        const tzToday = formatDateISOInTimeZone(new Date(), tz);
+        setTodayIso(tzToday);
+        if (tzToday !== initialToday) {
+          setDraftFilters((prev) =>
+            prev.startDate === initialToday && prev.endDate === initialToday
+              ? { ...prev, startDate: tzToday, endDate: tzToday }
+              : prev
+          );
+          setAppliedFilters((prev) =>
+            prev.startDate === initialToday && prev.endDate === initialToday
+              ? { ...prev, startDate: tzToday, endDate: tzToday }
+              : prev
+          );
+        }
+      } catch {
+        // default Africa/Lagos stays active
+      }
+    };
+    void fetchStoreTimezone();
+
     return () => {
       active = false;
     };
@@ -390,7 +433,7 @@ export default function SalesHistoryPage() {
   };
 
   const applyQuickPreset = (preset: QuickPreset) => {
-    const { startDate, endDate } = getPresetDates(preset);
+    const { startDate, endDate } = getPresetDates(preset, storeTimezone);
     const next: FilterState = {
       ...draftFilters,
       startDate,
@@ -403,7 +446,7 @@ export default function SalesHistoryPage() {
   };
 
   const resetToToday = () => {
-    const freshToday = getTodayFilters();
+    const freshToday = getTodayFilters(storeTimezone);
     setDraftFilters(freshToday);
     setAppliedFilters(freshToday);
     setCurrentPage(1);
@@ -541,7 +584,7 @@ export default function SalesHistoryPage() {
             {/* Quick Date Presets (no All-Time option) */}
             <div className="flex flex-wrap gap-2 mb-4">
               {quickPresets.map((preset) => {
-                const { startDate, endDate } = getPresetDates(preset.id);
+                const { startDate, endDate } = getPresetDates(preset.id, storeTimezone);
                 const isActive =
                   appliedFilters.startDate === startDate && appliedFilters.endDate === endDate;
                 return (

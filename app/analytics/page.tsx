@@ -4,7 +4,12 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import Navigation from '@/components/Navigation';
 import { SearchableSelect } from '@/components/SearchableSelect';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
-import { formatDateISO } from '@/lib/dateUtils';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  formatDateISO,
+  formatDateISOInTimeZone,
+  getTodayLocalInTimeZone,
+} from '@/lib/dateUtils';
 import {
   BarChart,
   Bar,
@@ -173,8 +178,8 @@ const PRESET_OPTIONS: Array<{ value: DatePreset; label: string }> = [
   { value: 'custom', label: 'Custom' },
 ];
 
-function createDefaultFilters(): AnalyticsFilters {
-  const today = new Date();
+function createDefaultFilters(timeZone: string = DEFAULT_STORE_TIMEZONE): AnalyticsFilters {
+  const today = getTodayLocalInTimeZone(timeZone);
   const thirtyAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 29);
   return {
     preset: '30d',
@@ -241,6 +246,7 @@ export default function AnalyticsPage() {
   });
 
   const [filters, setFilters] = useState<AnalyticsFilters>(() => createDefaultFilters());
+  const [storeTimezone, setStoreTimezone] = useState<string>(DEFAULT_STORE_TIMEZONE);
   const [customStartInput, setCustomStartInput] = useState(() => createDefaultFilters().startDate);
   const [customEndInput, setCustomEndInput] = useState(() => createDefaultFilters().endDate);
   const [topProductsInput, setTopProductsInput] = useState('10');
@@ -293,6 +299,19 @@ export default function AnalyticsPage() {
     };
 
     void fetchDevices();
+
+    fetch('/api/settings/get', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json().catch(() => ({})) : null))
+      .then((data) => {
+        if (!active) return;
+        const tz =
+          typeof data?.settings?.timezone === 'string' && data.settings.timezone.trim()
+            ? data.settings.timezone.trim()
+            : DEFAULT_STORE_TIMEZONE;
+        setStoreTimezone(tz);
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
     };
@@ -382,7 +401,7 @@ export default function AnalyticsPage() {
 
   const handlePresetClick = (preset: DatePreset) => {
     if (preset === 'custom') {
-      const todayIso = formatDateISO(new Date());
+      const todayIso = formatDateISOInTimeZone(new Date(), storeTimezone);
       const start = customStartInput || todayIso;
       const end = customEndInput || todayIso;
       setFilters((prev) => ({
@@ -579,7 +598,7 @@ export default function AnalyticsPage() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `gpower-analytics-${formatDateISO(new Date())}.csv`;
+    link.download = `gpower-analytics-${formatDateISOInTimeZone(new Date(), storeTimezone)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

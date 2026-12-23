@@ -4,6 +4,8 @@ import at.favre.lib.crypto.bcrypt.BCrypt
 import com.gpower.pos.data.model.CatalogItem
 import com.gpower.pos.data.model.CatalogRestrictions
 import com.gpower.pos.data.model.Customer
+import com.gpower.pos.data.model.DEFAULT_STORE_TIMEZONE
+import com.gpower.pos.data.model.getActiveStoreTimeZone
 import com.gpower.pos.data.model.PaymentEntry
 import com.gpower.pos.data.model.SaleHistoryRow
 import com.gpower.pos.data.model.ServerEndpoint
@@ -361,6 +363,7 @@ class DirectMongoRepository(
 
             val settings = StoreSettings(
                 storeName = doc.str("storeName").ifBlank { "GPOWER CRM" },
+                timezone = doc.str("timezone").trim().ifBlank { DEFAULT_STORE_TIMEZONE },
                 storeAddress = doc.str("storeAddress"),
                 receiptFooter = doc.str("receiptFooter").ifBlank { "Thank you for your patronage!" },
                 receiptDisclaimer = doc.str("receiptDisclaimer"),
@@ -1116,7 +1119,9 @@ class DirectMongoRepository(
             val nowDate = Date(nowMs)
             val saledate = formatDateDMY(nowDate)
             val saletime = formatTime12h(nowDate)
-            val datentime = SimpleDateFormat("EEEE, MMMM d, yyyy 'at' h:mm:ss a", Locale.US).format(nowDate)
+            val datentime = SimpleDateFormat("EEEE, MMMM d, yyyy 'at' h:mm:ss a", Locale.US).apply {
+                timeZone = getActiveStoreTimeZone()
+            }.format(nowDate)
 
             // 7. Upsert customer atomically with case-insensitive collation (retry once on E11000 race)
             var customerIdStr: String? = null
@@ -1524,7 +1529,7 @@ class DirectMongoRepository(
     }
 
     private fun formatDateDMY(date: Date): String {
-        val cal = Calendar.getInstance().apply { time = date }
+        val cal = Calendar.getInstance(getActiveStoreTimeZone()).apply { time = date }
         val day = cal.get(Calendar.DAY_OF_MONTH)
         val month = cal.get(Calendar.MONTH) + 1
         val year = cal.get(Calendar.YEAR)
@@ -1532,7 +1537,9 @@ class DirectMongoRepository(
     }
 
     private fun formatTime12h(date: Date): String {
-        return SimpleDateFormat("h:mm a", Locale.US).format(date)
+        return SimpleDateFormat("h:mm a", Locale.US).apply {
+            timeZone = getActiveStoreTimeZone()
+        }.format(date)
     }
 
     private fun allocatePaymentShares(itemTotals: List<Double>, paymentAmount: Double): List<Double> {

@@ -20,10 +20,13 @@ import {
 import {
   enumerateDateKeysDMY,
   formatDateDMY,
+  formatDateDMYInTimeZone,
   formatDateISO,
+  getTodayLocalInTimeZone,
   parseDateToLocal,
   roundCurrency,
 } from '@/lib/dateUtils';
+import { getStoreTimezone } from '@/lib/storeTime';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -42,10 +45,6 @@ type PresetType =
 
 type GroupByType = 'day' | 'week' | 'month';
 
-function startOfDay(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
-}
-
 function addDays(d: Date, delta: number): Date {
   const next = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   next.setDate(next.getDate() + delta);
@@ -56,14 +55,15 @@ function resolveDateRange(
   presetParam: string | null,
   startParam: string | null,
   endParam: string | null,
-  daysParam: string | null
+  daysParam: string | null,
+  storeTz: string
 ): {
   preset: PresetType;
   start: Date | null;
   end: Date | null;
   error?: string;
 } {
-  const today = startOfDay(new Date());
+  const today = getTodayLocalInTimeZone(storeTz);
 
   // Explicit custom dates take precedence when preset is custom or omitted
   if (
@@ -200,7 +200,8 @@ export async function GET(request: Request) {
     const rawTop = parseInt(searchParams.get('top') || '10', 10);
     const topCount = Number.isFinite(rawTop) ? Math.min(50, Math.max(1, rawTop)) : 10;
 
-    const range = resolveDateRange(presetParam, startParam, endParam, daysParam);
+    const storeTz = await getStoreTimezone();
+    const range = resolveDateRange(presetParam, startParam, endParam, daysParam, storeTz);
     if (range.error) {
       return NextResponse.json({ success: false, message: range.error }, { status: 400 });
     }
@@ -242,7 +243,7 @@ export async function GET(request: Request) {
 
     await dbConnect();
 
-    const todayStr = formatDateDMY(new Date());
+    const todayStr = formatDateDMYInTimeZone(new Date(), storeTz);
 
     // Build shared non-date sales filter (always constrained by the viewer's device/seller scope)
     const baseSalesFilter: Record<string, unknown> = { ...scopeMatch };

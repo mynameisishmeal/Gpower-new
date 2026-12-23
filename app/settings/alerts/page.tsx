@@ -4,7 +4,13 @@ import { useState, useEffect } from 'react';
 import Navigation from '@/components/Navigation';
 import { useToast } from '@/components/Toast';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
-import { Save, Bell, Loader2 } from 'lucide-react';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  STORE_TIMEZONE_PRESETS,
+  formatDateDMYInTimeZone,
+  formatTime12h,
+} from '@/lib/dateUtils';
+import { Save, Bell, Clock, Loader2 } from 'lucide-react';
 
 export default function AlertsSettingsPage() {
   const { showToast, ToastContainer } = useToast();
@@ -15,7 +21,9 @@ export default function AlertsSettingsPage() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [storeClockPreview, setStoreClockPreview] = useState('');
   const [settings, setSettings] = useState({
+    timezone: DEFAULT_STORE_TIMEZONE,
     lowStockThreshold: 10,
     inventoryAlertsEnabled: false,
     saleAlertsEnabled: false,
@@ -40,6 +48,10 @@ export default function AlertsSettingsPage() {
 
         if (data.settings) {
           setSettings({
+            timezone:
+              typeof data.settings.timezone === 'string' && data.settings.timezone.trim()
+                ? data.settings.timezone.trim()
+                : DEFAULT_STORE_TIMEZONE,
             lowStockThreshold: Number(data.settings.lowStockThreshold) || 10,
             inventoryAlertsEnabled: Boolean(data.settings.inventoryAlertsEnabled),
             saleAlertsEnabled: Boolean(data.settings.saleAlertsEnabled),
@@ -59,6 +71,21 @@ export default function AlertsSettingsPage() {
       active = false;
     };
   }, [isAuthorized, showToast]);
+
+  useEffect(() => {
+    const refreshClock = () => {
+      const now = new Date();
+      setStoreClockPreview(
+        `${formatDateDMYInTimeZone(now, settings.timezone)} • ${formatTime12h(now, settings.timezone)}`
+      );
+    };
+    const rafId = requestAnimationFrame(refreshClock);
+    const intervalId = setInterval(refreshClock, 30000);
+    return () => {
+      cancelAnimationFrame(rafId);
+      clearInterval(intervalId);
+    };
+  }, [settings.timezone]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,10 +136,36 @@ export default function AlertsSettingsPage() {
 
           <form onSubmit={handleSave} className="bg-white rounded-2xl shadow-lg p-6 max-w-2xl">
             <div className="mb-6 p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
-              <strong>Note:</strong> Your <strong>Low Stock Threshold</strong> is active immediately
-              across the Web Dashboard, Analytics, Inventory badges, and Z108 handhelds. Email and
-              Telegram contact details below are saved as your notification preferences for future
-              external delivery integration.
+              <strong>Note:</strong> Your <strong>Store Timezone</strong> and{' '}
+              <strong>Low Stock Threshold</strong> apply immediately across Web, Desktop, and Z108
+              handhelds so every device records sales under the exact same business date and time.
+            </div>
+            <div className="mb-6">
+              <label
+                htmlFor="store-timezone-select"
+                className="flex items-center gap-2 text-sm font-semibold text-gray-700 mb-2"
+              >
+                <Clock className="h-4 w-4 text-blue-600" />
+                Store Timezone
+              </label>
+              <select
+                id="store-timezone-select"
+                value={settings.timezone}
+                onChange={(e) => setSettings({ ...settings, timezone: e.target.value })}
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg bg-white text-gray-900"
+              >
+                {STORE_TIMEZONE_PRESETS.map((tz) => (
+                  <option key={tz.id} value={tz.id}>
+                    {tz.label}
+                  </option>
+                ))}
+                {!STORE_TIMEZONE_PRESETS.some((tz) => tz.id === settings.timezone) && (
+                  <option value={settings.timezone}>{settings.timezone}</option>
+                )}
+              </select>
+              <p className="text-xs text-blue-700 font-medium mt-1.5">
+                Current store clock: {storeClockPreview || '…'} ({settings.timezone})
+              </p>
             </div>
             <div className="mb-6">
               <label className="block text-sm font-semibold text-gray-700 mb-2">

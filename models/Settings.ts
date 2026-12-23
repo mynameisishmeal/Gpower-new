@@ -5,6 +5,7 @@ export interface ISettings {
   _id?: string;
   singletonKey?: string;
   storeName: string;
+  timezone?: string;
   storeLogo?: string;
   storeAddress?: string;
   receiptFooter?: string;
@@ -48,6 +49,7 @@ const SettingsSchema = new Schema<ISettings>(
   {
     singletonKey: { type: String, default: 'global', enum: ['global'], unique: true },
     storeName: { type: String, required: true, default: 'GPOWER CRM' },
+    timezone: { type: String, default: 'Africa/Lagos', trim: true },
     storeLogo: { type: String },
     storeAddress: { type: String },
     receiptFooter: { type: String, default: 'Thank you!' },
