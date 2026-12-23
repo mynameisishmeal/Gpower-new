@@ -55,6 +55,13 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if [ -z "$ANDROID_KEYSTORE_B64" ] && ! printf '%s\n' "$ENV_LOCAL" | grep -q '^ANDROID_KEYSTORE_B64='; then
+            echo "ERROR: Persistent Android signing keystore is not configured in GitHub Actions Secrets." >&2
+            echo "Add ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD" >&2
+            echo "(or include them in ENV_LOCAL) under Repository -> Settings -> Secrets and variables -> Actions." >&2
+            echo "Refusing to build with an ephemeral debug keystore that breaks OTA updates." >&2
+            exit 1
+          fi
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
