@@ -3,6 +3,7 @@ import dbConnect from '@/lib/mongodb';
 import Product from '@/models/Product';
 import Stock from '@/models/Stock';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
+import { generateUniqueSerialBarcode } from '@/lib/barcode';
 import {
   buildWhitespaceTolerantExactRegex,
   hasInvalidWhitespace,
@@ -61,27 +62,31 @@ export async function POST(request: Request) {
       );
     }
 
-    if (barcode) {
+    let finalBarcode = barcode;
+    if (finalBarcode) {
       const [dupProductBarcode, dupStockBarcode] = await Promise.all([
-        Product.findOne({ barcode }).select('productname').lean(),
-        Stock.findOne({ barcode }).select('stockname').lean(),
+        Product.findOne({ barcode: finalBarcode }).select('productname').lean(),
+        Stock.findOne({ barcode: finalBarcode }).select('stockname').lean(),
       ]);
       if (dupProductBarcode || dupStockBarcode) {
         return NextResponse.json(
           {
-            error: `Barcode "${barcode}" is already assigned to "${
+            error: `Barcode "${finalBarcode}" is already assigned to "${
               dupProductBarcode?.productname || dupStockBarcode?.stockname
             }"`,
           },
           { status: 409 }
         );
       }
+    } else {
+      // Automatically assign the next sequential EAN-13 serial barcode so every product is scannable
+      finalBarcode = await generateUniqueSerialBarcode();
     }
 
     const product = await Product.create({
       productname,
       ...(category ? { category } : {}),
-      ...(barcode ? { barcode } : {}),
+      barcode: finalBarcode,
       email: auth.user.email,
       productprice,
       productweight,

@@ -5,7 +5,24 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import Navigation from '@/components/Navigation';
 import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
-import { ShoppingCart, Package, TrendingUp, Users, AlertTriangle, Plus, LogOut } from 'lucide-react';
+import {
+  ShoppingCart,
+  Package,
+  TrendingUp,
+  Users,
+  AlertTriangle,
+  Plus,
+  LogOut,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
+
+interface LowStockItem {
+  id: string;
+  name: string;
+  quantity: number;
+  category?: string;
+}
 
 interface DashboardStats {
   scopeLabel?: string;
@@ -15,6 +32,7 @@ interface DashboardStats {
   activeUsers: number;
   lowStock: number;
   lowStockThreshold?: number;
+  lowStockItems?: LowStockItem[];
 }
 
 interface DeviceOption {
@@ -42,6 +60,7 @@ export default function DashboardPage() {
   });
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [sellerScope, setSellerScope] = useState<'' | 'mine'>('');
+  const [lowStockExpanded, setLowStockExpanded] = useState(false);
   const [stats, setStats] = useState<DashboardStats>({
     scopeLabel: '',
     todayRevenue: 0,
@@ -50,6 +69,7 @@ export default function DashboardPage() {
     activeUsers: 0,
     lowStock: 0,
     lowStockThreshold: 10,
+    lowStockItems: [],
   });
 
   useEffect(() => {
@@ -194,6 +214,71 @@ export default function DashboardPage() {
         </div>
 
         <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          {canViewInventory && (stats.lowStockItems?.length ?? 0) > 0 && (
+            <div className="mb-6 bg-orange-50 border border-orange-200 rounded-xl shadow-sm overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setLowStockExpanded((prev) => !prev)}
+                aria-expanded={lowStockExpanded}
+                className="w-full px-5 py-3.5 flex items-center justify-between text-left hover:bg-orange-100/60 transition cursor-pointer"
+              >
+                <div className="flex items-center gap-3">
+                  <AlertTriangle className="h-5 w-5 text-red-600 shrink-0" />
+                  <div>
+                    <p className="text-sm font-bold text-red-700">
+                      Low Stock Alerts
+                    </p>
+                    <p className="text-xs text-orange-800">
+                      {stats.lowStockItems!.length} item{stats.lowStockItems!.length === 1 ? '' : 's'} below{' '}
+                      {stats.lowStockThreshold ?? 10} cartons
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full bg-red-600 text-white text-xs font-bold">
+                    {stats.lowStockItems!.length}
+                  </span>
+                  {lowStockExpanded ? (
+                    <ChevronUp className="h-5 w-5 text-orange-800" />
+                  ) : (
+                    <ChevronDown className="h-5 w-5 text-orange-800" />
+                  )}
+                </div>
+              </button>
+              {lowStockExpanded && (
+                <div className="bg-white border-t border-orange-200 px-5 py-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1">
+                    {stats.lowStockItems!.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200/80"
+                      >
+                        <span className="text-sm font-medium text-gray-900 truncate" title={item.name}>
+                          {item.name}
+                        </span>
+                        <span
+                          className={`text-xs font-bold whitespace-nowrap ${
+                            item.quantity <= 0 ? 'text-red-600' : 'text-orange-600'
+                          }`}
+                        >
+                          {item.quantity} left
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-3 pt-2.5 border-t border-slate-100 flex justify-end">
+                    <Link
+                      href="/stock?filter=low"
+                      className="text-xs font-bold text-orange-700 hover:text-orange-900"
+                    >
+                      Open Low Stock in Inventory →
+                    </Link>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="bg-white rounded-xl p-4 shadow-sm border border-slate-200/80 mb-6 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
               <label className="text-xs font-semibold uppercase tracking-wide text-gray-500">

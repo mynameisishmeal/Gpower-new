@@ -4,6 +4,7 @@ import dbConnect from '@/lib/mongodb';
 import Stock from '@/models/Stock';
 import Product from '@/models/Product';
 import { checkServerPermission } from '@/lib/auth/serverAuth';
+import { generateUniqueSerialBarcode } from '@/lib/barcode';
 import {
   buildWhitespaceTolerantExactRegex,
   hasInvalidWhitespace,
@@ -60,9 +61,11 @@ export async function PUT(request: Request) {
       }
     }
 
+    let ensureSerialIfMissing = false;
     if (body.barcode !== undefined) {
       if (body.barcode === null || body.barcode === '') {
-        unsets.barcode = 1;
+        // Never leave a stock item without a scannable barcode; keep existing or assign a serial
+        ensureSerialIfMissing = true;
       } else if (typeof body.barcode !== 'string') {
         return NextResponse.json(
           { error: 'Barcode must be a string' },
@@ -71,7 +74,7 @@ export async function PUT(request: Request) {
       } else {
         const barcode = body.barcode.trim();
         if (!barcode) {
-          unsets.barcode = 1;
+          ensureSerialIfMissing = true;
         } else if (!BARCODE_RE.test(barcode)) {
           return NextResponse.json(
             { error: 'Barcode must be 3-64 characters (letters, digits, ., _, or -)' },
@@ -108,11 +111,29 @@ export async function PUT(request: Request) {
       updates.stockweight = weight;
     }
 
-    if (Object.keys(updates).length === 0 && Object.keys(unsets).length === 0) {
+    if (Object.keys(updates).length === 0 && Object.keys(unsets).length === 0 && !ensureSerialIfMissing) {
       return NextResponse.json({ error: 'No valid update fields provided' }, { status: 400 });
     }
 
     await dbConnect();
+
+    if (ensureSerialIfMissing && typeof updates.barcode !== 'string') {
+      const current = await Stock.findById(id).select('barcode').lean();
+      if (!current) {
+        return NextResponse.json({ error: 'Stock item not found' }, { status: 404 });
+      }
+      if (!current.barcode || !String(current.barcode).trim()) {
+        updates.barcode = await generateUniqueSerialBarcode();
+      }
+    }
+
+    if (Object.keys(updates).length === 0 && Object.keys(unsets).length === 0) {
+      const existing = await Stock.findById(id).lean();
+      if (!existing) {
+        return NextResponse.json({ error: 'Stock item not found' }, { status: 404 });
+      }
+      return NextResponse.json({ success: true, stock: existing });
+    }
 
     if (typeof updates.stockname === 'string') {
       const duplicate = await Stock.findOne({

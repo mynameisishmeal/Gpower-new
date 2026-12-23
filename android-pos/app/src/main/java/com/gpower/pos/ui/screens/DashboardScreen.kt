@@ -1,5 +1,6 @@
 package com.gpower.pos.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,6 +27,8 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
@@ -87,6 +90,7 @@ fun DashboardScreen(
     val selectedSellerScope by controller.dashboardSellerScope.collectAsState()
 
     var showDevicePicker by remember { mutableStateOf(false) }
+    var lowStockExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         controller.loadDevices()
@@ -171,6 +175,107 @@ fun DashboardScreen(
                     }
                     IconButton(onClick = { controller.refreshAllData() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color.White)
+                    }
+                }
+            }
+        }
+
+        // Collapsible Low Stock Alerts Container (all low-stock items at top of Dashboard)
+        if (canViewInventory && stats.lowStockItems.isNotEmpty()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF7ED)),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { lowStockExpanded = !lowStockExpanded }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = GpowerRed,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Low Stock Alerts",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = GpowerRed,
+                            )
+                            Text(
+                                text = "${stats.lowStockItems.size} item(s) below ${settings.lowStockThreshold} cartons",
+                                fontSize = 11.sp,
+                                color = Color(0xFF9A3412),
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = GpowerRed,
+                        ) {
+                            Text(
+                                text = "${stats.lowStockItems.size}",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = if (lowStockExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (lowStockExpanded) "Collapse low stock" else "Expand low stock",
+                            tint = Color(0xFF9A3412),
+                        )
+                    }
+                    AnimatedVisibility(visible = lowStockExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(Color.White)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            HorizontalDivider()
+                            stats.lowStockItems.forEach { item ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = item.name,
+                                        fontSize = 13.sp,
+                                        color = GpowerNavy,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "${formatQty(item.availableQuantity ?: 0.0)} left",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if ((item.availableQuantity ?: 0.0) <= 0.0) GpowerRed else GpowerAmber,
+                                    )
+                                }
+                            }
+                            HorizontalDivider()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(onClick = { onNavigate("inventory") }) {
+                                    Text("Open Inventory →", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -357,43 +462,6 @@ fun DashboardScreen(
                         QuickActionTile("Analytics", Icons.Default.Analytics, Color(0xFF7C3AED), Modifier.weight(1f)) { onNavigate("analytics") }
                     } else if (session?.hasPermission("canViewSales") == true) {
                         QuickActionTile("Receipts", Icons.AutoMirrored.Filled.ReceiptLong, GpowerNavy, Modifier.weight(1f)) { onNavigate("history") }
-                    }
-                }
-            }
-        }
-
-        // Low Stock Alerts Card
-        if (canViewInventory && stats.lowStockItems.isNotEmpty()) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = GpowerRed, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Low Stock Alerts (< ${settings.lowStockThreshold} cartons)",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = GpowerRed,
-                        )
-                    }
-                    HorizontalDivider()
-                    stats.lowStockItems.take(8).forEach { item ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(item.name, fontSize = 13.sp, color = GpowerNavy, modifier = Modifier.weight(1f))
-                            Text(
-                                text = "${formatQty(item.availableQuantity ?: 0.0)} left",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if ((item.availableQuantity ?: 0.0) <= 0.0) GpowerRed else GpowerAmber,
-                            )
-                        }
                     }
                 }
             }

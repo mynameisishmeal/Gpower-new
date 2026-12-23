@@ -1562,7 +1562,9 @@ class PosController(
                         todayReceiptCount = todayRows.map { it.sharedId }.distinct().size,
                         todayExpenses = 0.0,
                         totalCartonUnits = roundCurrency(localCat.filter { it.isCarton }.sumOf { it.availableQuantity ?: 0.0 }),
-                        lowStockItems = localCat.filter { it.isCarton && (it.availableQuantity ?: 0.0) < threshold }.take(12),
+                        lowStockItems = localCat
+                            .filter { it.isCarton && (it.availableQuantity ?: 0.0) < threshold }
+                            .sortedBy { it.availableQuantity ?: 0.0 },
                         totalCustomers = db.getCustomers().size,
                         paymentBreakdown = payMap,
                     )

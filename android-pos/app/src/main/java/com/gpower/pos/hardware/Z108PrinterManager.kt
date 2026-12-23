@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.gpower.pos.BuildConfig
 import com.gpower.pos.data.local.SessionStore
@@ -287,9 +288,12 @@ class Z108PrinterManager(
                         adapter.cancelDiscovery()
                     } catch (_: Exception) {
                     }
+                    val startMs = System.currentTimeMillis()
                     socket = openSppSocket(device)
+                    val connectMs = System.currentTimeMillis() - startMs
                     val out = socket.outputStream
-                    if (isZ108BuiltInPrinter()) {
+                    val z108BuiltIn = isZ108BuiltInPrinter()
+                    if (z108BuiltIn) {
                         // Z108's built-in virtual BluetoothPrint bridge (66:11:22:33:44:55) handles the entire
                         // receipt in one atomic write. Splitting receipts > 512 bytes into multiple writes with
                         // pauses causes ZCSPrint to trigger a colliding print job ("Unknown error! Please try again.").
@@ -307,16 +311,30 @@ class Z108PrinterManager(
                             if (offset < data.size) Thread.sleep(20)
                         }
                     }
-                    // Allow thermal printer buffer & ZCSPrintService to finish draining cleanly before socket close
-                    val drainDelayMs = (600L + (data.size / 2L)).coerceIn(600L, 1800L)
+                    val writeMs = System.currentTimeMillis() - startMs
+                    // On Z108's virtual BluetoothPrint bridge, ZCS's "Printing..." dialog and thermal head
+                    // run for ~1.5-3.0s after write; closing the socket earlier sends State:DisConnected
+                    // mid-print and intermittently triggers "Print error: Unknown error! Please try again.".
+                    val drainDelayMs = if (z108BuiltIn) {
+                        (2600L + (data.size * 2L)).coerceIn(2600L, 4500L)
+                    } else {
+                        (600L + (data.size / 2L)).coerceIn(600L, 1800L)
+                    }
+                    Log.i(
+                        "Z108Printer",
+                        "Wrote ${data.size}B (z108=$z108BuiltIn, connect=${connectMs}ms, write=${writeMs}ms); draining ${drainDelayMs}ms before close"
+                    )
                     Thread.sleep(drainDelayMs)
                     PrintResult.Success
                 } catch (e: IOException) {
+                    Log.e("Z108Printer", "IOException printing to ${device.name ?: targetMac}", e)
                     PrintResult.Error("Printer error (${device.name ?: targetMac}): ${e.message ?: "connection failed"}")
                 } catch (e: Exception) {
+                    Log.e("Z108Printer", "Unexpected print failure", e)
                     PrintResult.Error("Print failed: ${e.message}")
                 } finally {
                     runCatching { socket?.close() }
+                    Log.i("Z108Printer", "Socket closed for ${device.name ?: targetMac}")
                     lastPrintFinishedAtMs = System.currentTimeMillis()
                 }
             }

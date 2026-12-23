@@ -1,33 +1,15 @@
 import { NextResponse } from 'next/server';
-import crypto from 'crypto';
 import mongoose from 'mongoose';
 import dbConnect from '@/lib/mongodb';
 import Stock from '@/models/Stock';
 import Product from '@/models/Product';
 import { checkAnyServerPermission, checkServerPermission } from '@/lib/auth/serverAuth';
+import { generateUniqueSerialBarcode } from '@/lib/barcode';
 import {
   canBypassVisibilityForInventory,
   isCatalogItemHidden,
   resolveEffectiveCatalogRestrictions,
 } from '@/lib/catalogVisibility';
-
-/**
- * Generates a valid 13-digit EAN-13 barcode using the GS1 in-store prefix "20"
- * so it scans cleanly on camera scanners, laser guns, and thermal barcode labels.
- */
-function generateEan13(): string {
-  const randomDigits = Array.from(crypto.randomBytes(10))
-    .map((b) => String(b % 10))
-    .join('');
-  const body12 = `20${randomDigits}`;
-  let sum = 0;
-  for (let i = 0; i < 12; i++) {
-    const digit = parseInt(body12[i], 10);
-    sum += i % 2 === 0 ? digit : digit * 3;
-  }
-  const checkDigit = (10 - (sum % 10)) % 10;
-  return `${body12}${checkDigit}`;
-}
 
 export async function GET(request: Request) {
   try {
@@ -198,18 +180,7 @@ export async function POST(request: Request) {
       }
       candidate = preferredCode;
     } else {
-      // Generate a unique EAN-13 not currently used by any Stock or Product
-      for (let attempt = 0; attempt < 10; attempt++) {
-        const code = generateEan13();
-        const [inStock, inProduct] = await Promise.all([
-          Stock.exists({ barcode: code }),
-          Product.exists({ barcode: code }),
-        ]);
-        if (!inStock && !inProduct) {
-          candidate = code;
-          break;
-        }
-      }
+      candidate = await generateUniqueSerialBarcode();
     }
 
     if (!candidate) {

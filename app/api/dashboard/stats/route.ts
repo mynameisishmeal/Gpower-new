@@ -80,7 +80,17 @@ export async function GET(request: Request) {
       Object.keys(visStockFilter).length > 0
         ? { $and: [{ stockquantity: { $lt: lowStockThreshold } }, visStockFilter] }
         : { stockquantity: { $lt: lowStockThreshold } };
-    const lowStock = await Stock.countDocuments(lowStockFilter);
+    const lowStockDocs = await Stock.find(lowStockFilter)
+      .select('_id stockname stockquantity category')
+      .sort({ stockquantity: 1, stockname: 1 })
+      .lean();
+    const lowStockItems = lowStockDocs.map((doc) => ({
+      id: String(doc._id),
+      name: String(doc.stockname || ''),
+      quantity: roundCurrency(Number(doc.stockquantity) || 0),
+      category: typeof doc.category === 'string' ? doc.category : '',
+    }));
+    const lowStock = lowStockItems.length;
 
     const aggRow = salesAgg[0];
 
@@ -94,6 +104,7 @@ export async function GET(request: Request) {
         activeUsers,
         lowStock,
         lowStockThreshold,
+        lowStockItems,
       },
     });
   } catch {

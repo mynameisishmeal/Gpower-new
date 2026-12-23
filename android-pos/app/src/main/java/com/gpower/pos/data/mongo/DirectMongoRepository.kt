@@ -574,19 +574,19 @@ class DirectMongoRepository(
         val collection = if (itemType == "Cartons") "stocks" else "products"
         try {
             var candidate = ""
-            val attempts = buildList {
-                if (!preferredCode.isNullOrBlank()) add(preferredCode.trim())
-                repeat(10) { add(generateEan13()) }
-            }
-            for (code in attempts) {
+            if (!preferredCode.isNullOrBlank()) {
+                val code = preferredCode.trim()
                 val inStock = wire.findOne("stocks", BsonDocument("barcode", BsonString(code)))
                 val inProd = wire.findOne("products", BsonDocument("barcode", BsonString(code)))
                 val ownedBySelf = (itemType == "Cartons" && inStock?.objectIdHex("_id") == itemId) ||
                     (itemType == "Kilos" && inProd?.objectIdHex("_id") == itemId)
                 if ((inStock == null && inProd == null) || ownedBySelf) {
                     candidate = code
-                    break
+                } else {
+                    return@withContext ApiResult.HttpError(409, "Barcode \"$code\" is already in use")
                 }
+            } else {
+                candidate = allocateNextSerialBarcode()
             }
             if (candidate.isBlank()) {
                 return@withContext ApiResult.HttpError(500, "Could not generate unique barcode; please retry")
@@ -1467,6 +1467,40 @@ class DirectMongoRepository(
         }
 
     // ---- Helpers ----
+
+    fun formatSequentialEan13(seq: Long): String {
+        val safeSeq = seq.coerceAtLeast(1L)
+        val serialPart = safeSeq.toString().padStart(10, '0').takeLast(10)
+        val body12 = "20$serialPart"
+        var sum = 0
+        for (i in 0 until 12) {
+            val digit = body12[i] - '0'
+            sum += if (i % 2 == 0) digit else digit * 3
+        }
+        val check = (10 - (sum % 10)) % 10
+        return "$body12$check"
+    }
+
+    suspend fun allocateNextSerialBarcode(): String {
+        repeat(25) {
+            val resp = wire.runCommand(
+                BsonDocument("findAndModify", BsonString("counters"))
+                    .append("query", BsonDocument("_id", BsonString("product_serial")))
+                    .append("update", BsonDocument("\$inc", BsonDocument("seq", BsonInt32(1))))
+                    .append("upsert", BsonBoolean.TRUE)
+                    .append("new", BsonBoolean.TRUE)
+            )
+            val doc = resp["value"]?.takeIf { it.isDocument }?.asDocument()
+            val seq = doc?.get("seq")?.takeIf { it.isNumber }?.asNumber()?.longValue() ?: 1L
+            val candidate = formatSequentialEan13(seq)
+            val inStock = wire.findOne("stocks", BsonDocument("barcode", BsonString(candidate)))
+            val inProd = wire.findOne("products", BsonDocument("barcode", BsonString(candidate)))
+            if (inStock == null && inProd == null) {
+                return candidate
+            }
+        }
+        return ""
+    }
 
     fun generateEan13(): String {
         val sb = StringBuilder("20")

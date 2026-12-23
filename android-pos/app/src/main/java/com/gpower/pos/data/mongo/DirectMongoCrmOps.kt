@@ -375,6 +375,40 @@ class DirectMongoCrmOps(
         return null
     }
 
+    private fun formatSequentialEan13(seq: Long): String {
+        val safeSeq = seq.coerceAtLeast(1L)
+        val serialPart = safeSeq.toString().padStart(10, '0').takeLast(10)
+        val body12 = "20$serialPart"
+        var sum = 0
+        for (i in 0 until 12) {
+            val digit = body12[i] - '0'
+            sum += if (i % 2 == 0) digit else digit * 3
+        }
+        val check = (10 - (sum % 10)) % 10
+        return "$body12$check"
+    }
+
+    private suspend fun allocateNextSerialBarcode(): String {
+        repeat(25) {
+            val resp = wire.runCommand(
+                BsonDocument("findAndModify", BsonString("counters"))
+                    .append("query", BsonDocument("_id", BsonString("product_serial")))
+                    .append("update", BsonDocument("\$inc", BsonDocument("seq", BsonInt32(1))))
+                    .append("upsert", BsonBoolean.TRUE)
+                    .append("new", BsonBoolean.TRUE)
+            )
+            val doc = resp["value"]?.takeIf { it.isDocument }?.asDocument()
+            val seq = doc?.get("seq")?.takeIf { it.isNumber }?.asNumber()?.longValue() ?: 1L
+            val candidate = formatSequentialEan13(seq)
+            val inStock = wire.findOne("stocks", BsonDocument("barcode", BsonString(candidate)))
+            val inProd = wire.findOne("products", BsonDocument("barcode", BsonString(candidate)))
+            if (inStock == null && inProd == null) {
+                return candidate
+            }
+        }
+        throw IllegalStateException("Could not allocate a unique sequential barcode")
+    }
+
     suspend fun createStock(
         name: String,
         price: Double,
@@ -394,6 +428,7 @@ class DirectMongoCrmOps(
         try {
             val cleanBarcode = barcode.trim()
             checkInventoryDuplicates("stocks", "stockname", cleanName, cleanBarcode)?.let { return@withContext it }
+            val finalBarcode = cleanBarcode.ifEmpty { allocateNextSerialBarcode() }
 
             val oid = ObjectId()
             val doc = BsonDocument("_id", BsonObjectId(oid))
@@ -401,13 +436,11 @@ class DirectMongoCrmOps(
                 .append("stockprice", BsonDouble(roundCurrency(price)))
                 .append("stockquantity", BsonDouble(roundCurrency(quantity)))
                 .append("stockweight", BsonDouble(roundCurrency(weight)))
+                .append("barcode", BsonString(finalBarcode))
                 .append("email", BsonString(actorEmail))
                 .append("regtime", BsonDateTime(System.currentTimeMillis()))
             if (cleanCategory.isNotEmpty()) {
                 doc.append("category", BsonString(cleanCategory))
-            }
-            if (cleanBarcode.isNotEmpty()) {
-                doc.append("barcode", BsonString(cleanBarcode))
             }
 
             val resp = wire.runCommand(
@@ -457,7 +490,12 @@ class DirectMongoCrmOps(
             if (cleanBarcode.isNotEmpty()) {
                 setDoc.append("barcode", BsonString(cleanBarcode))
             } else {
-                unsetDoc.append("barcode", BsonString(""))
+                // Never strip a stock item of its barcode; preserve existing or auto-assign a serial
+                val existingDoc = wire.findOne("stocks", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                val existingBarcode = existingDoc?.str("barcode")?.trim().orEmpty()
+                if (existingBarcode.isEmpty()) {
+                    setDoc.append("barcode", BsonString(allocateNextSerialBarcode()))
+                }
             }
             val updateDoc = BsonDocument("\$set", setDoc)
             if (unsetDoc.isNotEmpty()) {
@@ -525,6 +563,7 @@ class DirectMongoCrmOps(
         try {
             val cleanBarcode = barcode.trim()
             checkInventoryDuplicates("products", "productname", cleanName, cleanBarcode)?.let { return@withContext it }
+            val finalBarcode = cleanBarcode.ifEmpty { allocateNextSerialBarcode() }
 
             val oid = ObjectId()
             val doc = BsonDocument("_id", BsonObjectId(oid))
@@ -532,13 +571,11 @@ class DirectMongoCrmOps(
                 .append("productprice", BsonDouble(roundCurrency(price)))
                 .append("productweight", BsonDouble(roundCurrency(weight)))
                 .append("productquantity", BsonDouble(0.0))
+                .append("barcode", BsonString(finalBarcode))
                 .append("email", BsonString(actorEmail))
                 .append("regtime", BsonDateTime(System.currentTimeMillis()))
             if (cleanCategory.isNotEmpty()) {
                 doc.append("category", BsonString(cleanCategory))
-            }
-            if (cleanBarcode.isNotEmpty()) {
-                doc.append("barcode", BsonString(cleanBarcode))
             }
 
             val resp = wire.runCommand(
@@ -586,7 +623,12 @@ class DirectMongoCrmOps(
             if (cleanBarcode.isNotEmpty()) {
                 setDoc.append("barcode", BsonString(cleanBarcode))
             } else {
-                unsetDoc.append("barcode", BsonString(""))
+                // Never strip a product of its barcode; preserve existing or auto-assign a serial
+                val existingDoc = wire.findOne("products", BsonDocument("_id", BsonObjectId(ObjectId(id))))
+                val existingBarcode = existingDoc?.str("barcode")?.trim().orEmpty()
+                if (existingBarcode.isEmpty()) {
+                    setDoc.append("barcode", BsonString(allocateNextSerialBarcode()))
+                }
             }
             val updateDoc = BsonDocument("\$set", setDoc)
             if (unsetDoc.isNotEmpty()) {
@@ -1688,7 +1730,7 @@ class DirectMongoCrmOps(
                         todayReceiptCount = sharedIds.size,
                         todayExpenses = todayExpTotal,
                         totalCartonUnits = roundCurrency(totalUnits),
-                        lowStockItems = lowStock.take(12),
+                        lowStockItems = lowStock,
                         totalCustomers = customersCount,
                         pendingCreditsCount = pendingCreditsCount,
                         totalCreditOwed = totalCreditOwed,
