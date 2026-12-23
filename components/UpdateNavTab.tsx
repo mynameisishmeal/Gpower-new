@@ -344,7 +344,7 @@ export default function UpdateNavTab() {
           <Sparkles className="h-4 w-4 text-indigo-600" />
         )}
 
-        <span>Updates</span>
+        <span className="hidden xl:inline">Updates</span>
 
         {isDownloaded && (
           <span className="ml-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white shadow animate-pulse font-mono">
