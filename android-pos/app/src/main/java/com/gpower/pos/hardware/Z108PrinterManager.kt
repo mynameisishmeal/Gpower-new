@@ -119,14 +119,18 @@ class Z108PrinterManager(
     @Volatile
     private var lastPrintFinishedAtMs: Long = 0L
 
+    private fun isZ108BuiltInPrinter(): Boolean {
+        val mac = sessionStore.printerMac.trim()
+        return mac.isBlank() ||
+            mac.equals(BuildConfig.DEFAULT_PRINTER_MAC, ignoreCase = true) ||
+            sessionStore.printerName.contains("BluetoothPrint", ignoreCase = true)
+    }
+
     private fun shouldSendAutoCut(settings: StoreSettings): Boolean {
         if (!settings.autoCut) return false
         // Z108 built-in 58mm thermal printer (66:11:22:33:44:55) has a manual tear-bar and no cutter blade;
         // sending GS V auto-cut bytes causes ZCSPrintService to display "Unknown error, please try again".
-        val mac = sessionStore.printerMac.trim()
-        val isZ108BuiltIn = mac.equals("66:11:22:33:44:55", ignoreCase = true) ||
-            sessionStore.printerName.contains("BluetoothPrint", ignoreCase = true)
-        return settings.paperWidth == 80 && !isZ108BuiltIn
+        return settings.paperWidth == 80 && !isZ108BuiltInPrinter()
     }
 
     fun hasBluetoothPermission(): Boolean {
@@ -285,18 +289,26 @@ class Z108PrinterManager(
                     }
                     socket = openSppSocket(device)
                     val out = socket.outputStream
-                    // Chunk writes for thermal printer buffer stability
-                    val chunkSize = 512
-                    var offset = 0
-                    while (offset < data.size) {
-                        val len = minOf(chunkSize, data.size - offset)
-                        out.write(data, offset, len)
+                    if (isZ108BuiltInPrinter()) {
+                        // Z108's built-in virtual BluetoothPrint bridge (66:11:22:33:44:55) handles the entire
+                        // receipt in one atomic write. Splitting receipts > 512 bytes into multiple writes with
+                        // pauses causes ZCSPrint to trigger a colliding print job ("Unknown error! Please try again.").
+                        out.write(data)
                         out.flush()
-                        offset += len
-                        if (offset < data.size) Thread.sleep(20)
+                    } else {
+                        // Chunk writes for external Bluetooth thermal printer buffer stability
+                        val chunkSize = 512
+                        var offset = 0
+                        while (offset < data.size) {
+                            val len = minOf(chunkSize, data.size - offset)
+                            out.write(data, offset, len)
+                            out.flush()
+                            offset += len
+                            if (offset < data.size) Thread.sleep(20)
+                        }
                     }
                     // Allow thermal printer buffer & ZCSPrintService to finish draining cleanly before socket close
-                    val drainDelayMs = (450L + (data.size / 4L)).coerceIn(450L, 1000L)
+                    val drainDelayMs = (600L + (data.size / 2L)).coerceIn(600L, 1800L)
                     Thread.sleep(drainDelayMs)
                     PrintResult.Success
                 } catch (e: IOException) {

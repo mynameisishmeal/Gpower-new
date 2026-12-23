@@ -62,8 +62,8 @@ android {
         applicationId = "com.gpower.pos"
         minSdk = 28
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.7.1"
+        versionCode = 14
+        versionName = "1.7.2"
 
         buildConfigField("String", "GITHUB_REPO", "\"mynameisishmeal/Gpower-new\"")
         buildConfigField("String", "DEFAULT_PRINTER_MAC", "\"66:11:22:33:44:55\"")
