@@ -20,10 +20,33 @@ let forceInstallTimer = null;
 let forceInstallAt = null;
 let downloadedVersion = null;
 let downloadedFilePath = '';
+let downloadingVersion = null;
+let checkingInProgress = false;
 let isInstalling = false;
 let monitorSpawned = false;
 let latestStatus = null;
 let beforeQuitAndInstallHook = null;
+
+function compareSemver(a, b) {
+  const parse = (v) =>
+    String(v || '')
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .map((part) => {
+        const num = parseInt(part, 10);
+        return Number.isFinite(num) ? num : 0;
+      });
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va !== vb) return va > vb ? 1 : -1;
+  }
+  return 0;
+}
 
 function resolveDesktopLogPath() {
   try {
@@ -414,19 +437,39 @@ function initAutoUpdater(mainWindow, options = {}) {
   });
 
   autoUpdater.on('update-available', (info) => {
-    if (downloadedVersion && forceInstallAt) return;
+    const incomingVersion = info?.version || '';
+    if (downloadedVersion && forceInstallAt) {
+      // Only supersede the pending downloaded update if GitHub has a strictly newer release
+      if (!incomingVersion || compareSemver(incomingVersion, downloadedVersion) <= 0) {
+        return;
+      }
+      const superseded = downloadedVersion;
+      console.log(
+        `[AutoUpdater] Newer update v${incomingVersion} supersedes pending v${superseded}; cancelling older timer and downloading latest.`
+      );
+      if (forceInstallTimer) {
+        clearTimeout(forceInstallTimer);
+        forceInstallTimer = null;
+      }
+      forceInstallAt = null;
+      downloadedVersion = null;
+      downloadedFilePath = '';
+    }
+
+    downloadingVersion = incomingVersion || null;
     const graceMinutes = Math.round(FORCE_UPDATE_GRACE_MS / 60000);
     sendStatusToWindow('available', {
-      version: info.version,
+      version: incomingVersion,
       releaseDate: info.releaseDate,
       releaseNotes: typeof info.releaseNotes === 'string' ? info.releaseNotes : undefined,
       forceUpdate: true,
       gracePeriodMs: FORCE_UPDATE_GRACE_MS,
-      message: `Mandatory update v${info.version} detected. Downloading now — you will have ${graceMinutes} minutes to wrap up before automatic restart.`,
+      message: `Mandatory update v${incomingVersion} detected. Downloading now — you will have ${graceMinutes} minutes to wrap up before automatic restart.`,
     });
   });
 
   autoUpdater.on('update-not-available', (info) => {
+    downloadingVersion = null;
     if (downloadedVersion && forceInstallAt) return;
     sendStatusToWindow('not-available', {
       version: info.version,
@@ -435,6 +478,7 @@ function initAutoUpdater(mainWindow, options = {}) {
   });
 
   autoUpdater.on('error', (err) => {
+    downloadingVersion = null;
     console.error('[AutoUpdater] Error:', err);
     if (downloadedVersion && forceInstallAt) return;
     const msg = err == null ? '' : (err.message || err).toString();
@@ -456,7 +500,7 @@ function initAutoUpdater(mainWindow, options = {}) {
     if (downloadedVersion && forceInstallAt) return;
     const percent = Math.round(progressObj.percent || 0);
     sendStatusToWindow('downloading', {
-      version: latestStatus?.version,
+      version: downloadingVersion || latestStatus?.version,
       forceUpdate: true,
       gracePeriodMs: FORCE_UPDATE_GRACE_MS,
       percent,
@@ -468,17 +512,23 @@ function initAutoUpdater(mainWindow, options = {}) {
   });
 
   autoUpdater.on('update-downloaded', (info) => {
+    downloadingVersion = null;
+    const incomingVersion = info?.version || '';
     if (typeof info?.downloadedFile === 'string' && info.downloadedFile) {
       downloadedFilePath = info.downloadedFile;
     }
-    const deadline = scheduleForcedInstall(info.version);
+    // If re-check re-emitted the exact same already-downloaded version, keep countdown quiet
+    if (downloadedVersion && forceInstallAt && incomingVersion === downloadedVersion) {
+      return;
+    }
+    const deadline = scheduleForcedInstall(incomingVersion);
     const graceMinutes = Math.round(FORCE_UPDATE_GRACE_MS / 60000);
     sendStatusToWindow('downloaded', {
-      version: info.version,
+      version: incomingVersion,
       forceUpdate: true,
       forceInstallAt: deadline,
       gracePeriodMs: FORCE_UPDATE_GRACE_MS,
-      message: `Update v${info.version} is ready. Please wrap up — the app will restart automatically in ${graceMinutes} minutes.`,
+      message: `Update v${incomingVersion} is ready. Please wrap up — the app will restart automatically in ${graceMinutes} minutes.`,
     });
   });
 
@@ -493,9 +543,10 @@ function initAutoUpdater(mainWindow, options = {}) {
 }
 
 function checkForUpdatesSilently() {
-  if (downloadedVersion || isInstalling) {
+  if (isInstalling || checkingInProgress || downloadingVersion) {
     return;
   }
+  checkingInProgress = true;
   try {
     console.log('[AutoUpdater] Checking for remote updates from GitHub...');
     autoUpdater
@@ -503,14 +554,19 @@ function checkForUpdatesSilently() {
       .then((result) => {
         if (result?.downloadPromise) {
           result.downloadPromise.catch((err) => {
+            downloadingVersion = null;
             console.warn('[AutoUpdater] Background update download failed:', err?.message || err);
           });
         }
       })
       .catch((err) => {
         console.warn('[AutoUpdater] Silent update check failed (offline or dev):', err.message);
+      })
+      .finally(() => {
+        checkingInProgress = false;
       });
   } catch (err) {
+    checkingInProgress = false;
     console.warn('[AutoUpdater] Error in silent update check:', err.message);
   }
 }
@@ -526,8 +582,36 @@ function setupUpdaterIpc() {
   });
 
   ipcMain.handle('app:check-for-updates', async () => {
+    if (isInstalling) {
+      return {
+        success: true,
+        updateAvailable: true,
+        downloaded: true,
+        version: downloadedVersion || undefined,
+        forceInstallAt: forceInstallAt || undefined,
+      };
+    }
+
+    checkingInProgress = true;
     try {
-      if (downloadedVersion && forceInstallAt) {
+      const result = await autoUpdater.checkForUpdates();
+      if (result?.downloadPromise) {
+        result.downloadPromise.catch((err) => {
+          downloadingVersion = null;
+          console.warn('[AutoUpdater] Update download failed:', err?.message || err);
+        });
+      }
+
+      // Return only IPC-cloneable primitives (never return raw UpdateCheckResult containing downloadPromise/cancellationToken)
+      const latestVersion = result?.updateInfo?.version || null;
+      const currentVersion = typeof app.getVersion === 'function' ? app.getVersion() : '';
+      const alreadyHasLatestDownloaded = Boolean(
+        downloadedVersion &&
+          forceInstallAt &&
+          (!latestVersion || compareSemver(latestVersion, downloadedVersion) <= 0)
+      );
+
+      if (alreadyHasLatestDownloaded) {
         return {
           success: true,
           updateAvailable: true,
@@ -537,28 +621,31 @@ function setupUpdaterIpc() {
         };
       }
 
-      const result = await autoUpdater.checkForUpdates();
-      if (result?.downloadPromise) {
-        result.downloadPromise.catch((err) => {
-          console.warn('[AutoUpdater] Update download failed:', err?.message || err);
-        });
-      }
-
-      // Return only IPC-cloneable primitives (never return raw UpdateCheckResult containing downloadPromise/cancellationToken)
-      const latestVersion = result?.updateInfo?.version || null;
       const updateAvailable =
         typeof result?.isUpdateAvailable === 'boolean'
           ? result.isUpdateAvailable
-          : Boolean(latestVersion && latestVersion !== app.getVersion());
+          : Boolean(latestVersion && compareSemver(latestVersion, currentVersion) > 0);
 
       return {
         success: true,
         updateAvailable,
         downloaded: false,
-        version: latestVersion,
+        version: latestVersion || undefined,
       };
     } catch (error) {
+      // If offline while a previous update is already downloaded, keep it available
+      if (downloadedVersion && forceInstallAt) {
+        return {
+          success: true,
+          updateAvailable: true,
+          downloaded: true,
+          version: downloadedVersion,
+          forceInstallAt,
+        };
+      }
       return { success: false, error: error?.message || String(error) };
+    } finally {
+      checkingInProgress = false;
     }
   });
 

@@ -136,6 +136,9 @@ export default function UpdateNavTab() {
           setIsError(true);
           setManualMessage(res.error);
         }
+      } else if (res?.success && res.downloaded && res.version) {
+        setIsError(false);
+        setManualMessage(`v${res.version} is already the latest release and ready to install.`);
       } else if (res?.success && !res.updateAvailable) {
         setIsError(false);
         setManualMessage('You are running the latest version.');
@@ -163,24 +166,24 @@ export default function UpdateNavTab() {
   const modalContent =
     modalOpen && typeof document !== 'undefined'
       ? createPortal(
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-in fade-in duration-200 print:hidden">
-            <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full border border-gray-200 overflow-hidden font-sans">
-              <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between bg-gradient-to-r from-slate-50 to-indigo-50/30">
+          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-sm animate-[gp-fade-in_0.16s_ease_both] print:hidden">
+            <div className="bg-white rounded-2xl shadow-[var(--shadow-modal)] max-w-md w-full border border-slate-200/80 overflow-hidden font-sans animate-[gp-scale-in_0.18s_cubic-bezier(0.16,1,0.3,1)_both]">
+              <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-slate-50/90 to-indigo-50/40">
                 <div className="flex items-center gap-2.5">
-                  <div className="h-9 w-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-md">
+                  <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-sm">
                     <ArrowUpCircle className="h-5 w-5" />
                   </div>
                   <div>
-                    <h3 className="font-semibold text-gray-900 text-base">Software Updates</h3>
-                    <p className="text-xs text-gray-500">Gpower CRM Desktop</p>
+                    <h3 className="font-bold text-slate-900 text-base">Software Updates</h3>
+                    <p className="text-xs text-slate-500">Gpower CRM Desktop</p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="p-1 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
                 >
-                  <X className="h-5 w-5" />
+                  <X className="h-4 w-4" />
                 </button>
               </div>
 
@@ -293,7 +296,11 @@ export default function UpdateNavTab() {
                   <button
                     type="button"
                     onClick={() => void handleManualCheck()}
-                    disabled={checkingManual || isDownloaded || updateInfo?.status === 'downloading'}
+                    disabled={
+                      checkingManual ||
+                      updateInfo?.status === 'installing' ||
+                      updateInfo?.status === 'downloading'
+                    }
                     className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-gray-100 hover:bg-gray-200 text-gray-700 transition disabled:opacity-50 cursor-pointer"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${checkingManual ? 'animate-spin' : ''}`} />
@@ -320,12 +327,12 @@ export default function UpdateNavTab() {
       <button
         type="button"
         onClick={() => setModalOpen(true)}
-        className={`relative flex items-center gap-1.5 px-3 py-2 rounded-lg font-medium text-sm transition-all cursor-pointer ${
+        className={`relative flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl font-semibold text-[13px] transition-all cursor-pointer ${
           isDownloaded
-            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-300 shadow-sm'
+            ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 ring-1 ring-inset ring-emerald-200/80 shadow-xs'
             : isAvailable
-            ? 'bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-300'
-            : 'text-gray-700 hover:bg-gray-100'
+            ? 'bg-amber-50 text-amber-700 hover:bg-amber-100 ring-1 ring-inset ring-amber-200/80'
+            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
         }`}
         title="Check for updates"
       >

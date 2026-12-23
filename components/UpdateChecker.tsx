@@ -191,7 +191,7 @@ export default function UpdateChecker() {
 
   return (
     <div
-      className={`fixed bottom-5 right-5 z-50 max-w-sm w-full bg-slate-900/95 backdrop-blur-md text-white p-4 rounded-xl shadow-2xl border animate-in slide-in-from-bottom duration-300 print:hidden ${
+      className={`fixed bottom-5 right-5 z-50 max-w-sm w-full bg-slate-900/95 backdrop-blur-xl text-white p-4 rounded-2xl shadow-2xl border animate-[gp-slide-up_0.22s_cubic-bezier(0.16,1,0.3,1)_both] print:hidden ${
         isUrgent
           ? 'border-red-500 ring-2 ring-red-500/40'
           : isMandatoryDownloaded

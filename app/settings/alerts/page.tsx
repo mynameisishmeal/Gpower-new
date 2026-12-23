@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import Navigation from '@/components/Navigation';
+import { notifyStoreTimezoneChanged } from '@/components/StoreClock';
 import { useToast } from '@/components/Toast';
 import { usePageGuard } from '@/lib/auth/usePageGuard';
 import {
@@ -105,6 +106,7 @@ export default function AlertsSettingsPage() {
 
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
+        notifyStoreTimezoneChanged(settings.timezone);
         showToast('Alert settings saved successfully!', 'success');
       } else {
         showToast(data.error || data.message || 'Failed to save settings', 'error');

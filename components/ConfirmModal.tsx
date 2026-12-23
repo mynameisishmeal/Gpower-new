@@ -1,6 +1,7 @@
 'use client';
 
-import { AlertTriangle, X } from 'lucide-react';
+import { AlertTriangle, Info, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
 import { useEffect, useState, useCallback, useMemo, useSyncExternalStore } from 'react';
 
 interface ConfirmModalProps {
@@ -28,76 +29,97 @@ export function ConfirmModal({
     if (!isOpen) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleEsc);
     return () => {
       document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleEsc);
     };
-  }, [isOpen]);
+  }, [isOpen, onClose]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const colors = {
     danger: {
-      bg: 'bg-red-100',
-      text: 'text-red-600',
-      button: 'bg-red-600 hover:bg-red-700',
-      icon: 'text-red-600',
+      bg: 'bg-rose-50 ring-1 ring-rose-200/80',
+      button:
+        'bg-gradient-to-br from-rose-600 to-red-600 hover:brightness-105 text-white shadow-sm shadow-rose-500/25',
+      icon: 'text-rose-600',
     },
     warning: {
-      bg: 'bg-yellow-100',
-      text: 'text-yellow-600',
-      button: 'bg-yellow-600 hover:bg-yellow-700',
-      icon: 'text-yellow-600',
+      bg: 'bg-amber-50 ring-1 ring-amber-200/80',
+      button:
+        'bg-gradient-to-br from-amber-500 to-orange-500 hover:brightness-105 text-white shadow-sm shadow-amber-500/25',
+      icon: 'text-amber-600',
     },
     info: {
-      bg: 'bg-blue-100',
-      text: 'text-blue-600',
-      button: 'bg-blue-600 hover:bg-blue-700',
-      icon: 'text-blue-600',
+      bg: 'bg-indigo-50 ring-1 ring-indigo-200/80',
+      button:
+        'bg-gradient-to-br from-blue-600 to-indigo-600 hover:brightness-105 text-white shadow-sm shadow-indigo-500/25',
+      icon: 'text-indigo-600',
     },
   };
 
   const colorScheme = colors[type];
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 print:hidden">
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+      <div
+        className="absolute inset-0 bg-slate-950/50 backdrop-blur-sm animate-[gp-fade-in_0.16s_ease_both]"
+        onClick={onClose}
+      />
 
-      <div className="relative bg-white rounded-2xl shadow-2xl max-w-md w-full animate-in fade-in zoom-in-95 duration-200">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="relative bg-white rounded-2xl border border-slate-200/80 shadow-[var(--shadow-modal)] max-w-md w-full overflow-hidden animate-[gp-scale-in_0.18s_cubic-bezier(0.16,1,0.3,1)_both]"
+      >
         <button
           type="button"
           onClick={onClose}
-          className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 transition-colors"
+          aria-label="Close confirmation dialog"
+          className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
         >
-          <X className="h-5 w-5" />
+          <X className="h-4 w-4" />
         </button>
 
         <div className="p-6">
-          <div className={`${colorScheme.bg} w-12 h-12 rounded-full flex items-center justify-center mb-4`}>
-            <AlertTriangle className={`h-6 w-6 ${colorScheme.icon}`} />
+          <div
+            className={`${colorScheme.bg} w-11 h-11 rounded-2xl flex items-center justify-center mb-4`}
+          >
+            {type === 'info' ? (
+              <Info className={`h-5 w-5 ${colorScheme.icon}`} />
+            ) : (
+              <AlertTriangle className={`h-5 w-5 ${colorScheme.icon}`} />
+            )}
           </div>
 
-          <h3 className="text-xl font-bold text-gray-900 mb-2">{title}</h3>
-          <p className="text-gray-600 mb-6">{message}</p>
+          <h3 className="text-lg font-bold text-slate-900 mb-1.5 pr-6">{title}</h3>
+          <p className="text-sm text-slate-600 leading-relaxed">{message}</p>
+        </div>
 
-          <div className="flex gap-3">
-            <button
-              type="button"
-              onClick={onConfirm}
-              className={`flex-1 px-4 py-3 ${colorScheme.button} text-white rounded-lg font-semibold transition-all`}
-            >
-              {confirmText}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 px-4 py-3 bg-gray-200 text-gray-700 rounded-lg font-semibold hover:bg-gray-300 transition-all"
-            >
-              {cancelText}
-            </button>
-          </div>
+        <div className="px-6 py-4 bg-slate-50/80 border-t border-slate-100 flex items-center justify-end gap-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2.5 bg-white text-slate-700 border border-slate-200 rounded-xl text-sm font-semibold hover:bg-slate-50 hover:border-slate-300 transition cursor-pointer"
+          >
+            {cancelText}
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className={`px-4 py-2.5 ${colorScheme.button} rounded-xl text-sm font-semibold transition cursor-pointer`}
+          >
+            {confirmText}
+          </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

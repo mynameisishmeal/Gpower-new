@@ -6,7 +6,7 @@ import BluetoothChooserModal from "@/components/BluetoothChooserModal";
 
 export const metadata: Metadata = {
   title: "Gpower CRM",
-  description: "Gpower Frozen Foods CRM System",
+  description: "Gpower Frozen Foods CRM & POS System",
 };
 
 export default function RootLayout({
@@ -16,7 +16,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className="h-full antialiased">
-      <body className="min-h-full flex flex-col">
+      <body className="min-h-full flex flex-col bg-slate-50 text-slate-900 font-sans selection:bg-indigo-100 selection:text-indigo-900">
         <main className="flex-1">{children}</main>
         <div className="print:hidden">
           <DbStatusIndicator />

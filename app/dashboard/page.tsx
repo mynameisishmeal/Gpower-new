@@ -4,6 +4,16 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import Navigation from '@/components/Navigation';
+import {
+  PageShell,
+  PageHeader,
+  Card,
+  CardHeader,
+  CardBody,
+  StatCard,
+  Badge,
+  LoadingScreen,
+} from '@/components/ui';
 import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
 import {
   ShoppingCart,
@@ -15,6 +25,11 @@ import {
   LogOut,
   ChevronDown,
   ChevronUp,
+  Banknote,
+  Boxes,
+  SlidersHorizontal,
+  ArrowUpRight,
+  BarChart3,
 } from 'lucide-react';
 
 interface LowStockItem {
@@ -158,11 +173,7 @@ export default function DashboardPage() {
   };
 
   if (authLoading || !isAuthorized || !user) {
-    return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-16 w-16 border-t-2 border-b-2 border-blue-600"></div>
-      </div>
-    );
+    return <LoadingScreen label="Loading dashboard..." />;
   }
 
   const isSuperAdmin = isSuperAdminRole(role);
@@ -170,332 +181,345 @@ export default function DashboardPage() {
   const canViewSales = isSuperAdmin || permissions.canViewSales === true;
   const canViewInventory = isSuperAdmin || permissions.canViewInventory === true;
   const canManageUsers = isSuperAdmin || permissions.canManageUsers === true;
+  const canViewAnalytics = isSuperAdmin || permissions.canViewAnalytics === true;
+
+  const roleBadgeLabel = isSuperAdmin ? 'Super Admin' : role === 'admin' ? 'Admin' : 'Staff';
 
   return (
     <>
       <Navigation />
-      <div className="min-h-screen bg-gray-50">
-        <div className="bg-gradient-to-r from-blue-50 to-indigo-50 border-b border-gray-200">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-            <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-4">
-              <div>
-                <p className="text-sm text-blue-600 font-semibold mb-2 uppercase tracking-wide">
-                  Overview
-                </p>
-                <h1 className="text-3xl md:text-4xl font-bold text-gray-900 mb-2">Dashboard</h1>
-                <p className="text-gray-600">
-                  Welcome back, <span className="font-semibold">{user.firstname || user.email}</span>
-                  <span className="ml-3 px-3 py-1 bg-blue-600 text-white text-xs rounded-full uppercase font-bold">
-                    {user.role}
-                  </span>
-                </p>
-              </div>
-              <div className="flex gap-3">
-                {canSell && (
-                  <Link
-                    href="/sell/mixed"
-                    className="bg-blue-600 text-white px-4 md:px-6 py-3 rounded-lg font-semibold hover:bg-blue-700 shadow-sm hover:shadow flex items-center gap-2 text-sm md:text-base transition-all"
-                  >
-                    <Plus className="h-5 w-5" />
-                    New Sale
-                  </Link>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleLogout()}
-                  className="bg-white text-gray-700 px-4 md:px-6 py-3 rounded-lg font-semibold hover:bg-gray-100 border border-gray-300 shadow-sm hover:shadow flex items-center gap-2 text-sm md:text-base transition-all"
-                >
-                  <LogOut className="h-5 w-5" />
-                  Logout
-                </button>
-              </div>
+      <PageShell>
+        <PageHeader
+          eyebrow="Operations Overview"
+          title="Dashboard"
+          subtitle={
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                Welcome back,{' '}
+                <span className="font-semibold text-slate-800">
+                  {user.firstname || user.email}
+                </span>
+              </span>
+              <Badge tone="brand">{roleBadgeLabel}</Badge>
             </div>
-          </div>
-        </div>
-
-        <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-          {canViewInventory && (stats.lowStockItems?.length ?? 0) > 0 && (
-            <div className="mb-6 bg-orange-50 border border-orange-200 rounded-xl shadow-sm overflow-hidden">
+          }
+          actions={
+            <>
+              {canSell && (
+                <Link href="/sell/mixed" className="gp-btn-primary">
+                  <Plus className="h-4 w-4" />
+                  <span>New Sale</span>
+                </Link>
+              )}
+              {canViewAnalytics && (
+                <Link href="/analytics" className="gp-btn-secondary">
+                  <BarChart3 className="h-4 w-4 text-indigo-600" />
+                  <span>Analytics</span>
+                </Link>
+              )}
               <button
                 type="button"
-                onClick={() => setLowStockExpanded((prev) => !prev)}
-                aria-expanded={lowStockExpanded}
-                className="w-full px-5 py-3.5 flex items-center justify-between text-left hover:bg-orange-100/60 transition cursor-pointer"
+                onClick={() => void handleLogout()}
+                className="gp-btn-secondary text-slate-600 hover:text-rose-600"
               >
-                <div className="flex items-center gap-3">
-                  <AlertTriangle className="h-5 w-5 text-red-600 shrink-0" />
-                  <div>
-                    <p className="text-sm font-bold text-red-700">
-                      Low Stock Alerts
-                    </p>
-                    <p className="text-xs text-orange-800">
-                      {stats.lowStockItems!.length} item{stats.lowStockItems!.length === 1 ? '' : 's'} below{' '}
-                      {stats.lowStockThreshold ?? 10} cartons
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="px-2.5 py-0.5 rounded-full bg-red-600 text-white text-xs font-bold">
-                    {stats.lowStockItems!.length}
-                  </span>
-                  {lowStockExpanded ? (
-                    <ChevronUp className="h-5 w-5 text-orange-800" />
-                  ) : (
-                    <ChevronDown className="h-5 w-5 text-orange-800" />
-                  )}
-                </div>
+                <LogOut className="h-4 w-4" />
+                <span>Logout</span>
               </button>
-              {lowStockExpanded && (
-                <div className="bg-white border-t border-orange-200 px-5 py-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1">
-                    {stats.lowStockItems!.map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200/80"
-                      >
-                        <span className="text-sm font-medium text-gray-900 truncate" title={item.name}>
-                          {item.name}
-                        </span>
-                        <span
-                          className={`text-xs font-bold whitespace-nowrap ${
-                            item.quantity <= 0 ? 'text-red-600' : 'text-orange-600'
-                          }`}
-                        >
-                          {item.quantity} left
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                  <div className="mt-3 pt-2.5 border-t border-slate-100 flex justify-end">
-                    <Link
-                      href="/stock?filter=low"
-                      className="text-xs font-bold text-orange-700 hover:text-orange-900"
-                    >
-                      Open Low Stock in Inventory →
-                    </Link>
-                  </div>
+            </>
+          }
+        />
+
+        {/* Collapsible Low Stock Alerts Banner */}
+        {canViewInventory && (stats.lowStockItems?.length ?? 0) > 0 && (
+          <div className="mb-6 rounded-2xl border border-amber-200/90 bg-gradient-to-r from-amber-50/90 via-orange-50/70 to-rose-50/60 shadow-[var(--shadow-card)] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setLowStockExpanded((prev) => !prev)}
+              aria-expanded={lowStockExpanded}
+              className="w-full px-5 py-3.5 flex items-center justify-between text-left hover:bg-amber-100/40 transition cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="h-9 w-9 rounded-xl bg-rose-100/90 text-rose-600 ring-1 ring-rose-200/80 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="h-4 w-4" />
                 </div>
-              )}
-            </div>
-          )}
-
-          <div className="bg-white rounded-xl p-4 shadow-sm border border-slate-200/80 mb-6 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="text-xs font-semibold uppercase tracking-wide text-gray-500">
-                Sales Scope
-              </label>
-              <select
-                value={selectedDeviceId}
-                onChange={(e) => setSelectedDeviceId(e.target.value)}
-                aria-label="Filter dashboard by device"
-                className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white font-medium text-gray-800"
-              >
-                <option value="">
-                  {deviceAccess.canViewAllDevices ? 'All devices' : 'This device'}
-                </option>
-                {!deviceAccess.canViewAllDevices && deviceOptions.length > 1 && (
-                  <option value="all">All my permitted devices</option>
-                )}
-                {deviceAccess.canViewAllDevices && (
-                  <option value="current">This device only</option>
-                )}
-                {deviceOptions.map((d) => (
-                  <option key={d.deviceId} value={d.deviceId}>
-                    {d.name}
-                    {d.isCurrent ? ' (this device)' : ''}
-                  </option>
-                ))}
-              </select>
-
-              <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden text-xs font-semibold">
-                <button
-                  type="button"
-                  disabled={!deviceAccess.canViewOthers}
-                  onClick={() => setSellerScope('')}
-                  className={`px-3 py-2 transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                    deviceAccess.canViewOthers && sellerScope === ''
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-white text-gray-700 hover:bg-gray-50'
-                  }`}
-                >
-                  All sellers
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSellerScope('mine')}
-                  className={`px-3 py-2 transition cursor-pointer border-l border-gray-300 ${
-                    !deviceAccess.canViewOthers || sellerScope === 'mine'
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-white text-gray-700 hover:bg-gray-50'
-                  }`}
-                >
-                  Only my sales
-                </button>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-slate-900">Low Stock Alerts</p>
+                  <p className="text-xs text-amber-900/80 truncate">
+                    {stats.lowStockItems!.length} item
+                    {stats.lowStockItems!.length === 1 ? '' : 's'} below{' '}
+                    {stats.lowStockThreshold ?? 10} cartons threshold
+                  </p>
+                </div>
               </div>
-            </div>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <Badge tone="danger">{stats.lowStockItems!.length} low</Badge>
+                <span className="h-7 w-7 rounded-lg bg-white/80 border border-amber-200/70 flex items-center justify-center text-amber-800">
+                  {lowStockExpanded ? (
+                    <ChevronUp className="h-4 w-4" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4" />
+                  )}
+                </span>
+              </div>
+            </button>
 
-            {stats.scopeLabel && (
-              <span className="inline-flex items-center self-start md:self-auto rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 px-3 py-1 text-xs font-semibold">
-                Showing: {stats.scopeLabel}
-              </span>
+            {lowStockExpanded && (
+              <div className="bg-white border-t border-amber-200/70 px-5 py-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto pr-1">
+                  {stats.lowStockItems!.map((item) => (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50/90 border border-slate-200/80"
+                    >
+                      <span
+                        className="text-sm font-medium text-slate-800 truncate"
+                        title={item.name}
+                      >
+                        {item.name}
+                      </span>
+                      <Badge tone={item.quantity <= 0 ? 'danger' : 'warning'}>
+                        {item.quantity} left
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-3.5 pt-3 border-t border-slate-100 flex justify-end">
+                  <Link
+                    href="/stock?filter=low"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700"
+                  >
+                    <span>Manage Low Stock in Inventory</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+              </div>
             )}
           </div>
+        )}
 
-          {error && (
-            <div className="mb-6 rounded-xl bg-red-50 border border-red-200 text-red-700 px-4 py-3 text-sm font-medium">
-              {error}
+        {/* Sales Scope Bar */}
+        <Card className="p-3.5 sm:px-5 mb-6 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-indigo-500" />
+              <span>Scope</span>
             </div>
-          )}
 
-          {loading ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-              {[1, 2, 3, 4].map((i) => (
-                <div
-                  key={i}
-                  className="bg-white rounded-xl p-6 shadow-sm border border-slate-200/80 animate-pulse"
-                >
-                  <div className="h-4 bg-gray-200 rounded w-1/2 mb-4"></div>
-                  <div className="h-10 bg-gray-200 rounded w-3/4 mb-4"></div>
-                  <div className="h-3 bg-gray-200 rounded w-full"></div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-              <div className="bg-white rounded-xl p-6 shadow-sm hover:shadow-md transition-shadow border border-slate-200/80">
-                <div className="flex justify-between items-start mb-4">
-                  <p className="text-sm text-blue-600 font-semibold uppercase tracking-wide">
-                    Today&apos;s Sales
-                  </p>
-                  <span className="bg-blue-100 text-blue-700 text-xs px-3 py-1 rounded-full font-bold">
-                    Live
-                  </span>
-                </div>
-                <h2 className="text-4xl font-bold text-gray-900 mb-4">
-                  ₦{(stats.todayRevenue ?? 0).toLocaleString()}
-                </h2>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm text-gray-600">Total Revenue Today</span>
-                  <span className="text-blue-600 text-sm font-semibold">
-                    {stats.transactionsToday ?? 0} orders
-                  </span>
-                </div>
-              </div>
-
-              <div className="bg-white rounded-xl p-6 shadow-sm hover:shadow-md transition-shadow border border-slate-200/80">
-                <div className="flex justify-between items-start mb-4">
-                  <p className="text-sm text-blue-600 font-semibold uppercase tracking-wide">
-                    Units Sold Today
-                  </p>
-                </div>
-                <h2 className="text-4xl font-bold text-gray-900 mb-4">
-                  {(stats.productsSold ?? 0).toLocaleString()}
-                </h2>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm text-gray-600">Cartons &amp; KG Sold</span>
-                </div>
-              </div>
-
-              <div className="bg-white rounded-xl p-6 shadow-sm hover:shadow-md transition-shadow border border-slate-200/80">
-                <div className="flex justify-between items-start mb-4">
-                  <p className="text-sm text-blue-600 font-semibold uppercase tracking-wide">
-                    Registered Users
-                  </p>
-                </div>
-                <h2 className="text-4xl font-bold text-gray-900 mb-4">{stats.activeUsers ?? 0}</h2>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm text-gray-600">Staff Accounts</span>
-                </div>
-              </div>
-
-              {canViewInventory ? (
-                <Link
-                  href="/stock?filter=low"
-                  className="bg-white rounded-xl p-6 shadow-sm hover:shadow-md transition-shadow border border-slate-200/80 cursor-pointer"
-                >
-                  <div className="flex justify-between items-start mb-4">
-                    <p className="text-sm text-orange-600 font-semibold uppercase tracking-wide">
-                      Low Stock
-                    </p>
-                    <AlertTriangle className="h-5 w-5 text-orange-600" />
-                  </div>
-                  <h2 className="text-4xl font-bold text-orange-600 mb-4">{stats.lowStock ?? 0}</h2>
-                  <div className="flex justify-between items-center">
-                    <span className="text-sm text-gray-600">
-                      Below {stats.lowStockThreshold ?? 10} cartons
-                    </span>
-                    <span className="text-orange-600 text-sm font-semibold">View →</span>
-                  </div>
-                </Link>
-              ) : (
-                <div className="bg-white rounded-xl p-6 shadow-sm border border-slate-200/80">
-                  <div className="flex justify-between items-start mb-4">
-                    <p className="text-sm text-orange-600 font-semibold uppercase tracking-wide">
-                      Low Stock
-                    </p>
-                    <AlertTriangle className="h-5 w-5 text-orange-600" />
-                  </div>
-                  <h2 className="text-4xl font-bold text-orange-600 mb-4">{stats.lowStock ?? 0}</h2>
-                  <div className="flex justify-between items-center">
-                    <span className="text-sm text-gray-600">
-                      Below {stats.lowStockThreshold ?? 10} cartons
-                    </span>
-                  </div>
-                </div>
+            <select
+              value={selectedDeviceId}
+              onChange={(e) => setSelectedDeviceId(e.target.value)}
+              aria-label="Filter dashboard by device"
+              className="gp-input w-auto min-w-[180px] py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
+            >
+              <option value="">
+                {deviceAccess.canViewAllDevices ? 'All devices' : 'This device'}
+              </option>
+              {!deviceAccess.canViewAllDevices && deviceOptions.length > 1 && (
+                <option value="all">All my permitted devices</option>
               )}
-            </div>
-          )}
+              {deviceAccess.canViewAllDevices && (
+                <option value="current">This device only</option>
+              )}
+              {deviceOptions.map((d) => (
+                <option key={d.deviceId} value={d.deviceId}>
+                  {d.name}
+                  {d.isCurrent ? ' (this device)' : ''}
+                </option>
+              ))}
+            </select>
 
-          <div className="bg-white rounded-xl shadow-sm border border-slate-200/80">
-            <div className="border-b border-gray-200 px-6 py-4">
-              <h3 className="text-xl font-bold text-gray-900">Quick Actions</h3>
-            </div>
-            <div className="p-6">
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                {canSell && (
-                  <Link
-                    href="/sell/mixed"
-                    className="bg-blue-600 text-white rounded-xl p-6 md:p-8 flex flex-col items-center justify-center gap-4 hover:bg-blue-700 shadow-sm hover:shadow-md group transition-all"
-                  >
-                    <ShoppingCart className="h-8 md:h-10 w-8 md:w-10 group-hover:scale-110 transition-transform" />
-                    <span className="font-bold text-base md:text-lg">New Sale</span>
-                  </Link>
-                )}
-
-                {canViewInventory && (
-                  <Link
-                    href="/products"
-                    className="border-2 border-blue-600 text-blue-600 rounded-xl p-6 md:p-8 flex flex-col items-center justify-center gap-4 hover:bg-blue-50 shadow-sm hover:shadow-md group transition-all"
-                  >
-                    <Package className="h-8 md:h-10 w-8 md:w-10 group-hover:scale-110 transition-transform" />
-                    <span className="font-bold text-base md:text-lg">Products</span>
-                  </Link>
-                )}
-
-                {canViewSales && (
-                  <Link
-                    href="/sales/history"
-                    className="border-2 border-blue-600 text-blue-600 rounded-xl p-6 md:p-8 flex flex-col items-center justify-center gap-4 hover:bg-blue-50 shadow-sm hover:shadow-md group transition-all"
-                  >
-                    <TrendingUp className="h-8 md:h-10 w-8 md:w-10 group-hover:scale-110 transition-transform" />
-                    <span className="font-bold text-base md:text-lg">Sales History</span>
-                  </Link>
-                )}
-
-                {canManageUsers && (
-                  <Link
-                    href="/users"
-                    className="border-2 border-blue-600 text-blue-600 rounded-xl p-6 md:p-8 flex flex-col items-center justify-center gap-4 hover:bg-blue-50 shadow-sm hover:shadow-md group transition-all"
-                  >
-                    <Users className="h-8 md:h-10 w-8 md:w-10 group-hover:scale-110 transition-transform" />
-                    <span className="font-bold text-base md:text-lg">Users</span>
-                  </Link>
-                )}
-              </div>
+            <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold border border-slate-200/70">
+              <button
+                type="button"
+                disabled={!deviceAccess.canViewOthers}
+                onClick={() => setSellerScope('')}
+                className={`px-3 py-1.5 rounded-lg transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  deviceAccess.canViewOthers && sellerScope === ''
+                    ? 'bg-white text-indigo-700 shadow-xs ring-1 ring-slate-200/70'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                All sellers
+              </button>
+              <button
+                type="button"
+                onClick={() => setSellerScope('mine')}
+                className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                  !deviceAccess.canViewOthers || sellerScope === 'mine'
+                    ? 'bg-white text-indigo-700 shadow-xs ring-1 ring-slate-200/70'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Only my sales
+              </button>
             </div>
           </div>
-        </main>
-      </div>
+
+          {stats.scopeLabel && (
+            <Badge tone="brand" dot className="self-start md:self-auto">
+              Showing: {stats.scopeLabel}
+            </Badge>
+          )}
+        </Card>
+
+        {error && (
+          <div className="mb-6 rounded-2xl bg-rose-50 border border-rose-200/90 text-rose-700 px-4 py-3 text-sm font-medium">
+            {error}
+          </div>
+        )}
+
+        {/* KPI Metric Cards */}
+        {loading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 mb-7">
+            {[1, 2, 3, 4].map((i) => (
+              <Card key={i} className="p-6 animate-pulse">
+                <div className="flex items-center gap-2.5 mb-5">
+                  <div className="h-9 w-9 rounded-xl bg-slate-100" />
+                  <div className="h-3.5 bg-slate-200/80 rounded w-24" />
+                </div>
+                <div className="h-9 bg-slate-200/80 rounded-lg w-3/4 mb-5" />
+                <div className="h-3 bg-slate-100 rounded w-full" />
+              </Card>
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 mb-7">
+            <StatCard
+              label="Today's Sales"
+              value={`₦${(stats.todayRevenue ?? 0).toLocaleString()}`}
+              icon={<Banknote className="h-4 w-4" />}
+              badge={
+                <Badge tone="success" dot>
+                  Live
+                </Badge>
+              }
+              footerLeft="Total revenue today"
+              footerRight={
+                <span className="text-indigo-600 tabular-nums">
+                  {stats.transactionsToday ?? 0} orders
+                </span>
+              }
+              tone="brand"
+            />
+
+            <StatCard
+              label="Units Sold"
+              value={(stats.productsSold ?? 0).toLocaleString()}
+              icon={<Boxes className="h-4 w-4" />}
+              footerLeft="Cartons & KG sold today"
+              tone="emerald"
+            />
+
+            <StatCard
+              label="Active Staff"
+              value={stats.activeUsers ?? 0}
+              icon={<Users className="h-4 w-4" />}
+              footerLeft="Registered accounts"
+              tone="violet"
+            />
+
+            <StatCard
+              label="Low Stock"
+              value={stats.lowStock ?? 0}
+              icon={<AlertTriangle className="h-4 w-4" />}
+              footerLeft={`Below ${stats.lowStockThreshold ?? 10} cartons`}
+              footerRight={
+                canViewInventory ? (
+                  <span className="text-amber-700 inline-flex items-center gap-0.5 group-hover:translate-x-0.5 transition-transform">
+                    View
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </span>
+                ) : undefined
+              }
+              tone={(stats.lowStock ?? 0) > 0 ? 'amber' : 'slate'}
+              href={canViewInventory ? '/stock?filter=low' : undefined}
+            />
+          </div>
+        )}
+
+        {/* Quick Actions */}
+        <Card>
+          <CardHeader
+            title="Quick Actions"
+            subtitle="Jump straight into your daily store workflows"
+          />
+          <CardBody>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {canSell && (
+                <Link
+                  href="/sell/mixed"
+                  className="group relative overflow-hidden rounded-2xl p-5 bg-gradient-to-br from-blue-600 to-indigo-600 text-white shadow-[0_8px_24px_-6px_rgba(79,70,229,0.45)] hover:shadow-[0_14px_30px_-6px_rgba(79,70,229,0.55)] hover:-translate-y-0.5 transition-all"
+                >
+                  <div className="flex items-start justify-between mb-6">
+                    <div className="h-11 w-11 rounded-xl bg-white/15 backdrop-blur-sm ring-1 ring-white/25 flex items-center justify-center">
+                      <ShoppingCart className="h-5 w-5" />
+                    </div>
+                    <ArrowUpRight className="h-4 w-4 opacity-70 group-hover:opacity-100 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all" />
+                  </div>
+                  <p className="font-bold text-base">New Sale</p>
+                  <p className="text-xs text-indigo-100/90 mt-0.5">
+                    Open POS checkout &amp; print receipts
+                  </p>
+                </Link>
+              )}
+
+              {canViewInventory && (
+                <Link
+                  href="/products"
+                  className="group rounded-2xl p-5 bg-slate-50/70 hover:bg-white border border-slate-200/80 hover:border-indigo-200 hover:shadow-[var(--shadow-card-hover)] hover:-translate-y-0.5 transition-all"
+                >
+                  <div className="flex items-start justify-between mb-6">
+                    <div className="h-11 w-11 rounded-xl bg-blue-50 text-blue-600 ring-1 ring-blue-100 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors">
+                      <Package className="h-5 w-5" />
+                    </div>
+                    <ArrowUpRight className="h-4 w-4 text-slate-400 group-hover:text-indigo-600 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all" />
+                  </div>
+                  <p className="font-bold text-base text-slate-900">Products</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Update pricing, weights &amp; barcodes
+                  </p>
+                </Link>
+              )}
+
+              {canViewSales && (
+                <Link
+                  href="/sales/history"
+                  className="group rounded-2xl p-5 bg-slate-50/70 hover:bg-white border border-slate-200/80 hover:border-indigo-200 hover:shadow-[var(--shadow-card-hover)] hover:-translate-y-0.5 transition-all"
+                >
+                  <div className="flex items-start justify-between mb-6">
+                    <div className="h-11 w-11 rounded-xl bg-emerald-50 text-emerald-600 ring-1 ring-emerald-100 flex items-center justify-center group-hover:bg-emerald-600 group-hover:text-white transition-colors">
+                      <TrendingUp className="h-5 w-5" />
+                    </div>
+                    <ArrowUpRight className="h-4 w-4 text-slate-400 group-hover:text-indigo-600 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all" />
+                  </div>
+                  <p className="font-bold text-base text-slate-900">Sales History</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Filter orders, export CSV &amp; reprint
+                  </p>
+                </Link>
+              )}
+
+              {canManageUsers && (
+                <Link
+                  href="/users"
+                  className="group rounded-2xl p-5 bg-slate-50/70 hover:bg-white border border-slate-200/80 hover:border-indigo-200 hover:shadow-[var(--shadow-card-hover)] hover:-translate-y-0.5 transition-all"
+                >
+                  <div className="flex items-start justify-between mb-6">
+                    <div className="h-11 w-11 rounded-xl bg-violet-50 text-violet-600 ring-1 ring-violet-100 flex items-center justify-center group-hover:bg-violet-600 group-hover:text-white transition-colors">
+                      <Users className="h-5 w-5" />
+                    </div>
+                    <ArrowUpRight className="h-4 w-4 text-slate-400 group-hover:text-indigo-600 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all" />
+                  </div>
+                  <p className="font-bold text-base text-slate-900">Users</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Manage staff roles &amp; permissions
+                  </p>
+                </Link>
+              )}
+            </div>
+          </CardBody>
+        </Card>
+      </PageShell>
     </>
   );
 }

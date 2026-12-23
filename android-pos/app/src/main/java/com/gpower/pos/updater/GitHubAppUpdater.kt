@@ -30,9 +30,16 @@ data class AppUpdateState(
     val message: String = "",
 )
 
+private data class ResolvedApkRelease(
+    val version: String,
+    val apkUrl: String,
+    val releaseNotes: String,
+)
+
 /**
  * Zero-cost OTA Android APK updater backed by GitHub Releases (same repository as desktop releases).
- * Looks for the newest release containing a `.apk` asset (e.g. tags `android-v1.0.1` or `v*`).
+ * Always selects the highest semver release containing a `.apk` asset so devices jump straight to
+ * the latest build without stepping through intermediate versions.
  */
 class GitHubAppUpdater(private val context: Context) {
     private val http = OkHttpClient.Builder()
@@ -44,93 +51,103 @@ class GitHubAppUpdater(private val context: Context) {
     private val _state = MutableStateFlow(AppUpdateState())
     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
 
+    /**
+     * Queries GitHub Releases without HTTP caching and returns the highest semver APK release.
+     * Throws on network/HTTP errors so callers can decide whether to report or fall back.
+     */
+    private fun fetchLatestApkRelease(): ResolvedApkRelease? {
+        // Fetch up to 100 releases so frequent Desktop releases never push Android APKs off page 1
+        val req = Request.Builder()
+            .url("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases?per_page=100")
+            .header("Accept", "application/vnd.github+json")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
+            .header("User-Agent", "GpowerPOS-Android/${BuildConfig.VERSION_NAME}")
+            .get()
+            .build()
+
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("HTTP ${resp.code}")
+            }
+
+            val arr = JSONArray(resp.body?.string().orEmpty())
+            var bestVersion = ""
+            var bestApkUrl = ""
+            var bestNotes = ""
+
+            for (i in 0 until arr.length()) {
+                val rel = arr.optJSONObject(i) ?: continue
+                if (rel.optBoolean("draft", false) || rel.optBoolean("prerelease", false)) continue
+                val assets = rel.optJSONArray("assets") ?: continue
+                var apkUrl = ""
+                for (j in 0 until assets.length()) {
+                    val a = assets.optJSONObject(j) ?: continue
+                    val name = a.optString("name", "")
+                    if (name.endsWith(".apk", ignoreCase = true)) {
+                        apkUrl = a.optString("browser_download_url", "")
+                        break
+                    }
+                }
+                if (apkUrl.isBlank()) continue
+
+                val tag = rel.optString("tag_name", "")
+                val cleanedVersion = tag
+                    .removePrefix("android-v")
+                    .removePrefix("android-")
+                    .removePrefix("v")
+                    .trim()
+                if (cleanedVersion.isBlank()) continue
+
+                if (bestVersion.isBlank() || compareSemver(cleanedVersion, bestVersion) > 0) {
+                    bestVersion = cleanedVersion
+                    bestApkUrl = apkUrl
+                    bestNotes = rel.optString("body", "").take(500)
+                }
+            }
+
+            return if (bestVersion.isNotBlank() && bestApkUrl.isNotBlank()) {
+                ResolvedApkRelease(bestVersion, bestApkUrl, bestNotes)
+            } else {
+                null
+            }
+        }
+    }
+
     suspend fun checkForUpdates(): AppUpdateState = withContext(Dispatchers.IO) {
         _state.value = _state.value.copy(status = "checking", message = "Checking GitHub Releases...")
         try {
-            // Fetch up to 100 releases so frequent Desktop releases never push Android APKs off page 1
-            val req = Request.Builder()
-                .url("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases?per_page=100")
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "GpowerPOS-Android/${BuildConfig.VERSION_NAME}")
-                .get()
-                .build()
-
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val err = _state.value.copy(
-                        status = "error",
-                        message = "Update check failed (HTTP ${resp.code})",
+            val best = fetchLatestApkRelease()
+            if (best != null) {
+                val isNewer = compareSemver(best.version, BuildConfig.VERSION_NAME) > 0
+                val next = if (isNewer) {
+                    AppUpdateState(
+                        status = "available",
+                        currentVersion = BuildConfig.VERSION_NAME,
+                        latestVersion = best.version,
+                        downloadUrl = best.apkUrl,
+                        releaseNotes = best.releaseNotes,
+                        message = "Update v${best.version} available!",
                     )
-                    _state.value = err
-                    return@withContext err
+                } else {
+                    AppUpdateState(
+                        status = "up-to-date",
+                        currentVersion = BuildConfig.VERSION_NAME,
+                        latestVersion = best.version,
+                        message = "You are on the latest Android POS version (v${BuildConfig.VERSION_NAME}).",
+                    )
                 }
-
-                val arr = JSONArray(resp.body?.string().orEmpty())
-                var bestVersion = ""
-                var bestApkUrl = ""
-                var bestNotes = ""
-
-                for (i in 0 until arr.length()) {
-                    val rel = arr.optJSONObject(i) ?: continue
-                    if (rel.optBoolean("draft", false) || rel.optBoolean("prerelease", false)) continue
-                    val assets = rel.optJSONArray("assets") ?: continue
-                    var apkUrl = ""
-                    for (j in 0 until assets.length()) {
-                        val a = assets.optJSONObject(j) ?: continue
-                        val name = a.optString("name", "")
-                        if (name.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = a.optString("browser_download_url", "")
-                            break
-                        }
-                    }
-                    if (apkUrl.isBlank()) continue
-
-                    val tag = rel.optString("tag_name", "")
-                    val cleanedVersion = tag
-                        .removePrefix("android-v")
-                        .removePrefix("android-")
-                        .removePrefix("v")
-                        .trim()
-                    if (cleanedVersion.isBlank()) continue
-
-                    if (bestVersion.isBlank() || compareSemver(cleanedVersion, bestVersion) > 0) {
-                        bestVersion = cleanedVersion
-                        bestApkUrl = apkUrl
-                        bestNotes = rel.optString("body", "").take(500)
-                    }
-                }
-
-                if (bestVersion.isNotBlank() && bestApkUrl.isNotBlank()) {
-                    val isNewer = compareSemver(bestVersion, BuildConfig.VERSION_NAME) > 0
-                    val next = if (isNewer) {
-                        AppUpdateState(
-                            status = "available",
-                            currentVersion = BuildConfig.VERSION_NAME,
-                            latestVersion = bestVersion,
-                            downloadUrl = bestApkUrl,
-                            releaseNotes = bestNotes,
-                            message = "Update v$bestVersion available!",
-                        )
-                    } else {
-                        AppUpdateState(
-                            status = "up-to-date",
-                            currentVersion = BuildConfig.VERSION_NAME,
-                            latestVersion = bestVersion,
-                            message = "You are on the latest Android POS version (v${BuildConfig.VERSION_NAME}).",
-                        )
-                    }
-                    _state.value = next
-                    return@withContext next
-                }
-
-                val none = AppUpdateState(
-                    status = "up-to-date",
-                    currentVersion = BuildConfig.VERSION_NAME,
-                    message = "No Android APK release found yet (v${BuildConfig.VERSION_NAME}).",
-                )
-                _state.value = none
-                none
+                _state.value = next
+                return@withContext next
             }
+
+            val none = AppUpdateState(
+                status = "up-to-date",
+                currentVersion = BuildConfig.VERSION_NAME,
+                message = "No Android APK release found yet (v${BuildConfig.VERSION_NAME}).",
+            )
+            _state.value = none
+            none
         } catch (e: Exception) {
             val err = _state.value.copy(
                 status = "error",
@@ -144,8 +161,35 @@ class GitHubAppUpdater(private val context: Context) {
     suspend fun downloadAndInstall(): Boolean = withContext(Dispatchers.IO) {
         if (!downloadMutex.tryLock()) return@withContext false
         try {
-            val url = _state.value.downloadUrl
-            val version = _state.value.latestVersion.ifBlank { "latest" }
+            // Always re-verify GitHub first so tapping "Update Now" on a stale banner jumps
+            // straight to the newest APK (e.g. v1.10.0) instead of installing an older version first.
+            var url = _state.value.downloadUrl
+            var version = _state.value.latestVersion.ifBlank { "latest" }
+            var notes = _state.value.releaseNotes
+
+            val fresh = runCatching { fetchLatestApkRelease() }.getOrNull()
+            if (fresh != null) {
+                if (compareSemver(fresh.version, BuildConfig.VERSION_NAME) <= 0) {
+                    _state.value = AppUpdateState(
+                        status = "up-to-date",
+                        currentVersion = BuildConfig.VERSION_NAME,
+                        latestVersion = fresh.version,
+                        message = "You are already on the latest Android POS version (v${BuildConfig.VERSION_NAME}).",
+                    )
+                    return@withContext false
+                }
+                if (url.isBlank() || compareSemver(fresh.version, version) >= 0) {
+                    url = fresh.apkUrl
+                    version = fresh.version
+                    notes = fresh.releaseNotes
+                    _state.value = _state.value.copy(
+                        latestVersion = version,
+                        downloadUrl = url,
+                        releaseNotes = notes,
+                    )
+                }
+            }
+
             if (url.isBlank()) return@withContext false
 
             // Check unknown-sources install permission BEFORE downloading the APK
