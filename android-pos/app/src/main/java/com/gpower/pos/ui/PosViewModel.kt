@@ -46,8 +46,10 @@ import com.gpower.pos.updater.AppUpdateState
 import com.gpower.pos.updater.GitHubAppUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,6 +65,13 @@ data class OfflineApprovalState(
     val approved: Boolean = false,
     val approvedBy: String = "",
     val approvedAt: Long = 0L,
+)
+
+data class MoniepointCheckoutState(
+    val active: Boolean = false,
+    val reference: String = "",
+    val status: String = "IDLE", // IDLE | PUSHING | PENDING | SUCCESS | FAILED | CANCELLED
+    val message: String = "",
 )
 
 data class PendingOfflineApprovalRequest(
@@ -99,6 +108,13 @@ class PosController(
 
     private val _session = MutableStateFlow<UserSession?>(sessionStore.getSession())
     val session: StateFlow<UserSession?> = _session.asStateFlow()
+
+    private val _moniepointTerminalId = MutableStateFlow(sessionStore.moniepointTerminalId)
+    val moniepointTerminalId: StateFlow<String> = _moniepointTerminalId.asStateFlow()
+
+    private val _moniepointState = MutableStateFlow(MoniepointCheckoutState())
+    val moniepointState: StateFlow<MoniepointCheckoutState> = _moniepointState.asStateFlow()
+    private var moniepointPollJob: Job? = null
 
     private val _servers = MutableStateFlow<List<ServerEndpoint>>(db.getServerEndpoints())
     val servers: StateFlow<List<ServerEndpoint>> = _servers.asStateFlow()
@@ -255,6 +271,7 @@ class PosController(
 
     private val _updateBannerDismissed = MutableStateFlow(false)
     val updateBannerDismissed: StateFlow<Boolean> = _updateBannerDismissed.asStateFlow()
+    private var lastAutoUpdateCheckMs: Long = 0L
 
     private val _bluetoothGranted = MutableStateFlow(printer.hasBluetoothPermission())
     val bluetoothGranted: StateFlow<Boolean> = _bluetoothGranted.asStateFlow()
@@ -313,6 +330,14 @@ class PosController(
             scope.launch {
                 api.selectBestServer()
                 _servers.value = db.getServerEndpoints()
+                checkAppUpdate(silent = true)
+            }
+        }
+
+        // Periodic background update check (every 15 minutes, like desktop)
+        scope.launch {
+            while (true) {
+                delay(15 * 60 * 1000L)
                 checkAppUpdate(silent = true)
             }
         }
@@ -2106,6 +2131,57 @@ class PosController(
         }
     }
 
+    fun resetStaffPasswords(
+        entries: List<Pair<StaffUser, String>>,
+        onDone: (ok: Boolean, updatedIds: Set<String>, error: String) -> Unit,
+    ) {
+        val actor = _session.value
+        if (actor?.isSuperAdmin != true) {
+            val msg = "Only a Super Admin can reset staff passwords"
+            showToast(msg)
+            onDone(false, emptySet(), msg)
+            return
+        }
+        if (entries.isEmpty()) {
+            onDone(false, emptySet(), "Select at least one user")
+            return
+        }
+        if (entries.size > 1 && entries.any { it.first.id == actor.id }) {
+            val msg = "Remove your own account from bulk reset to avoid locking yourself out"
+            showToast(msg)
+            onDone(false, emptySet(), msg)
+            return
+        }
+        scope.launch {
+            withBusy {
+                when (val res = api.crmOps.resetUserPasswords(entries.map { it.first.id to it.second })) {
+                    is ApiResult.Success -> {
+                        val updatedIds = mutableSetOf<String>()
+                        for ((uid, email, hash) in res.data) {
+                            updatedIds.add(uid)
+                            db.updateCachedUserPasswordHash(email, hash)
+                        }
+                        api.syncSuperAdminsForOfflineApproval()
+                        showToast(
+                            if (updatedIds.size == 1) "Password reset successfully"
+                            else "Reset passwords for ${updatedIds.size} user(s)"
+                        )
+                        onDone(true, updatedIds, "")
+                    }
+                    is ApiResult.HttpError -> {
+                        showToast(res.message)
+                        onDone(false, emptySet(), res.message)
+                    }
+                    is ApiResult.NetworkError -> {
+                        val msg = "Offline — resetting passwords requires database connection"
+                        showToast(msg)
+                        onDone(false, emptySet(), msg)
+                    }
+                }
+            }
+        }
+    }
+
     fun deleteStaffUser(user: StaffUser) {
         val actor = _session.value
         if (actor?.hasPermission("canManageUsers") != true) {
@@ -2235,7 +2311,165 @@ class PosController(
         syncCustomerDisplayFromCart()
     }
 
+    fun saveMoniepointTerminalId(terminalId: String) {
+        val cleaned = terminalId.trim()
+        sessionStore.moniepointTerminalId = cleaned
+        _moniepointTerminalId.value = cleaned
+        showToast(
+            if (cleaned.isNotEmpty()) "Moniepoint Terminal ID saved: $cleaned"
+            else "Moniepoint Terminal ID cleared (using server default)"
+        )
+    }
+
+    fun cancelMoniepointCardCharge() {
+        moniepointPollJob?.cancel()
+        moniepointPollJob = null
+        _moniepointState.value = MoniepointCheckoutState()
+    }
+
+    fun startMoniepointCardCharge(amount: Double, onApproved: () -> Unit) {
+        if (amount <= 0.0) {
+            showToast("Card amount must be greater than zero")
+            return
+        }
+        moniepointPollJob?.cancel()
+        val ref = "GP-MP-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}"
+        val terminalId = sessionStore.moniepointTerminalId
+
+        moniepointPollJob = scope.launch {
+            _moniepointState.value = MoniepointCheckoutState(
+                active = true,
+                reference = ref,
+                status = "PUSHING",
+                message = "Sending ${formatNaira(amount)} prompt to Moniepoint terminal...",
+            )
+            showPaymentPromptOnCustomerDisplay("Complete Card Payment on Moniepoint")
+
+            when (val pushRes = api.pushMoniepointPayment(amount, terminalId, ref)) {
+                is ApiResult.Success -> {
+                    val actualRef = pushRes.data.reference.ifBlank { ref }
+                    _moniepointState.value = MoniepointCheckoutState(
+                        active = true,
+                        reference = actualRef,
+                        status = "PENDING",
+                        message = "Waiting for customer card & PIN on Moniepoint terminal (${pushRes.data.terminalId})...",
+                    )
+
+                    // Poll status up to 90 seconds (45 attempts x 2s)
+                    for (attempt in 1..45) {
+                        delay(2000L)
+                        when (val statusRes = api.checkMoniepointPaymentStatus(actualRef)) {
+                            is ApiResult.Success -> {
+                                val st = statusRes.data.status.uppercase()
+                                when (st) {
+                                    "SUCCESS" -> {
+                                        val cardInfo = listOfNotNull(
+                                            statusRes.data.cardType.takeIf { it.isNotBlank() },
+                                            statusRes.data.maskedPan.takeIf { it.isNotBlank() },
+                                        ).joinToString(" ")
+                                        _moniepointState.value = MoniepointCheckoutState(
+                                            active = false,
+                                            reference = actualRef,
+                                            status = "SUCCESS",
+                                            message = if (cardInfo.isNotBlank()) "Approved ($cardInfo)" else "Moniepoint card payment approved",
+                                        )
+                                        onApproved()
+                                        return@launch
+                                    }
+                                    "FAILED", "CANCELLED" -> {
+                                        _moniepointState.value = MoniepointCheckoutState(
+                                            active = false,
+                                            reference = actualRef,
+                                            status = st,
+                                            message = statusRes.data.message.ifBlank { "Moniepoint payment $st" },
+                                        )
+                                        syncCustomerDisplayFromCart()
+                                        return@launch
+                                    }
+                                }
+                            }
+                            is ApiResult.HttpError -> {
+                                _moniepointState.value = MoniepointCheckoutState(
+                                    active = false,
+                                    reference = actualRef,
+                                    status = "FAILED",
+                                    message = statusRes.message,
+                                )
+                                syncCustomerDisplayFromCart()
+                                return@launch
+                            }
+                            is ApiResult.NetworkError -> {
+                                // Transient network hiccup while polling; keep waiting unless last attempt
+                                if (attempt == 45) {
+                                    _moniepointState.value = MoniepointCheckoutState(
+                                        active = false,
+                                        reference = actualRef,
+                                        status = "FAILED",
+                                        message = "Timed out checking Moniepoint status: ${statusRes.message}",
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    _moniepointState.value = MoniepointCheckoutState(
+                        active = false,
+                        reference = actualRef,
+                        status = "FAILED",
+                        message = "Timed out waiting for Moniepoint approval. If debited, use Complete & Print.",
+                    )
+                    syncCustomerDisplayFromCart()
+                }
+                is ApiResult.HttpError -> {
+                    if (pushRes.code == 503 || pushRes.code == 404 ||
+                        (pushRes.code == 400 && pushRes.message.contains("Terminal ID", ignoreCase = true))
+                    ) {
+                        _moniepointState.value = MoniepointCheckoutState()
+                        showToast("Moniepoint not configured — saving card sale directly")
+                        onApproved()
+                        return@launch
+                    }
+                    _moniepointState.value = MoniepointCheckoutState(
+                        active = false,
+                        reference = ref,
+                        status = "FAILED",
+                        message = pushRes.message,
+                    )
+                    syncCustomerDisplayFromCart()
+                }
+                is ApiResult.NetworkError -> {
+                    if (pushRes.message.contains("No backup HTTP server", ignoreCase = true) ||
+                        pushRes.message.contains("HTTP backup session token unavailable", ignoreCase = true)
+                    ) {
+                        _moniepointState.value = MoniepointCheckoutState()
+                        showToast("Moniepoint HTTP server not configured — saving card sale directly")
+                        onApproved()
+                        return@launch
+                    }
+                    _moniepointState.value = MoniepointCheckoutState(
+                        active = false,
+                        reference = ref,
+                        status = "FAILED",
+                        message = pushRes.message,
+                    )
+                    syncCustomerDisplayFromCart()
+                }
+            }
+        }
+    }
+
     fun checkAppUpdate(silent: Boolean = false) {
+        val currentStatus = updater.state.value.status
+        if (silent) {
+            if (currentStatus in setOf("checking", "downloading", "ready", "available")) {
+                return
+            }
+            val now = System.currentTimeMillis()
+            if (now - lastAutoUpdateCheckMs < 10 * 60 * 1000L) {
+                return
+            }
+        }
+        lastAutoUpdateCheckMs = System.currentTimeMillis()
         scope.launch {
             val res = updater.checkForUpdates()
             if (res.status == "available") {

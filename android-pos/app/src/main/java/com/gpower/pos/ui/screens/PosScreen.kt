@@ -835,6 +835,7 @@ private fun CheckoutModal(
 ) {
     val activity = LocalContext.current as? Activity
     val nfcState by controller.nfcStatus.collectAsState()
+    val moniepointState by controller.moniepointState.collectAsState()
 
     var discountText by remember {
         mutableStateOf(if (discount > 0) formatQty(discount) else "")
@@ -861,6 +862,7 @@ private fun CheckoutModal(
     LaunchedEffect(splitMode, primaryMethod) {
         if (splitMode || primaryMethod != "card") {
             nfcTapPromptOpen = false
+            controller.cancelMoniepointCardCharge()
         }
     }
 
@@ -890,6 +892,7 @@ private fun CheckoutModal(
         }
         onDispose {
             if (activity != null) controller.stopNfcTap(activity)
+            controller.cancelMoniepointCardCharge()
         }
     }
 
@@ -1259,6 +1262,41 @@ private fun CheckoutModal(
                         }
                     }
                     if (primaryMethod == "card") {
+                        Button(
+                            onClick = {
+                                if (moniepointState.active) {
+                                    controller.cancelMoniepointCardCharge()
+                                } else {
+                                    controller.startMoniepointCardCharge(total) {
+                                        onComplete(listOf(PaymentEntry("card", total)))
+                                    }
+                                }
+                            },
+                            enabled = !busy && total > 0.0 && bluetoothReady,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (moniepointState.active) GpowerAmber else GpowerBlue
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Default.Contactless, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (moniepointState.active) "Cancel Moniepoint Wait"
+                                else "Charge via Moniepoint Terminal"
+                            )
+                        }
+                        if (moniepointState.message.isNotBlank()) {
+                            Text(
+                                text = moniepointState.message,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when (moniepointState.status) {
+                                    "SUCCESS" -> GpowerEmerald
+                                    "FAILED", "CANCELLED" -> GpowerRed
+                                    else -> GpowerBlue
+                                },
+                            )
+                        }
                         OutlinedButton(
                             onClick = { nfcTapPromptOpen = !nfcTapPromptOpen },
                             modifier = Modifier.fillMaxWidth(),
@@ -1268,7 +1306,7 @@ private fun CheckoutModal(
                             Text(if (nfcTapPromptOpen) "Listening for Card Presence..." else "Card Presence Check (NFC)")
                         }
                         Text(
-                            text = "Note: NFC checks card presence only — confirm debit on your bank payment terminal.",
+                            text = "Push to Moniepoint to auto-verify, or complete manually after debiting on your terminal.",
                             fontSize = 11.sp,
                             color = Color(0xFF64748B),
                         )

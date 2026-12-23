@@ -193,6 +193,7 @@ class MainActivity : ComponentActivity() {
         customerDisplay.start()
         controller.nfc.refreshHardwareState()
         controller.refreshPairedPrinters()
+        controller.checkAppUpdate(silent = true)
     }
 
     override fun onPause() {

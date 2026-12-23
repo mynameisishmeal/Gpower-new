@@ -165,6 +165,17 @@ async function buildIndexes() {
     }
     console.log('✅ IdempotencyKey indexes created');
 
+    // MoniepointPayment indexes (matches models/MoniepointPayment.ts)
+    console.log('Building MoniepointPayment indexes...');
+    try {
+      await db.collection('moniepointpayments').createIndex({ reference: 1 }, { unique: true });
+      await db.collection('moniepointpayments').createIndex({ status: 1 });
+      await db.collection('moniepointpayments').createIndex({ createdAt: -1 });
+    } catch (e) {
+      console.log(`⚠️  MoniepointPayment index skipped: ${e.message}`);
+    }
+    console.log('✅ MoniepointPayment indexes created');
+
     console.log('\n🎉 All indexes built successfully!\n');
 
     await mongoose.connection.close();

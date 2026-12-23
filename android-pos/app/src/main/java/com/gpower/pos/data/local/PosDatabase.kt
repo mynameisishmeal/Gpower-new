@@ -215,6 +215,17 @@ class PosDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, D
         writableDatabase.insertWithOnConflict("cached_users", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    @Synchronized
+    fun updateCachedUserPasswordHash(email: String, bcryptPasswordHash: String) {
+        val clean = email.trim().lowercase(Locale.US)
+        if (clean.isBlank() || bcryptPasswordHash.isBlank()) return
+        val cv = ContentValues().apply {
+            put("password_hash", bcryptPasswordHash)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("cached_users", cv, "email = ?", arrayOf(clean))
+    }
+
     fun findCachedUser(email: String): CachedUserRecord? {
         val clean = email.trim().lowercase(Locale.US)
         if (clean.isBlank()) return null

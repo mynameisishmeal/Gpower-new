@@ -3,10 +3,14 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Navigation from '@/components/Navigation';
-import { Users, UserPlus, Edit, Trash2, User, Loader2, Lock, Search, X } from 'lucide-react';
+import { Users, UserPlus, Edit, Trash2, User, Loader2, Lock, Search, X, KeyRound } from 'lucide-react';
 import { useToast } from '@/components/Toast';
 import { useConfirmModal } from '@/components/ConfirmModal';
 import { isSuperAdminRole, usePageGuard } from '@/lib/auth/usePageGuard';
+import {
+  BulkPasswordResetModal,
+  SinglePasswordResetModal,
+} from '@/components/PasswordResetModals';
 
 interface UserRow {
   _id: string;
@@ -36,6 +40,8 @@ export default function UsersPage() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [promotingId, setPromotingId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [resetTargetUser, setResetTargetUser] = useState<UserRow | null>(null);
+  const [showBulkResetModal, setShowBulkResetModal] = useState(false);
 
   const isSuperAdmin = isSuperAdminRole(currentRoleRaw);
   const currentUserEmail = (currentUser?.email || '').trim().toLowerCase();
@@ -175,8 +181,25 @@ export default function UsersPage() {
     <>
       <ToastContainer />
       <ConfirmModalComponent />
+      {isSuperAdmin && resetTargetUser && (
+        <SinglePasswordResetModal
+          user={resetTargetUser}
+          onClose={() => setResetTargetUser(null)}
+          onSuccessToast={(msg) => showToast(msg, 'success')}
+          onErrorToast={(msg) => showToast(msg, 'error')}
+        />
+      )}
+      {isSuperAdmin && showBulkResetModal && (
+        <BulkPasswordResetModal
+          users={users}
+          currentUserEmail={currentUserEmail}
+          onClose={() => setShowBulkResetModal(false)}
+          onSuccessToast={(msg) => showToast(msg, 'success')}
+          onErrorToast={(msg) => showToast(msg, 'error')}
+        />
+      )}
       <Navigation />
-      <div className="min-h-screen bg-gray-50 p-6">
+      <div className="min-h-screen bg-gray-50 p-6 print:hidden">
         <div className="max-w-7xl mx-auto">
           <div className="bg-white rounded-xl shadow-sm border border-slate-200/80 p-6">
             <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-4 mb-6">
@@ -189,14 +212,26 @@ export default function UsersPage() {
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => router.push('/users/create')}
-                className="bg-blue-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-blue-700 shadow-sm hover:shadow flex items-center gap-2 transition-all cursor-pointer"
-              >
-                <UserPlus className="h-5 w-5" />
-                Add User
-              </button>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {isSuperAdmin && users.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowBulkResetModal(true)}
+                    className="bg-amber-600 text-white px-5 py-3 rounded-lg font-semibold hover:bg-amber-700 shadow-sm hover:shadow flex items-center gap-2 transition-all cursor-pointer"
+                  >
+                    <KeyRound className="h-5 w-5" />
+                    Reset All Passwords
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => router.push('/users/create')}
+                  className="bg-blue-600 text-white px-6 py-3 rounded-lg font-semibold hover:bg-blue-700 shadow-sm hover:shadow flex items-center gap-2 transition-all cursor-pointer"
+                >
+                  <UserPlus className="h-5 w-5" />
+                  Add User
+                </button>
+              </div>
             </div>
 
             <div className="relative mb-6">
@@ -306,12 +341,25 @@ export default function UsersPage() {
                           </td>
                           <td className="p-3 text-gray-700">{user.email}</td>
                           <td className="p-3">
-                            <div className="flex items-center gap-1.5 text-gray-400 select-none">
-                              <span className="font-mono text-sm">••••••••</span>
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-gray-100 text-gray-500 border border-gray-200">
-                                <Lock className="h-3 w-3 text-gray-400" />
-                                Encrypted
-                              </span>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <div className="flex items-center gap-1.5 text-gray-400 select-none">
+                                <span className="font-mono text-sm">••••••••</span>
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-gray-100 text-gray-500 border border-gray-200">
+                                  <Lock className="h-3 w-3 text-gray-400" />
+                                  Encrypted
+                                </span>
+                              </div>
+                              {isSuperAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => setResetTargetUser(user)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100 transition cursor-pointer"
+                                  title="Reset password and copy new temporary credentials"
+                                >
+                                  <KeyRound className="h-3 w-3" />
+                                  Reset
+                                </button>
+                              )}
                             </div>
                           </td>
                           <td className="p-3">

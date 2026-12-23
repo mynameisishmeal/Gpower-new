@@ -2282,6 +2282,70 @@ class DirectMongoCrmOps(
         }
     }
 
+    /**
+     * Super Admin bulk or single-user password reset: hashes each new password with bcrypt
+     * and persists only the hash. Returns `(userId, email, bcryptHash)` for updated accounts
+     * so local offline SQLite caches can also be refreshed cleanly.
+     */
+    suspend fun resetUserPasswords(
+        items: List<Pair<String, String>>,
+    ): ApiResult<List<Triple<String, String, String>>> = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) {
+            return@withContext ApiResult.HttpError(400, "Select at least one user to reset")
+        }
+        val deduped = LinkedHashMap<String, String>()
+        for ((rawId, newPassword) in items) {
+            val cleanId = rawId.trim()
+            if (!ObjectId.isValid(cleanId)) {
+                return@withContext ApiResult.HttpError(400, "Invalid user ID")
+            }
+            if (newPassword.length < 6 || newPassword.isBlank() || newPassword == "••••••••") {
+                return@withContext ApiResult.HttpError(
+                    400,
+                    "Every new password must be at least 6 non-space characters"
+                )
+            }
+            deduped[cleanId] = newPassword
+            if (deduped.size >= 200) break
+        }
+        try {
+            val objectIds = deduped.keys.map { BsonObjectId(ObjectId(it)) }
+            val existingDocs = wire.findAll(
+                collection = "users",
+                filter = BsonDocument("_id", BsonDocument("\$in", BsonArray(objectIds))),
+                projection = BsonDocument("_id", BsonInt32(1)).append("email", BsonInt32(1)),
+                limit = 200,
+            )
+            val emailById = existingDocs.associate { it.objectIdHex("_id") to it.str("email").trim().lowercase(Locale.US) }
+            val updated = mutableListOf<Triple<String, String, String>>()
+            for ((uid, rawPassword) in deduped) {
+                val email = emailById[uid] ?: continue
+                val hashed = withContext(Dispatchers.Default) {
+                    DirectMongoRepository.hashPassword(rawPassword)
+                }
+                wire.runCommand(
+                    BsonDocument("update", BsonString("users"))
+                        .append(
+                            "updates",
+                            BsonArray(
+                                listOf(
+                                    BsonDocument("q", BsonDocument("_id", BsonObjectId(ObjectId(uid))))
+                                        .append("u", BsonDocument("\$set", BsonDocument("password", BsonString(hashed))))
+                                )
+                            )
+                        )
+                )
+                updated.add(Triple(uid, email, hashed))
+            }
+            if (updated.isEmpty()) {
+                return@withContext ApiResult.HttpError(404, "No matching users found to update")
+            }
+            ApiResult.Success(updated)
+        } catch (e: Exception) {
+            ApiResult.NetworkError("Could not reset passwords: ${e.message ?: "offline"}")
+        }
+    }
+
     suspend fun updateUserPermissions(
         id: String,
         permissions: Map<String, Boolean>,

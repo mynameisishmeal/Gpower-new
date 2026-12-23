@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LockPerson
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -64,7 +65,10 @@ import com.gpower.pos.data.model.CatalogRestrictions
 import com.gpower.pos.data.model.DeviceRecord
 import com.gpower.pos.data.model.StaffUser
 import com.gpower.pos.ui.PosController
+import com.gpower.pos.ui.components.BulkPasswordResetDialog
 import com.gpower.pos.ui.components.CatalogVisibilityPickerDialog
+import com.gpower.pos.ui.components.SinglePasswordResetDialog
+import com.gpower.pos.ui.theme.GpowerAmber
 import com.gpower.pos.ui.theme.GpowerBlue
 import com.gpower.pos.ui.theme.GpowerEmerald
 import com.gpower.pos.ui.theme.GpowerNavy
@@ -133,6 +137,9 @@ fun UsersScreen(controller: PosController) {
     var renameDrafts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var deviceVisibilityTarget by remember { mutableStateOf<DeviceRecord?>(null) }
 
+    var resetTargetUser by remember { mutableStateOf<StaffUser?>(null) }
+    var showBulkResetDialog by remember { mutableStateOf(false) }
+
     var deleteCandidate by remember { mutableStateOf<StaffUser?>(null) }
 
     LaunchedEffect(Unit) {
@@ -154,58 +161,87 @@ fun UsersScreen(controller: PosController) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color.White)
                 .padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "Staff & Permissions",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp,
-                    color = GpowerNavy,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text("${users.size} account(s) in database", fontSize = 12.sp, color = Color(0xFF64748B))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (actorIsSuperAdmin) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Staff & Permissions",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = GpowerNavy,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text("${users.size} account(s) in database", fontSize = 12.sp, color = Color(0xFF64748B))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = {
+                        controller.loadUsers()
                         controller.loadDevices()
-                        renameDrafts = devices.associate { it.deviceId to it.name }
-                        showDevicesDialog = true
                     }) {
-                        Icon(Icons.Default.Devices, contentDescription = "Manage Devices", tint = GpowerBlue)
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                    }
+                    Button(
+                        onClick = {
+                            editingUser = null
+                            formEmail = ""
+                            formPassword = ""
+                            formFirst = ""
+                            formLast = ""
+                            formPhone = ""
+                            formRole = "worker"
+                            formError = ""
+                            showUserDialog = true
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = GpowerBlue),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add Staff", fontSize = 12.sp)
                     }
                 }
-                IconButton(onClick = {
-                    controller.loadUsers()
-                    controller.loadDevices()
-                }) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh")
-                }
-                Button(
-                    onClick = {
-                        editingUser = null
-                        formEmail = ""
-                        formPassword = ""
-                        formFirst = ""
-                        formLast = ""
-                        formPhone = ""
-                        formRole = "worker"
-                        formError = ""
-                        showUserDialog = true
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = GpowerBlue),
+            }
+
+            if (actorIsSuperAdmin) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Add Staff", fontSize = 12.sp)
+                    OutlinedButton(
+                        onClick = {
+                            controller.loadDevices()
+                            renameDrafts = devices.associate { it.deviceId to it.name }
+                            showDevicesDialog = true
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.Devices, contentDescription = null, tint = GpowerBlue, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Devices (${devices.size})", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (users.size > 1) {
+                        Button(
+                            onClick = { showBulkResetDialog = true },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = GpowerAmber),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Reset All PWs", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
         }
@@ -311,9 +347,20 @@ fun UsersScreen(controller: PosController) {
                                 }
 
                                 Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    if (actorIsSuperAdmin) {
+                                        OutlinedButton(
+                                            onClick = { resetTargetUser = user },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        ) {
+                                            Icon(Icons.Default.Key, contentDescription = null, tint = GpowerAmber, modifier = Modifier.size(14.dp))
+                                            Spacer(Modifier.width(3.dp))
+                                            Text("Reset PW", fontSize = 11.sp, color = GpowerAmber)
+                                        }
+                                    }
                                     if (actorIsSuperAdmin && roleNorm != "sadmin") {
                                         OutlinedButton(
                                             onClick = {
@@ -787,6 +834,36 @@ fun UsersScreen(controller: PosController) {
             onConfirm = { next ->
                 controller.saveDeviceCatalogRestrictions(dev.deviceId, next) { ok, _ ->
                     if (ok) deviceVisibilityTarget = null
+                }
+            },
+        )
+    }
+
+    if (resetTargetUser != null && actorIsSuperAdmin) {
+        val target = resetTargetUser!!
+        SinglePasswordResetDialog(
+            user = target,
+            busy = busy,
+            onDismiss = { resetTargetUser = null },
+            onToast = { controller.showToast(it) },
+            onSubmit = { newPassword, onResult ->
+                controller.resetStaffPasswords(listOf(target to newPassword)) { ok, _, err ->
+                    onResult(ok, err)
+                }
+            },
+        )
+    }
+
+    if (showBulkResetDialog && actorIsSuperAdmin) {
+        BulkPasswordResetDialog(
+            users = users,
+            currentUserId = session?.id ?: "",
+            busy = busy,
+            onDismiss = { showBulkResetDialog = false },
+            onToast = { controller.showToast(it) },
+            onSubmit = { entries, onResult ->
+                controller.resetStaffPasswords(entries) { ok, updatedIds, err ->
+                    onResult(ok, updatedIds, err)
                 }
             },
         )

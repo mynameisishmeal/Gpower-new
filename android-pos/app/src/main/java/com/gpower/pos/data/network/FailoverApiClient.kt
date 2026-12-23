@@ -54,6 +54,16 @@ data class SaleCreateResponse(
     val replayed: Boolean = false,
 )
 
+data class MoniepointPushResult(
+    val reference: String,
+    val terminalId: String,
+    val amount: Double,
+    val status: String,
+    val message: String,
+    val maskedPan: String = "",
+    val cardType: String = "",
+)
+
 /**
  * Standalone Direct-DB + Multi-Server Failover Client for Gpower Z108 POS:
  *
@@ -1233,6 +1243,59 @@ class FailoverApiClient(
                     ServerEndpoint("offline-local", "Offline Cache", "Local SQLite", "offline", 99, true, false)
                 )
             }
+        }
+    }
+
+    suspend fun pushMoniepointPayment(
+        amount: Double,
+        terminalId: String,
+        reference: String,
+    ): ApiResult<MoniepointPushResult> {
+        val body = JSONObject().apply {
+            put("amount", roundCurrency(amount))
+            if (terminalId.isNotBlank()) put("terminalId", terminalId.trim())
+            if (reference.isNotBlank()) put("reference", reference.trim())
+        }.toString()
+
+        return when (val res = executeWithFailover("/api/payments/moniepoint/push", method = "POST", jsonBody = body)) {
+            is ApiResult.Success -> {
+                val data = res.data.optJSONObject("data") ?: JSONObject()
+                ApiResult.Success(
+                    MoniepointPushResult(
+                        reference = data.optString("reference", reference),
+                        terminalId = data.optString("terminalId", terminalId),
+                        amount = data.optDouble("amount", amount),
+                        status = data.optString("status", "PENDING"),
+                        message = res.data.optString("message", "Prompt sent to Moniepoint terminal"),
+                    ),
+                    res.servedBy,
+                )
+            }
+            is ApiResult.HttpError -> res
+            is ApiResult.NetworkError -> res
+        }
+    }
+
+    suspend fun checkMoniepointPaymentStatus(reference: String): ApiResult<MoniepointPushResult> {
+        val encoded = URLEncoder.encode(reference.trim(), "UTF-8")
+        return when (val res = executeWithFailover("/api/payments/moniepoint/status?reference=$encoded", method = "GET")) {
+            is ApiResult.Success -> {
+                val data = res.data.optJSONObject("data") ?: JSONObject()
+                ApiResult.Success(
+                    MoniepointPushResult(
+                        reference = data.optString("reference", reference),
+                        terminalId = data.optString("terminalId", ""),
+                        amount = data.optDouble("amount", 0.0),
+                        status = data.optString("status", "PENDING"),
+                        message = data.optString("message", ""),
+                        maskedPan = data.optString("maskedPan", ""),
+                        cardType = data.optString("cardType", ""),
+                    ),
+                    res.servedBy,
+                )
+            }
+            is ApiResult.HttpError -> res
+            is ApiResult.NetworkError -> res
         }
     }
 

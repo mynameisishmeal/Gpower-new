@@ -90,6 +90,7 @@ fun SettingsScreen(
     val bluetoothGranted by controller.bluetoothGranted.collectAsState()
     val updateState by controller.updateState.collectAsState()
     val currentDeviceName by controller.currentDeviceName.collectAsState()
+    val moniepointTerminalId by controller.moniepointTerminalId.collectAsState()
     val catalog by controller.catalog.collectAsState()
     val deviceCatalogRestrictions by controller.deviceCatalogRestrictions.collectAsState()
     val busy by controller.busy.collectAsState()
@@ -97,6 +98,7 @@ fun SettingsScreen(
     val canManagePrinters = session?.hasPermission("canManagePrinters") == true || session?.isSuperAdmin == true
 
     var terminalNameDraft by remember(currentDeviceName) { mutableStateOf(currentDeviceName) }
+    var moniepointTerminalDraft by remember(moniepointTerminalId) { mutableStateOf(moniepointTerminalId) }
     var showTerminalVisibilityPicker by remember { mutableStateOf(false) }
 
     // Self-service Profile & Password states (All signed-in users)
@@ -957,6 +959,28 @@ fun SettingsScreen(
                         fontSize = 13.sp,
                         color = if (nfcStatus.enabled) GpowerEmerald else GpowerAmber,
                     )
+                }
+
+                HorizontalDivider()
+
+                Text("Moniepoint Card Terminal", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(
+                    text = "Enter the Terminal ID of the Moniepoint POS sitting next to this Z108 to push card charges directly from checkout.",
+                    fontSize = 12.sp,
+                    color = Color(0xFF64748B),
+                )
+                OutlinedTextField(
+                    value = moniepointTerminalDraft,
+                    onValueChange = { moniepointTerminalDraft = it },
+                    label = { Text("Moniepoint Terminal ID (e.g. 2003XDS9)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = { controller.saveMoniepointTerminalId(moniepointTerminalDraft) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Save Moniepoint Terminal ID")
                 }
             }
         }

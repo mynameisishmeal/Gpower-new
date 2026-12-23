@@ -242,6 +242,12 @@ class SessionStore(context: Context) {
         )
     }
 
+    var moniepointTerminalId: String
+        get() = prefs.getString(KEY_MONIEPOINT_TERMINAL_ID, "")?.trim() ?: ""
+        set(value) {
+            prefs.edit().putString(KEY_MONIEPOINT_TERMINAL_ID, value.trim()).apply()
+        }
+
     companion object {
         private const val KEY_USER_ID = "user_id"
         private const val KEY_EMAIL = "user_email"
@@ -286,5 +292,6 @@ class SessionStore(context: Context) {
         private const val KEY_SHOW_DISCOUNT = "show_discount"
         private const val KEY_SHOW_PAYMENT = "show_payment"
         private const val KEY_AUTO_CUT = "auto_cut"
+        private const val KEY_MONIEPOINT_TERMINAL_ID = "moniepoint_terminal_id"
     }
 }
