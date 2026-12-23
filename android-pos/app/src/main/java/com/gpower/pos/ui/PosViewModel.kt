@@ -2317,7 +2317,7 @@ class PosController(
         _moniepointTerminalId.value = cleaned
         showToast(
             if (cleaned.isNotEmpty()) "Moniepoint Terminal ID saved: $cleaned"
-            else "Moniepoint Terminal ID cleared (using server default)"
+            else "Moniepoint Terminal ID cleared (card sales will save directly)"
         )
     }
 
@@ -2333,8 +2333,13 @@ class PosController(
             return
         }
         moniepointPollJob?.cancel()
+        val terminalId = sessionStore.moniepointTerminalId.trim()
+        if (terminalId.isBlank()) {
+            _moniepointState.value = MoniepointCheckoutState()
+            onApproved()
+            return
+        }
         val ref = "GP-MP-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}"
-        val terminalId = sessionStore.moniepointTerminalId
 
         moniepointPollJob = scope.launch {
             _moniepointState.value = MoniepointCheckoutState(
