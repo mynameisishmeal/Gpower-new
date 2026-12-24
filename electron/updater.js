@@ -159,8 +159,17 @@ function spawnWindowsUpdateProgressDialog({
   if (process.platform !== 'win32') return { spawned: false };
 
   try {
-    const srcPs1 = path.join(__dirname, 'update-monitor.ps1');
-    const srcVbs = path.join(__dirname, 'launch-monitor.vbs');
+    const unpackedElectronDir = process.resourcesPath
+      ? path.join(process.resourcesPath, 'app.asar.unpacked', 'electron')
+      : null;
+    const srcPs1 =
+      unpackedElectronDir && fs.existsSync(path.join(unpackedElectronDir, 'update-monitor.ps1'))
+        ? path.join(unpackedElectronDir, 'update-monitor.ps1')
+        : path.join(__dirname, 'update-monitor.ps1');
+    const srcVbs =
+      unpackedElectronDir && fs.existsSync(path.join(unpackedElectronDir, 'launch-monitor.vbs'))
+        ? path.join(unpackedElectronDir, 'launch-monitor.vbs')
+        : path.join(__dirname, 'launch-monitor.vbs');
     if (!fs.existsSync(srcPs1) || !fs.existsSync(srcVbs)) {
       console.warn('[AutoUpdater] Monitor scripts missing in electron directory; skipping overlay.');
       return { spawned: false };

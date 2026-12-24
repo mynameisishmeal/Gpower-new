@@ -54,7 +54,7 @@ export function resolveSalesScope(
   const currentDeviceId = auth.device?.deviceId || '';
 
   const canViewAllDevices = isSuperAdmin || perms.canViewAllDevices === true;
-  const canViewOthers = isSuperAdmin || perms.canViewOthersSales !== false;
+  const canViewOthers = isSuperAdmin || perms.canViewOthersSales === true;
   const extraDevices = Array.isArray(user.allowedDeviceIds) ? user.allowedDeviceIds : [];
 
   const allowedDeviceIds = canViewAllDevices

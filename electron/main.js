@@ -63,17 +63,22 @@ function cancelPendingBluetoothSelection() {
 }
 
 function getAppIcon() {
+  const unpackedDir = process.resourcesPath
+    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'electron')
+    : null;
   const candidates = [
-    path.join(__dirname, 'logo.png'),
+    unpackedDir ? path.join(unpackedDir, 'icon.ico') : null,
+    unpackedDir ? path.join(unpackedDir, 'logo.png') : null,
     path.join(__dirname, 'icon.ico'),
+    path.join(__dirname, 'logo.png'),
     path.join(APP_DIR, 'app', 'favicon.ico'),
     path.join(APP_DIR, 'public', 'logo.png'),
     path.join(APP_DIR, 'app', 'web-app-manifest-512x512.png'),
-  ];
+  ].filter(Boolean);
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
   }
-  return path.join(APP_DIR, 'app', 'favicon.ico');
+  return path.join(__dirname, 'icon.ico');
 }
 
 const ICON_PATH = getAppIcon();

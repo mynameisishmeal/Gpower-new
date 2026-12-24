@@ -84,15 +84,27 @@ function Get-SafeStartTime {
 
 function Get-InstalledPackageVersion {
     if (-not $installDir) { return $null }
+    # Legacy unpacked layout (asar: false)
     $pkgPath = Join-Path $installDir "resources\app\package.json"
-    if (-not (Test-Path -LiteralPath $pkgPath)) { return $null }
-    try {
-        $pkgRaw = Get-Content -LiteralPath $pkgPath -Raw -Encoding UTF8
-        $pkgObj = $pkgRaw | ConvertFrom-Json
-        if ($pkgObj -and $pkgObj.version) {
-            return [string]$pkgObj.version
-        }
-    } catch {}
+    if (Test-Path -LiteralPath $pkgPath) {
+        try {
+            $pkgRaw = Get-Content -LiteralPath $pkgPath -Raw -Encoding UTF8
+            $pkgObj = $pkgRaw | ConvertFrom-Json
+            if ($pkgObj -and $pkgObj.version) {
+                return [string]$pkgObj.version
+            }
+        } catch {}
+    }
+    # Modern ASAR layout (asar: true) — read PE ProductVersion directly from Gpower CRM.exe
+    if ($appExePath -and (Test-Path -LiteralPath $appExePath)) {
+        try {
+            $ver = (Get-Item -LiteralPath $appExePath -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
+            if ($ver) {
+                $clean = ([string]$ver).Trim() -replace '[^0-9.].*$', ''
+                if ($clean) { return $clean }
+            }
+        } catch {}
+    }
     return $null
 }
 
@@ -100,16 +112,23 @@ function Test-NewInstallFilesPresent {
     param([datetime]$Since)
     if (-not $installDir) { return $false }
     try {
+        $asarPath = Join-Path $installDir "resources\app.asar"
+        if (Test-Path -LiteralPath $asarPath) {
+            $asarItem = Get-Item -LiteralPath $asarPath -ErrorAction SilentlyContinue
+            if ($asarItem -and ($asarItem.CreationTime -gt $Since -or $asarItem.LastWriteTime -gt $Since)) {
+                return $true
+            }
+        }
         $pkgPath = Join-Path $installDir "resources\app\package.json"
         if (Test-Path -LiteralPath $pkgPath) {
             $pkgItem = Get-Item -LiteralPath $pkgPath -ErrorAction SilentlyContinue
-            if ($pkgItem -and $pkgItem.CreationTime -gt $Since) {
+            if ($pkgItem -and ($pkgItem.CreationTime -gt $Since -or $pkgItem.LastWriteTime -gt $Since)) {
                 return $true
             }
         }
         if ($appExePath -and (Test-Path -LiteralPath $appExePath)) {
             $exeItem = Get-Item -LiteralPath $appExePath -ErrorAction SilentlyContinue
-            if ($exeItem -and $exeItem.CreationTime -gt $Since) {
+            if ($exeItem -and ($exeItem.CreationTime -gt $Since -or $exeItem.LastWriteTime -gt $Since)) {
                 return $true
             }
         }
@@ -232,6 +251,13 @@ $script:shimmerX = -80
 $script:barColor = $colEmerald
 $script:isAnimating = $true
 
+# Cached GDI+ objects to avoid allocating per-frame on every paint
+$script:trackBrush = New-Object System.Drawing.SolidBrush($colCard)
+$script:borderPen  = New-Object System.Drawing.Pen($colBorder, 1)
+$script:shimBrush  = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(75, 255, 255, 255))
+$script:fillBrushColor = $colEmerald
+$script:fillBrush = New-Object System.Drawing.SolidBrush($colEmerald)
+
 $progressPanel = New-Object System.Windows.Forms.Panel
 $progressPanel.Location = New-Object System.Drawing.Point(22, 92)
 $progressPanel.Size = New-Object System.Drawing.Size(456, 14)
@@ -242,28 +268,25 @@ $progressPanel.Add_Paint({
     $g = $e.Graphics
     $w = $sender.Width
     $h = $sender.Height
-    $trackBrush = New-Object System.Drawing.SolidBrush($colCard)
-    $borderPen  = New-Object System.Drawing.Pen($colBorder, 1)
-    $g.FillRectangle($trackBrush, 0, 0, $w, $h)
+    $g.FillRectangle($script:trackBrush, 0, 0, $w, $h)
+
+    if ($script:fillBrushColor -ne $script:barColor) {
+        $script:fillBrush.Dispose()
+        $script:fillBrush = New-Object System.Drawing.SolidBrush($script:barColor)
+        $script:fillBrushColor = $script:barColor
+    }
 
     $fillW = [int]([math]::Max(18, [math]::Min($w, ($w * $script:progressPct / 100.0))))
-    $fillBrush = New-Object System.Drawing.SolidBrush($script:barColor)
-    $g.FillRectangle($fillBrush, 0, 0, $fillW, $h)
+    $g.FillRectangle($script:fillBrush, 0, 0, $fillW, $h)
 
     if ($script:isAnimating -and $fillW -gt 24) {
         $shimRect = New-Object System.Drawing.Rectangle($script:shimmerX, 0, 72, $h)
         $g.SetClip((New-Object System.Drawing.Rectangle(0, 0, $fillW, $h)))
-        $shimColor = [System.Drawing.Color]::FromArgb(75, 255, 255, 255)
-        $shimBrush = New-Object System.Drawing.SolidBrush($shimColor)
-        $g.FillRectangle($shimBrush, $shimRect)
-        $shimBrush.Dispose()
+        $g.FillRectangle($script:shimBrush, $shimRect)
         $g.ResetClip()
     }
 
-    $g.DrawRectangle($borderPen, 0, 0, $w - 1, $h - 1)
-    $trackBrush.Dispose()
-    $fillBrush.Dispose()
-    $borderPen.Dispose()
+    $g.DrawRectangle($script:borderPen, 0, 0, $w - 1, $h - 1)
 })
 $form.Controls.Add($progressPanel)
 
@@ -518,12 +541,12 @@ $form.Add_Shown({
     }
 })
 
-# Smooth shimmer animation timer (90ms)
+# Lightweight shimmer animation timer (220ms keeps UI smooth with negligible CPU)
 $animTimer = New-Object System.Windows.Forms.Timer
-$animTimer.Interval = 90
+$animTimer.Interval = 220
 $animTimer.Add_Tick({
-    if ($script:isAnimating) {
-        $script:shimmerX += 18
+    if ($script:isAnimating -and $form.WindowState -ne [System.Windows.Forms.FormWindowState]::Minimized) {
+        $script:shimmerX += 32
         if ($script:shimmerX -gt 480) {
             $script:shimmerX = -80
         }
@@ -531,9 +554,22 @@ $animTimer.Add_Tick({
     }
 })
 
-# Real-time system detection timer (1000ms)
+# Targeted process patterns so we never enumerate all ~250 OS processes every tick
+$watchedProcessNames = @(
+    $processName,
+    "Gpower-CRM-Setup*",
+    "old-uninstaller*",
+    "Uninstall Gpower CRM*",
+    "Au_*",
+    "elevate"
+)
+if ($pendingInstallerName -and ($watchedProcessNames -notcontains $pendingInstallerName)) {
+    $watchedProcessNames += $pendingInstallerName
+}
+
+# Real-time system detection timer (2500ms keeps installer CPU headroom near 100%)
 $pollTimer = New-Object System.Windows.Forms.Timer
-$pollTimer.Interval = 1000
+$pollTimer.Interval = 2500
 $pollTimer.Add_Tick({
     $now = Get-Date
     $elapsed = [int]($now - $startedAt).TotalSeconds
@@ -574,7 +610,7 @@ $pollTimer.Add_Tick({
         return
     }
 
-    $procs = Get-Process -ErrorAction SilentlyContinue
+    $procs = Get-Process -Name $watchedProcessNames -ErrorAction SilentlyContinue
 
     # 1. Detect old vs new Gpower CRM processes
     $oldAppProcs = @()
@@ -838,7 +874,7 @@ $pollTimer.Add_Tick({
         Write-ActiveLock -Phase $script:phase
     }
 
-    # Absolute safety ceiling: 15 minutes (900s) so monitor never lives forever
+    # Footer hint updated to reflect fast ASAR installs
     if ($elapsed -ge 900) {
         Write-MonitorLog "Reached 15-minute safety timeout. Exiting monitor."
         Remove-ActiveLock
@@ -861,6 +897,10 @@ try {
 } finally {
     try { $animTimer.Stop(); $animTimer.Dispose() } catch {}
     try { $pollTimer.Stop(); $pollTimer.Dispose() } catch {}
+    try { $script:trackBrush.Dispose() } catch {}
+    try { $script:borderPen.Dispose() } catch {}
+    try { $script:shimBrush.Dispose() } catch {}
+    try { $script:fillBrush.Dispose() } catch {}
     Remove-ActiveLock
     Write-MonitorLog "Monitor exiting cleanly."
 

@@ -23,7 +23,7 @@ export async function GET() {
     const perms = (auth.user.permissions || {}) as Record<string, boolean | undefined>;
     const isSuperAdmin = isSuperAdminRole(auth.user.role);
     const canViewAllDevices = isSuperAdmin || perms.canViewAllDevices === true;
-    const canViewOthers = isSuperAdmin || perms.canViewOthersSales !== false;
+    const canViewOthers = isSuperAdmin || perms.canViewOthersSales === true;
     const currentDeviceId = auth.device?.deviceId || '';
 
     const query: Record<string, unknown> = canViewAllDevices

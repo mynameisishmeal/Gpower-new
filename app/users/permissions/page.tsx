@@ -105,7 +105,7 @@ const DEFAULT_PERMISSIONS: UserPermissions = {
   canManagePrinters: true,
   canViewSettings: true,
   canViewAllDevices: false,
-  canViewOthersSales: true,
+  canViewOthersSales: false,
 };
 
 export default function PermissionsPage() {
@@ -797,8 +797,8 @@ export default function PermissionsPage() {
                         />
                         <ToggleItem
                           title="See other sellers' sales"
-                          desc="Off = this user only sees sales they made themselves"
-                          checked={permissions.canViewOthersSales !== false}
+                          desc="Off by default for workers — only sees sales they made themselves"
+                          checked={permissions.canViewOthersSales === true}
                           onChange={() => togglePermission('canViewOthersSales')}
                         />
                       </div>

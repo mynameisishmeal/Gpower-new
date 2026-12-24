@@ -2037,7 +2037,10 @@ class PosController(
             permissions.toMutableMap().apply {
                 put("canReprint", false)
                 put("canViewAllDevices", false)
-                put("canViewOthersSales", true)
+                put(
+                    "canViewOthersSales",
+                    role.equals("admin", ignoreCase = true) || role.equals("sadmin", ignoreCase = true)
+                )
             }
         }
         scope.launch {

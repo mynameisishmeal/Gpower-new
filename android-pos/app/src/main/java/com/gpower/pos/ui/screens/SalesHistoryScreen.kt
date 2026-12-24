@@ -121,7 +121,7 @@ fun SalesHistoryScreen(controller: PosController) {
     val canManageReceipts = session?.hasPermission("canManageReceipts") == true
     val canReprint = session?.hasPermission("canReprint") == true
     val canViewAllDevices = session?.canViewAllDevices == true
-    val canViewOthers = session?.canViewOthersSales != false
+    val canViewOthers = session?.canViewOthersSales == true
     val sellerLockedToSelf = !canViewOthers || sellerScope == "mine"
 
     val activeDeviceChipLabel = when (deviceFilter) {

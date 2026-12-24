@@ -93,15 +93,14 @@ private fun defaultPermissionsForRole(role: String): Map<String, Boolean> {
             k to (k != "canManageUsers" && k != "canReprint" && k != "canViewAllDevices")
         }
     }
-    // Matches models/User.ts worker defaults
+    // Matches models/User.ts worker defaults (workers only see their own sales by default)
     return ALL_PERMISSIONS_META.associate { (k, _) ->
         k to (
             k == "canViewDashboard" ||
                 k == "canSell" ||
                 k == "canViewSales" ||
                 k == "canManagePrinters" ||
-                k == "canViewSettings" ||
-                k == "canViewOthersSales"
+                k == "canViewSettings"
             )
     }
 }
@@ -282,7 +281,7 @@ fun UsersScreen(controller: PosController) {
                     }
                     val enabledPermCount = if (roleNorm == "sadmin") ALL_PERMISSIONS_META.size
                     else ALL_PERMISSIONS_META.count { (k, _) ->
-                        if (k == "canViewOthersSales") user.permissions[k] != false else user.permissions[k] == true
+                        user.permissions[k] == true
                     }
 
                     Card(
@@ -366,11 +365,7 @@ fun UsersScreen(controller: PosController) {
                                             onClick = {
                                                 permTarget = user
                                                 permDraft = ALL_PERMISSIONS_META.associate { (k, _) ->
-                                                    if (k == "canViewOthersSales") {
-                                                        k to (user.permissions[k] != false)
-                                                    } else {
-                                                        k to (user.permissions[k] == true)
-                                                    }
+                                                    k to (user.permissions[k] == true)
                                                 }
                                                 allowedDevicesDraft = user.allowedDeviceIds.toSet()
                                                 userRestrictionsDraft = user.catalogRestrictions

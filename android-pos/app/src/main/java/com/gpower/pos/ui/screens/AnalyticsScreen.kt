@@ -112,7 +112,7 @@ fun AnalyticsScreen(controller: PosController) {
     var showDevicePicker by remember { mutableStateOf(false) }
 
     val canViewAllDevices = session?.canViewAllDevices == true
-    val canViewOthers = session?.canViewOthersSales != false
+    val canViewOthers = session?.canViewOthersSales == true
     val sellerLockedToSelf = !canViewOthers || sellerScope == "mine"
     val activeDeviceChipLabel = when (deviceFilter) {
         "" -> if (canViewAllDevices) "All Devices" else "This Device"

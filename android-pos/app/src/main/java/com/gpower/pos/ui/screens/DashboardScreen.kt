@@ -98,7 +98,7 @@ fun DashboardScreen(
     }
 
     val canViewAllDevices = session?.canViewAllDevices == true
-    val canViewOthers = session?.canViewOthersSales != false
+    val canViewOthers = session?.canViewOthersSales == true
     val canViewSales = session?.hasPermission("canViewSales") == true || session?.hasPermission("canManageReceipts") == true
     val canViewFinance = session?.hasPermission("canViewFinance") == true || session?.hasPermission("canManageFinance") == true
     val canViewInventory = session?.hasPermission("canViewInventory") == true || session?.hasPermission("canManageInventory") == true

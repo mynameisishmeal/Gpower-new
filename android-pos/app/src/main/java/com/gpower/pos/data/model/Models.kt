@@ -171,7 +171,7 @@ data class UserSession(
         get() = isSuperAdmin || permissions["canViewAllDevices"] == true
 
     val canViewOthersSales: Boolean
-        get() = isSuperAdmin || permissions["canViewOthersSales"] != false
+        get() = isSuperAdmin || permissions["canViewOthersSales"] == true
 
     fun hasPermission(key: String): Boolean = isSuperAdmin || permissions[key] == true
 }
